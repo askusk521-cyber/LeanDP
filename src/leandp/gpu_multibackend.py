@@ -194,7 +194,8 @@ def _export_backend_evaluators(
                 descrpt_dp.compress_data = c_data
                 descrpt_dp.compress_info = c_info
                 descrpt_dp._manual_tabulate_31 = True
-        evaluators["pytorch"] = ("pt_module", pt_m, device)
+        pt_fast = torch.jit.script(pt_m)
+        evaluators["pytorch"] = ("pt_module", pt_fast, device)
 
     if avail.get("tensorflow") and not is_compressed:
         dp_bin = Path(sys.executable).parent / "dp"
@@ -455,6 +456,11 @@ def run_act4_multibackend_and_nve(
             )
 
         pad_ad_audit = _audit_pytorch_zero_padded_coincident_ad(golden_cases[5])
+        print(
+            f"  [Act IV] 4-backend parity complete ({active_backends}) | "
+            f"max force diff = {max_well_posed_force_diff:.3e} eV/A",
+            flush=True,
+        )
 
         # Throughput benchmark on 54-H2O (162 atoms) & 108-atom Cu using fastest GPU backend
         fast_backend = "pytorch" if "pytorch" in w_raw_evals else "dpmodel"
@@ -474,11 +480,40 @@ def run_act4_multibackend_and_nve(
         for _ in range(n_bench):
             _eval_any_backend(fast_backend, w_comp_evals[fast_backend], w162_c, w162_t, w162_cell)
         comp_sec_per_step = (time.perf_counter() - t1) / float(n_bench)
+        print(
+            f"  [Act IV] 162-atom Water throughput: raw={raw_sec_per_step * 1000:.2f} ms, "
+            f"comp={comp_sec_per_step * 1000:.2f} ms "
+            f"({raw_sec_per_step / max(comp_sec_per_step, 1e-12):.2f}x)",
+            flush=True,
+        )
 
         # Long-time Velocity-Verlet NVE conservation across all 3 systems (raw vs certified)
         def make_force_cb(
             bname: str, bev: Any, atypes_arr: np.ndarray, cell_arr: np.ndarray
         ) -> Any:
+            if isinstance(bev, tuple) and bev[0] == "pt_module":
+                import torch
+
+                _, pt_mod, dev = bev
+                n_a = atypes_arr.shape[0]
+                t_cached = torch.tensor(atypes_arr.reshape(1, n_a), dtype=torch.int64, device=dev)
+                b_cached = torch.tensor(cell_arr.reshape(1, 3, 3), dtype=torch.float64, device=dev)
+
+                def _pt_fn(pos_in: np.ndarray) -> tuple[float, np.ndarray]:
+                    c_t = torch.tensor(
+                        pos_in.reshape(1, n_a, 3),
+                        dtype=torch.float64,
+                        device=dev,
+                        requires_grad=True,
+                    )
+                    out_pt = pt_mod(c_t, t_cached, box=b_cached)
+                    e_key = "energy_redu" if "energy_redu" in out_pt else "energy"
+                    ev_v = float(out_pt[e_key].detach().cpu().numpy().sum())
+                    fv_v = out_pt["force"].detach().cpu().numpy().astype(np.float64).reshape(n_a, 3)
+                    return ev_v, fv_v
+
+                return _pt_fn
+
             def _fn(pos_in: np.ndarray) -> tuple[float, np.ndarray]:
                 ev_val, f_val, _ = _eval_any_backend(bname, bev, pos_in, atypes_arr, cell_arr)
                 return ev_val, f_val
@@ -509,6 +544,11 @@ def run_act4_multibackend_and_nve(
             box_lengths=np.diag(w_cell),
             record_stride=max(10, long_nve_steps // 250),
         )
+        w_dd = abs(w_nve_comp.drift_rate_ev_atom_ns - w_nve_raw.drift_rate_ev_atom_ns)
+        print(
+            f"  [Act IV] Water {long_nve_steps}-step NVE done | |Delta drift| = {w_dd:.3e}",
+            flush=True,
+        )
 
         # 2. FCC Copper (108 atoms, dt = 1.0 fs)
         cu_c0, cu_t0, cu_cell = make_copper_fcc_config(n_cell=3, a_lat=3.615)
@@ -533,6 +573,11 @@ def run_act4_multibackend_and_nve(
             dt_fs=1.0,
             box_lengths=np.diag(cu_cell),
             record_stride=max(10, long_nve_steps // 250),
+        )
+        cu_dd = abs(cu_nve_comp.drift_rate_ev_atom_ns - cu_nve_raw.drift_rate_ev_atom_ns)
+        print(
+            f"  [Act IV] Copper {long_nve_steps}-step NVE done | |Delta drift| = {cu_dd:.3e}",
+            flush=True,
         )
 
         # 3. Reactive Malonaldehyde (9 atoms, dt = 0.25 fs)
