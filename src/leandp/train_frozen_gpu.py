@@ -220,7 +220,7 @@ def _train_dpmodel_pytorch_cuda(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     descrpt = dp_model.atomic_model.descriptor
-    fitting = dp_model.atomic_model.fitting_net
+    fitting = getattr(dp_model.atomic_model, "fitting_net", None) or dp_model.atomic_model.fitting
     ntypes = descrpt.ntypes
     is_se_r = np.asarray(descrpt.davg).shape[-1] == 1
     rcut = float(descrpt.get_rcut())

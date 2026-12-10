@@ -475,7 +475,7 @@ def eval_dpmodel_conservative(
 
     atomic_model = model.atomic_model
     descrpt = atomic_model.descriptor
-    fitting = atomic_model.fitting_net
+    fitting = getattr(atomic_model, "fitting_net", None) or atomic_model.fitting
 
     rcut = float(descrpt.get_rcut())
     rs = float(descrpt.get_rcut_smth())
@@ -1002,7 +1002,7 @@ def certify_dp_model_stride(
 
     model = load_energy_dpmodel(model_or_path)
     descrpt = model.atomic_model.descriptor
-    fitting = model.atomic_model.fitting_net
+    fitting = getattr(model.atomic_model, "fitting_net", None) or model.atomic_model.fitting
 
     ds0 = stride0 if isinstance(stride0, Fraction) else Fraction(stride0)
     ds1 = ds0 * coarse_ratio

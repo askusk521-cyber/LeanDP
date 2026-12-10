@@ -363,7 +363,7 @@ def _calibrate_dpmodel_linear_readout(
     Returns the fitted force RMSE (eV/Å) across all calibration frames.
     """
     descrpt = model.atomic_model.descriptor
-    fitting = model.atomic_model.fitting_net
+    fitting = getattr(model.atomic_model, "fitting_net", None) or model.atomic_model.fitting
     ntypes = descrpt.ntypes
     is_se_r = np.asarray(descrpt.davg).shape[-1] == 1
     n_cols = 1 if is_se_r else 4
