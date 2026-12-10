@@ -78,7 +78,7 @@ def plot_fig1_continuum_gap(act1: dict[str, Any], out_dir: Path) -> None:
         dx_m,
         f_mis - f_div,
         color="#D55E00",
-        label="Non-divisible $\\Delta s_1=0.03$ ($C^{-1}$ break)",
+        label="Non-divisible $\\Delta s_1=0.07$ ($C^{-1}$ break)",
     )
     ax.plot(
         dx_m,
@@ -141,7 +141,7 @@ def plot_fig1_continuum_gap(act1: dict[str, Any], out_dir: Path) -> None:
     ax = axes[1, 1]
     nve = act1["nve_trajectories"]
     series_cfg = [
-        ("water_raw_dpmodel", "Raw .dp (RMSE ~20 meV/Å, $C^2$ conservative)", "#0072B2", "-"),
+        ("water_raw_dpmodel", "Raw .dp (RMSE 77 meV/Å, $C^2$ conservative)", "#0072B2", "-"),
         (
             "water_certified_compressed_f64",
             "LeanDP-certified compressed ($\\Delta s_1^*=0.01$)",

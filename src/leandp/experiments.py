@@ -106,10 +106,10 @@ def run_act1_continuum_gap(
         min_nbor_dist=0.8, table_extrapolate=5, table_stride_1=0.01, table_stride_2=0.1
     )
 
-    # Defect (d): BaseTabulate non-divisible stride (stride0 = 0.03 on integer [s_min, s_ext])
+    # Defect (d): BaseTabulate non-divisible stride (stride0 = 0.07 on integer [s_min, s_ext])
     water_misaligned = deepcopy(water_raw)
     water_misaligned.atomic_model.descriptor.enable_compression(
-        min_nbor_dist=0.8, table_extrapolate=5, table_stride_1=0.03, table_stride_2=0.3
+        min_nbor_dist=0.8, table_extrapolate=5, table_stride_1=0.07, table_stride_2=0.7
     )
 
     # Defect (e): float32 over-refined stride (stride0 = 5e-4)

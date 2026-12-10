@@ -146,6 +146,7 @@ def _export_backend_evaluators(
     *,
     compress_min_nbor_dist: float | None = None,
     compress_stride0: float | None = None,
+    include_tf_jax: bool = True,
 ) -> dict[str, Any]:
     """Instantiate native ``dpmodel``, ``pytorch`` (CUDA), ``tensorflow`` (.pb), & ``jax`` (XLA)."""
     import sys
@@ -197,7 +198,11 @@ def _export_backend_evaluators(
         pt_fast = torch.jit.script(pt_m)
         evaluators["pytorch"] = ("pt_module", pt_fast, device)
 
-    if avail.get("tensorflow") and not is_compressed:
+    if include_tf_jax and avail.get("tensorflow") and not is_compressed:
+        with contextlib.suppress(Exception):
+            import tensorflow as tf
+
+            tf.config.set_visible_devices([], "GPU")
         dp_bin = Path(sys.executable).parent / "dp"
         dp_path = work_dir / f"{tag}.dp"
         pb_path = work_dir / f"{tag}.pb"
@@ -214,7 +219,7 @@ def _export_backend_evaluators(
         if res.returncode == 0 and pb_path.is_file():
             evaluators["tensorflow"] = ("deep_pot", DeepPot(str(pb_path)))
 
-    if avail.get("jax") and not is_compressed:
+    if include_tf_jax and avail.get("jax") and not is_compressed:
         with contextlib.suppress(Exception):
             import jax
             from deepmd.jax.model.base_model import BaseModel as JAXBaseModel
@@ -385,13 +390,25 @@ def run_act4_multibackend_and_nve(
         cu_comp_evals = _export_backend_evaluators(
             cu_comp, work_dir, "cu_comp", compress_min_nbor_dist=2.10, compress_stride0=ds_cu
         )
-        w_raw_evals = _export_backend_evaluators(water_raw, work_dir, "water_raw")
-        w_comp_evals = _export_backend_evaluators(
-            water_comp, work_dir, "water_comp", compress_min_nbor_dist=0.90, compress_stride0=ds_w
+        w_raw_evals = _export_backend_evaluators(
+            water_raw, work_dir, "water_raw", include_tf_jax=False
         )
-        m_raw_evals = _export_backend_evaluators(mal_raw, work_dir, "mal_raw")
+        w_comp_evals = _export_backend_evaluators(
+            water_comp,
+            work_dir,
+            "water_comp",
+            compress_min_nbor_dist=0.90,
+            compress_stride0=ds_w,
+            include_tf_jax=False,
+        )
+        m_raw_evals = _export_backend_evaluators(mal_raw, work_dir, "mal_raw", include_tf_jax=False)
         m_comp_evals = _export_backend_evaluators(
-            mal_comp, work_dir, "mal_comp", compress_min_nbor_dist=0.90, compress_stride0=ds_m
+            mal_comp,
+            work_dir,
+            "mal_comp",
+            compress_min_nbor_dist=0.90,
+            compress_stride0=ds_m,
+            include_tf_jax=False,
         )
 
         # Synthesize 6-manifold Boundary Golden Suite for Copper single-species se_e2_a
