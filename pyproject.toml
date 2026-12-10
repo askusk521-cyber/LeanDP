@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "leandp"
+version = "0.1.0"
+description = "Formal mathematical specification, spline error certification, and adversarial boundary synthesis for DeePMD-kit v3 (dpmodel & dp compress)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+dp = [
+    "h5py>=3.10",
+    "pyyaml>=6.0",
+]
+oracle = [
+    "deepmd-kit>=3.1",
+    "scipy>=1.12",
+    "sympy>=1.13",
+]
+
+[project.scripts]
+leandp = "leandp.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

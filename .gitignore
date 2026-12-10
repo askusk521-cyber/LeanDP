@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Lean 4 / Lake
+.lake/
+lake-packages/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local run outputs, model checkpoints, and scheduler logs
+data/raw/
+data/cache/
+runs/
+artifacts/
+*.dp
+*.pb
+*.pt
+*.pth
+*.h5
+*.hdf5
+*.parquet
+*.npz
+*.chk
+slurm-*.out
+slurm-*.err
+.DS_Store
