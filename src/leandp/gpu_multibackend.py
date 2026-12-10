@@ -368,21 +368,28 @@ def _find_3d_basin_minimum(
     coords_seed: np.ndarray,
     *,
     z_break_sigma: float = 0.02,
+    pert_3d_sigma: float = 0.0,
+    maxiter: int = 300,
     seed: int = 7,
 ) -> np.ndarray:
-    """Break planar z=0 mirror symmetry and L-BFGS-B converge to a 3D positive-definite minimum."""
+    """Break planar/lattice symmetry and L-BFGS-B converge to a 3D positive-definite minimum."""
     from scipy.optimize import minimize
 
     rng = np.random.default_rng(seed)
     c_init = coords_seed.copy()
-    c_init[:, 2] += rng.normal(0.0, z_break_sigma, size=c_init.shape[0])
+    if pert_3d_sigma > 0.0:
+        c_init += rng.normal(0.0, pert_3d_sigma, size=c_init.shape)
+    else:
+        c_init[:, 2] += rng.normal(0.0, z_break_sigma, size=c_init.shape[0])
     shape = c_init.shape
 
     def _obj(x_flat: np.ndarray) -> tuple[float, np.ndarray]:
         e_val, f_val = force_cb(x_flat.reshape(shape))
         return float(e_val), -np.asarray(f_val, dtype=np.float64).reshape(-1)
 
-    res = minimize(_obj, c_init.reshape(-1), method="L-BFGS-B", jac=True, options={"maxiter": 300})
+    res = minimize(
+        _obj, c_init.reshape(-1), method="L-BFGS-B", jac=True, options={"maxiter": maxiter}
+    )
     return np.asarray(res.x, dtype=np.float64).reshape(shape)
 
 
@@ -628,13 +635,16 @@ def run_act4_multibackend_and_nve(
 
             return _fn
 
-        # 1. Condensed-Phase Water (48 atoms, relaxed basin, dt = 0.20 fs -> 45 steps/O-H period)
+        # 1. Condensed-Phase Water (48 atoms, L-BFGS-B H-bond network basin, dt = 0.20 fs)
         w_c0_grid, w_t0, w_cell = make_water_pbc_config(n_side=2)
         w_raw_cb = make_force_cb(fast_backend, w_raw_evals[fast_backend], w_t0, w_cell)
         w_comp_cb = make_force_cb(fast_backend, w_comp_evals[fast_backend], w_t0, w_cell)
-        w_c0 = _relax_coords_damped(w_raw_cb, w_c0_grid, np.diag(w_cell), steps=60)
+        w_c0 = np.mod(
+            _find_3d_basin_minimum(w_raw_cb, w_c0_grid, pert_3d_sigma=0.03, maxiter=600, seed=11),
+            np.diag(w_cell),
+        )
         w_masses = np.array([MASS_AMU["O"] if t == 0 else MASS_AMU["H"] for t in w_t0])
-        w_v0 = sample_maxwell_boltzmann_velocities(w_masses, temperature_k=210.0, seed=404)
+        w_v0 = sample_maxwell_boltzmann_velocities(w_masses, temperature_k=120.0, seed=404)
         w_nve_raw = run_velocity_verlet_nve(
             w_raw_cb,
             w_c0,
