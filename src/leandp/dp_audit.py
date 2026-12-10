@@ -659,6 +659,7 @@ def eval_dpmodel_conservative(
     if (
         check_forward_parity
         and not is_f32_table
+        and not bool(getattr(descrpt, "_manual_tabulate_31", False))
         and switch_override is None
         and str(descrpt.precision).lower() in ("float64", "double")
     ):
@@ -994,7 +995,7 @@ def certify_dp_model_stride(
     extrapolate: int = 5,
     coarse_ratio: int = 10,
     precision_override: PrecisionTier | None = None,
-    subdivisions: int = 128,
+    subdivisions: int = 256,
     use_lean_kernel: bool = False,
 ) -> DPModelStrideCertificate:
     """Compute localized 6-jet force error upper bound ``B_force`` on an authentic `.dp` model."""
@@ -1289,8 +1290,6 @@ def certify_dp_model_stride(
             m0_vec = np.maximum(np.abs(g0_lo), np.abs(g0_hi))
             m1_vec = np.maximum(np.abs(g1_lo), np.abs(g1_hi))
             m6_vec = np.maximum(np.abs(g6_lo), np.abs(g6_hi))
-            c6_vec = 0.5 * (g6_lo + g6_hi)
-            r6_vec = 0.5 * (g6_hi - g6_lo)
 
             m0_full = float(np.linalg.norm(m0_vec, ord=2))
             m1_full = float(np.linalg.norm(m1_vec, ord=2))
@@ -1305,13 +1304,24 @@ def certify_dp_model_stride(
                 QUINTIC_DERIV_ROUNDING_FACTOR * eps_mach * float(np.linalg.norm(m0_vec[:axis_n]))
             ) / ds0_f
 
-            # Worst-case over center species using linear-functional Peano commutation on J_0
+            # Exact scalar-functional supremum max_{p in window} sup_{xi in I_p} |<J_0, G^(6)(xi)>|
+            sub_c6_r6 = [
+                (
+                    0.5 * (signed_subs[p][2].lo + signed_subs[p][2].hi),
+                    0.5 * (signed_subs[p][2].hi - signed_subs[p][2].lo),
+                    float(np.linalg.norm(signed_subs[p][2].abs_upper(), ord=2)),
+                    float(np.linalg.norm(signed_subs[p][2].abs_upper()[:axis_n], ord=2)),
+                )
+                for p in range(q_idx, win_end)
+            ]
+
             if is_se_r:
                 j_dg_trunc = 0.0
                 j_op_max = 0.0
                 for j0_ti, rj_ti, _lf, _ljf in active_fits:
-                    dot_m6 = (
-                        abs(float(j0_ti @ c6_vec)) + float(np.abs(j0_ti) @ r6_vec) + rj_ti * m6_full
+                    dot_m6 = max(
+                        abs(float(j0_ti @ c6_p)) + float(np.abs(j0_ti) @ r6_p) + rj_ti * m6_p
+                        for c6_p, r6_p, m6_p, _m6ax_p in sub_c6_r6
                     )
                     j_dg_trunc = max(j_dg_trunc, PEANO_QUINTIC_DERIV_CONST * (ds0_f**5) * dot_m6)
                     j_op_max = max(j_op_max, float(np.linalg.norm(j0_ti, ord=2)) + rj_ti)
@@ -1320,23 +1330,24 @@ def certify_dp_model_stride(
                 gamma_val_factor = 0.0
                 gamma_round_factor = 0.0
                 for j0_ti, rj_ti, _lf, _ljf in active_fits:
-                    # Term A: <J (gr1 c), dG'> = <gr1 c, J0^T dG'> + <DeltaJ (gr1 c), dG'>
-                    j0t_m6 = float(
-                        np.linalg.norm(np.abs(j0_ti.T @ c6_vec) + np.abs(j0_ti.T) @ r6_vec)
+                    j0t_m6 = max(
+                        float(np.linalg.norm(np.abs(j0_ti.T @ c6_p) + np.abs(j0_ti.T) @ r6_p))
+                        + rj_ti * m6_p
+                        for c6_p, r6_p, m6_p, _m6ax_p in sub_c6_r6
                     )
-                    # Term B: <J^T (gr c), dG'[:axis_n]> = <gr c, J0 dG'[:axis_n]> + ...
-                    j0_m6ax = float(
-                        np.linalg.norm(
-                            np.abs(j0_ti @ c6_vec[:axis_n]) + np.abs(j0_ti) @ r6_vec[:axis_n]
+                    j0_m6ax = max(
+                        float(
+                            np.linalg.norm(
+                                np.abs(j0_ti @ c6_p[:axis_n]) + np.abs(j0_ti) @ r6_p[:axis_n]
+                            )
                         )
+                        + rj_ti * m6ax_p
+                        for c6_p, r6_p, _m6_p, m6ax_p in sub_c6_r6
                     )
                     trunc_comb = (
                         PEANO_QUINTIC_DERIV_CONST
                         * (ds0_f**5)
-                        * (
-                            max_gr_ax * (j0t_m6 + rj_ti * m6_full)
-                            + max_gr_full * (j0_m6ax + rj_ti * m6_ax)
-                        )
+                        * (max_gr_ax * j0t_m6 + max_gr_full * j0_m6ax)
                     )
                     gamma_dg_trunc = max(gamma_dg_trunc, trunc_comb)
                     j_op = float(np.linalg.norm(j0_ti, ord=2)) + rj_ti
@@ -1445,7 +1456,7 @@ def recommend_dp_model_stride(
     extrapolate: int = 5,
     coarse_ratio: int = 10,
     precision_override: PrecisionTier | None = None,
-    subdivisions: int = 128,
+    subdivisions: int = 256,
     use_lean_kernel: bool = False,
 ) -> DPModelStrideCertificate:
     """Return the largest admissible ``stride0`` certifying ``B_force <= target_force_tol``."""

@@ -4,6 +4,7 @@ set -euo pipefail
 PY_BIN="/group/software/deepmd-kit-3.1.1/bin/python"
 export PYTHONPATH="src:${PYTHONPATH:-}"
 export PYTHONUNBUFFERED=1
+export PYTHONNOUSERSITE=1
 
 if [[ ! -f datasets/frozen/water_spc_se_e2_a.dp ]]; then
   echo "=== [1/2] Training & Freezing 4 Calibrated [25, 50, 100] .dp Models on RTX 5090 ==="

@@ -786,7 +786,7 @@ def run_act3_compression_ucurve(
                 ds0,
                 min_nbor_dist=r_min_str,
                 precision_override="float64",
-                subdivisions=128,
+                subdivisions=256,
                 use_lean_kernel=False,
             )
             viol64 = emp_f64 > cert_f64.certified_force_bound
@@ -794,7 +794,7 @@ def run_act3_compression_ucurve(
                 all_violations += 1
             total_evals += 1
             ratio64 = cert_f64.certified_force_bound / max(emp_f64, 1.0e-30)
-            if ds0 in (Fraction(1, 25), Fraction(1, 20), Fraction(1, 10)):
+            if ds0 >= Fraction(1, 100):
                 best_tightness_ratios_f64.append(ratio64)
 
             records_f64.append(
@@ -827,7 +827,7 @@ def run_act3_compression_ucurve(
                 ds0,
                 min_nbor_dist=r_min_str,
                 precision_override="float32",
-                subdivisions=128,
+                subdivisions=256,
                 use_lean_kernel=False,
             )
             viol32 = emp_f32 > cert_f32.certified_force_bound

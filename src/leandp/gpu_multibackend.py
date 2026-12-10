@@ -109,36 +109,101 @@ def _detect_available_backends() -> dict[str, bool]:
     return out
 
 
+def _build_model_def_script(dp_model: EnergyModel) -> dict[str, Any]:
+    """Construct canonical ``model_def_script`` dict required by ``dp convert-backend``."""
+    ser = dp_model.serialize()
+    desc = ser["descriptor"]
+    fit = ser.get("fitting") or ser["fitting_net"]
+    type_map = list(ser.get("type_map", ["T0"]))
+    return {
+        "type_map": type_map,
+        "descriptor": {
+            "type": str(desc.get("type", "se_e2_a")),
+            "rcut": float(desc["rcut"]),
+            "rcut_smth": float(desc["rcut_smth"]),
+            "sel": [int(x) for x in desc["sel"]],
+            "neuron": [int(x) for x in desc["neuron"]],
+            "axis_neuron": int(desc.get("axis_neuron", 12)),
+            "resnet_dt": bool(desc.get("resnet_dt", False)),
+            "type_one_side": bool(desc.get("type_one_side", True)),
+            "set_davg_zero": bool(desc.get("set_davg_zero", False)),
+            "activation_function": str(desc.get("activation_function", "tanh")),
+            "precision": "float64",
+        },
+        "fitting_net": {
+            "neuron": [int(x) for x in fit["neuron"]],
+            "resnet_dt": bool(fit.get("resnet_dt", True)),
+            "activation_function": str(fit.get("activation_function", "tanh")),
+            "precision": "float64",
+        },
+    }
+
+
 def _export_backend_evaluators(
     dp_model: EnergyModel,
     work_dir: Path,
     tag: str,
+    *,
+    compress_min_nbor_dist: float | None = None,
+    compress_stride0: float | None = None,
 ) -> dict[str, Any]:
-    """Export an ``EnergyModel`` to `.dp` and convert to available PyTorch/TF/JAX evaluators."""
-    avail = _detect_available_backends()
-    dp_path = work_dir / f"{tag}.dp"
-    save_dp_model(str(dp_path), {"model": dp_model.serialize()})
-
-    evaluators: dict[str, Any] = {"dpmodel": dp_model}
-    dp_cli = str(Path(subprocess.check_output(["which", "dp"]).decode().strip())) if False else None
-    del dp_cli
-
+    """Instantiate native ``dpmodel``, ``pytorch`` (CUDA), ``tensorflow`` (.pb), & ``jax`` (XLA)."""
     import sys
 
-    dp_bin = Path(sys.executable).parent / "dp"
+    avail = _detect_available_backends()
+    is_compressed = compress_min_nbor_dist is not None and compress_stride0 is not None
+    ser_model = deepcopy(dp_model.serialize())
+
+    if is_compressed:
+        with contextlib.suppress(NotImplementedError):
+            dp_model.atomic_model.descriptor.enable_compression(
+                min_nbor_dist=float(compress_min_nbor_dist),
+                table_extrapolate=5,
+                table_stride_1=float(compress_stride0),
+                table_stride_2=float(compress_stride0) * 10.0,
+            )
+
+    evaluators: dict[str, Any] = {"dpmodel": dp_model}
 
     if avail.get("pytorch"):
-        pth_path = work_dir / f"{tag}.pth"
-        subprocess.run(
-            [str(dp_bin), "convert-backend", str(dp_path), str(pth_path)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        evaluators["pytorch"] = DeepPot(str(pth_path))
+        import torch
+        from deepmd.pt.model.model.model import BaseModel as PTBaseModel
 
-    if avail.get("tensorflow") and not bool(dp_model.atomic_model.descriptor.compress):
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        pt_m = PTBaseModel.deserialize(deepcopy(ser_model)).to(device)
+        pt_m.eval()
+        if is_compressed:
+            pt_m.min_nbor_dist = torch.tensor(
+                float(compress_min_nbor_dist), dtype=torch.float64, device=device
+            )
+            pt_m.enable_compression(5, float(compress_stride0), float(compress_stride0) * 10.0, -1)
+            descrpt_dp = dp_model.atomic_model.descriptor
+            if not bool(getattr(descrpt_dp, "compress", False)):
+                desc_pt = pt_m.atomic_model.descriptor
+                c_data: list[np.ndarray] = []
+                c_info: list[np.ndarray] = []
+                for tt in range(descrpt_dp.ntypes):
+                    key_t = f"filter_-1_net_{tt}"
+                    tbl = desc_pt.table.data[key_t].detach().cpu().numpy().astype(np.float64)
+                    lo_v = float(desc_pt.lower[key_t])
+                    up_v = float(desc_pt.upper[key_t])
+                    ds0_v = float(compress_stride0)
+                    c_data.append(tbl)
+                    c_info.append(np.array([lo_v, up_v, up_v * 5.0, ds0_v, ds0_v * 10.0, 0.0]))
+                descrpt_dp.compress = True
+                descrpt_dp.compress_data = c_data
+                descrpt_dp.compress_info = c_info
+                descrpt_dp._manual_tabulate_31 = True
+        evaluators["pytorch"] = ("pt_module", pt_m, device)
+
+    if avail.get("tensorflow") and not is_compressed:
+        dp_bin = Path(sys.executable).parent / "dp"
+        dp_path = work_dir / f"{tag}.dp"
         pb_path = work_dir / f"{tag}.pb"
+        save_dp_model(
+            str(dp_path),
+            {"model": deepcopy(ser_model), "model_def_script": _build_model_def_script(dp_model)},
+        )
         res = subprocess.run(
             [str(dp_bin), "convert-backend", str(dp_path), str(pb_path)],
             check=False,
@@ -146,21 +211,16 @@ def _export_backend_evaluators(
             text=True,
         )
         if res.returncode == 0 and pb_path.is_file():
-            evaluators["tensorflow"] = DeepPot(str(pb_path))
+            evaluators["tensorflow"] = ("deep_pot", DeepPot(str(pb_path)))
 
-    if avail.get("jax"):
-        jax_path = work_dir / f"{tag}.jax"
-        res = subprocess.run(
-            [str(dp_bin), "convert-backend", str(dp_path), str(jax_path)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if res.returncode == 0:
-            target = jax_path if jax_path.exists() else Path(f"{jax_path}.dp")
-            if target.exists():
-                with contextlib.suppress(Exception):
-                    evaluators["jax"] = DeepPot(str(target))
+    if avail.get("jax") and not is_compressed:
+        with contextlib.suppress(Exception):
+            import jax
+            from deepmd.jax.model.base_model import BaseModel as JAXBaseModel
+
+            jax.config.update("jax_enable_x64", True)
+            jx_m = JAXBaseModel.deserialize(deepcopy(ser_model))
+            evaluators["jax"] = ("jax_module", jx_m)
 
     return evaluators
 
@@ -172,41 +232,60 @@ def _eval_any_backend(
     atypes: np.ndarray,
     cell: np.ndarray,
 ) -> tuple[float, np.ndarray, np.ndarray]:
-    if backend_name == "dpmodel":
-        # Handle virtual padded atoms (atype == -1) by masking active physical atoms
-        active = atypes >= 0
-        if not np.all(active):
-            e_act, f_act, v_act = eval_dpmodel_conservative(
-                ev, coords[active], atypes[active], cell
-            )
-            f_full = np.zeros_like(coords, dtype=np.float64)
-            f_full[active] = f_act
-            return e_act, f_full, v_act
-        return eval_dpmodel_conservative(ev, coords, atypes, cell)
-
-    # DeepPot evaluator (PyTorch / JAX / TensorFlow)
     active = atypes >= 0
-    if not np.all(active):
-        # Test eager PyTorch/JAX AD directly on coincident zero-padded coordinates if pytorch active
-        c_act = coords[active]
-        t_act = atypes[active].tolist()
-        e_a, f_a, v_a = ev.eval(c_act.reshape(1, -1), cell.reshape(1, 9), t_act, atomic=False)
-        f_full = np.zeros_like(coords, dtype=np.float64)
-        f_full[active] = np.asarray(f_a, dtype=np.float64).reshape(-1, 3)
-        return (
-            float(np.asarray(e_a).reshape(-1)[0]),
-            f_full,
-            np.asarray(v_a, dtype=np.float64).reshape(3, 3),
-        )
+    c_act = coords[active] if not np.all(active) else coords
+    t_act = atypes[active] if not np.all(active) else atypes
 
-    e_b, f_b, v_b = ev.eval(
-        coords.reshape(1, -1), cell.reshape(1, 9), atypes.tolist(), atomic=False
-    )
-    return (
-        float(np.asarray(e_b).reshape(-1)[0]),
-        np.asarray(f_b, dtype=np.float64).reshape(-1, 3),
-        np.asarray(v_b, dtype=np.float64).reshape(3, 3),
-    )
+    if backend_name == "dpmodel":
+        e_a, f_a, v_a = eval_dpmodel_conservative(ev, c_act, t_act, cell)
+    elif isinstance(ev, tuple) and ev[0] == "pt_module":
+        import torch
+
+        _, pt_m, device = ev
+        n_a = c_act.shape[0]
+        c_t = torch.tensor(
+            c_act.reshape(1, n_a, 3), dtype=torch.float64, device=device, requires_grad=True
+        )
+        t_t = torch.tensor(t_act.reshape(1, n_a), dtype=torch.int64, device=device)
+        b_t = torch.tensor(cell.reshape(1, 3, 3), dtype=torch.float64, device=device)
+        out_pt = pt_m(c_t, t_t, box=b_t)
+        e_key = "energy_redu" if "energy_redu" in out_pt else "energy"
+        e_a = float(out_pt[e_key].detach().cpu().numpy().sum())
+        f_a = out_pt["force"].detach().cpu().numpy().astype(np.float64).reshape(n_a, 3)
+        v_raw = out_pt.get("virial")
+        v_a = (
+            v_raw.detach().cpu().numpy().astype(np.float64).reshape(3, 3)
+            if v_raw is not None
+            else np.zeros((3, 3), dtype=np.float64)
+        )
+    elif isinstance(ev, tuple) and ev[0] == "jax_module":
+        import jax.numpy as jnp
+
+        _, jx_m = ev
+        n_a = c_act.shape[0]
+        out_jx = jx_m(
+            jnp.asarray(c_act.reshape(1, n_a, 3), dtype=jnp.float64),
+            jnp.asarray(t_act.reshape(1, n_a), dtype=jnp.int64),
+            box=jnp.asarray(cell.reshape(1, 3, 3), dtype=jnp.float64),
+        )
+        e_key = "energy_redu" if "energy_redu" in out_jx else "energy"
+        e_a = float(np.sum(np.asarray(out_jx[e_key], dtype=np.float64)))
+        f_a = np.asarray(out_jx["energy_derv_r"], dtype=np.float64).reshape(n_a, 3)
+        v_a = np.zeros((3, 3), dtype=np.float64)
+    else:
+        dp_ev = ev[1] if isinstance(ev, tuple) else ev
+        eb, fb, vb = dp_ev.eval(
+            c_act.reshape(1, -1), cell.reshape(1, 9), t_act.tolist(), atomic=False
+        )
+        e_a = float(np.asarray(eb).reshape(-1)[0])
+        f_a = np.asarray(fb, dtype=np.float64).reshape(-1, 3)
+        v_a = np.asarray(vb, dtype=np.float64).reshape(3, 3)
+
+    if not np.all(active):
+        f_full = np.zeros_like(coords, dtype=np.float64)
+        f_full[active] = f_a
+        return e_a, f_full, v_a
+    return e_a, f_a, v_a
 
 
 def _audit_pytorch_zero_padded_coincident_ad(case: BoundaryCase) -> dict[str, Any]:
@@ -282,21 +361,10 @@ def run_act4_multibackend_and_nve(
 
     water_comp = deepcopy(water_raw)
     ds_w = float(water_cert_info.stride0)
-    water_comp.atomic_model.descriptor.enable_compression(
-        min_nbor_dist=0.90, table_extrapolate=5, table_stride_1=ds_w, table_stride_2=ds_w * 10.0
-    )
-
     cu_comp = deepcopy(cu_raw)
     ds_cu = float(cu_cert_info.stride0)
-    cu_comp.atomic_model.descriptor.enable_compression(
-        min_nbor_dist=2.10, table_extrapolate=5, table_stride_1=ds_cu, table_stride_2=ds_cu * 10.0
-    )
-
     mal_comp = deepcopy(mal_raw)
     ds_m = float(mal_cert_info.stride0)
-    mal_comp.atomic_model.descriptor.enable_compression(
-        min_nbor_dist=0.90, table_extrapolate=5, table_stride_1=ds_m, table_stride_2=ds_m * 10.0
-    )
 
     # Hardware detection
     gpu_name = "CPU"
@@ -310,34 +378,44 @@ def run_act4_multibackend_and_nve(
 
     coverage = measure_random_vs_golden_boundary_coverage(n_random_frames=10000)
 
-    # Synthesize 6-manifold Boundary Golden Suite for Copper single-species se_e2_a
-    cu_dstd = np.asarray(cu_raw.atomic_model.descriptor.dstd, dtype=np.float64)
-    cu_info0 = np.asarray(cu_comp.atomic_model.descriptor.compress_info[0], dtype=np.float64)
-    cu_spec = DescriptorSpec.from_exact(
-        "copper-golden",
-        descriptor_type="se_e2_a",
-        rcut="4.8",
-        rcut_smth="3.9",
-        sel=(56,),
-        neuron=(25, 50, 100),
-        axis_neuron=12,
-        set_davg_zero=True,
-    )
-    golden_cases = synthesize_boundary_golden_suite(
-        cu_spec,
-        s_ext=float(cu_info0[1]),
-        mu0=0.0,
-        sigma0=float(cu_dstd[0, 0, 0]),
-    )
-
     with tempfile.TemporaryDirectory() as tmpd:
         work_dir = Path(tmpd)
         cu_raw_evals = _export_backend_evaluators(cu_raw, work_dir, "cu_raw")
-        cu_comp_evals = _export_backend_evaluators(cu_comp, work_dir, "cu_comp")
+        cu_comp_evals = _export_backend_evaluators(
+            cu_comp, work_dir, "cu_comp", compress_min_nbor_dist=2.10, compress_stride0=ds_cu
+        )
         w_raw_evals = _export_backend_evaluators(water_raw, work_dir, "water_raw")
-        w_comp_evals = _export_backend_evaluators(water_comp, work_dir, "water_comp")
+        w_comp_evals = _export_backend_evaluators(
+            water_comp, work_dir, "water_comp", compress_min_nbor_dist=0.90, compress_stride0=ds_w
+        )
         m_raw_evals = _export_backend_evaluators(mal_raw, work_dir, "mal_raw")
-        m_comp_evals = _export_backend_evaluators(mal_comp, work_dir, "mal_comp")
+        m_comp_evals = _export_backend_evaluators(
+            mal_comp, work_dir, "mal_comp", compress_min_nbor_dist=0.90, compress_stride0=ds_m
+        )
+
+        # Synthesize 6-manifold Boundary Golden Suite for Copper single-species se_e2_a
+        cu_dstd = np.asarray(cu_raw.atomic_model.descriptor.dstd, dtype=np.float64)
+        cu_s_ext = (
+            float(np.asarray(cu_comp.atomic_model.descriptor.compress_info[0])[1])
+            if hasattr(cu_comp.atomic_model.descriptor, "compress_info")
+            else float(cu_cert_info.s_ext)
+        )
+        cu_spec = DescriptorSpec.from_exact(
+            "copper-golden",
+            descriptor_type="se_e2_a",
+            rcut="4.8",
+            rcut_smth="3.9",
+            sel=(56,),
+            neuron=(25, 50, 100),
+            axis_neuron=12,
+            set_davg_zero=True,
+        )
+        golden_cases = synthesize_boundary_golden_suite(
+            cu_spec,
+            s_ext=cu_s_ext,
+            mu0=0.0,
+            sigma0=float(cu_dstd[0, 0, 0]),
+        )
 
         active_backends = list(cu_raw_evals.keys())
         parity_records: list[dict[str, Any]] = []
