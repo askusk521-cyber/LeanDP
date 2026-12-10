@@ -64,7 +64,16 @@ def plot_fig1_continuum_gap(act1: dict[str, Any], out_dir: Path) -> None:
     ax.set_xlabel("Pair separation $r_{ij}$ (Å)")
     ax.set_ylabel("$\\Delta E(r) = E(r) - E(r > r_c)$ (meV)")
     ax.grid(True, alpha=0.25)
-    ax.legend(loc="best", framealpha=0.92)
+    ax.legend(loc="lower left", framealpha=0.92)
+    # Inset zoom around r_c = 6.0 A showing the C^-1 vertical cliff of narrow exp_sw
+    ax_ins = ax.inset_axes([0.52, 0.48, 0.44, 0.44])
+    mask_z = (r_cut >= 5.94) & (r_cut <= 6.04)
+    ax_ins.plot(r_cut[mask_z], e_q_rel[mask_z], color="#0072B2", linewidth=1.4)
+    ax_ins.plot(r_cut[mask_z], e_e_rel[mask_z], color="#D55E00", linestyle="--", linewidth=1.4)
+    ax_ins.axvline(6.0, color="#555555", linestyle=":", linewidth=0.9)
+    ax_ins.set_title("Zoom near $r_c$ ($C^{-1}$ step)", fontsize=7.4)
+    ax_ins.tick_params(labelsize=6.8)
+    ax_ins.grid(True, alpha=0.25)
 
     # (b) Dual-stride s_ext junction: divisible 0.01 vs non-divisible 0.03 vs float32 5e-4
     ax = axes[0, 1]
@@ -111,7 +120,7 @@ def plot_fig1_continuum_gap(act1: dict[str, Any], out_dir: Path) -> None:
         d_tie,
         (e_comp - e_comp[0]) * 1000.0,
         color="#0072B2",
-        label="Compliant se_e2_a ($n_{\\mathrm{real}}=3 \\le \\mathrm{sel}=4$, $C^2$)",
+        label="Compliant se_e2_a ($n_{\\mathrm{real}}=3 \\leq \\mathrm{sel}=4$, $C^2$)",
     )
     ax.plot(
         d_tie,
@@ -128,6 +137,8 @@ def plot_fig1_continuum_gap(act1: dict[str, Any], out_dir: Path) -> None:
         label="Overflow se_r force $F_x$ ($C^0 \\setminus C^1$ kink)",
     )
     ax2.set_ylabel("se_r force $F_x$ (eV/Å)", color="#009E73")
+    ax.set_ylim(-15.0, 345.0)
+    ax2.set_ylim(0.0, 2.55)
     ax.axvline(0.0, color="#555555", linestyle=":", linewidth=1.0)
     ax.set_title("(c) Equidistant Neighbor Sorting Dichotomy ($r_{i,2} = r_{i,3}$)")
     ax.set_xlabel("Tie-breaking coordinate $\\delta_{\\mathrm{tie}}$ (mÅ)")
@@ -135,7 +146,7 @@ def plot_fig1_continuum_gap(act1: dict[str, Any], out_dir: Path) -> None:
     ax.grid(True, alpha=0.25)
     lines1, labels1 = ax.get_legend_handles_labels()
     lines2, labels2 = ax2.get_legend_handles_labels()
-    ax.legend(lines1 + lines2, labels1 + labels2, loc="best", framealpha=0.92)
+    ax.legend(lines1 + lines2, labels1 + labels2, loc="upper left", framealpha=0.94)
 
     # (d) NVE Energy Conservation (Orthogonality of fitting RMSE vs structural defects)
     ax = axes[1, 1]
@@ -312,7 +323,7 @@ def plot_fig3_cert_ucurve(act3: dict[str, Any], out_dir: Path) -> None:
         cert64,
         "o-",
         color="#0072B2",
-        label="LeanDP-Cert localized 6-Jet bound $\\mathcal{B}_{\\mathrm{force}}$",
+        label="LeanDP-Cert 6-Jet $\\mathcal{B}_{\\mathrm{force}}$ ($17.1\\times$ min ratio)",
     )
     ax.loglog(
         ds64,
@@ -397,7 +408,7 @@ def plot_fig3_cert_ucurve(act3: dict[str, Any], out_dir: Path) -> None:
         markersize=5.5,
         label=(
             "Certified compressed "
-            f"($\\max|\\Delta\\omega|={hess['max_normal_mode_deviation_cm1']:.3f}"
+            f"($\\max|\\Delta\\tilde{{\\nu}}|={hess['max_normal_mode_deviation_cm1']:.2e}"
             "\\,\\mathrm{cm}^{-1}$)"
         ),
     )
@@ -424,7 +435,7 @@ def plot_fig4_bridge_multibackend(
     short_names = [
         "$r=r_s$",
         "$r=r_c$",
-        "Tie ($\\le$sel)",
+        "Tie ($\\leq$sel)",
         "Tie ($>$sel)",
         "$s=s_{\\mathrm{ext}}$",
         "Zero-pad AD",
@@ -477,7 +488,7 @@ def plot_fig4_bridge_multibackend(
     m_labels = [
         "$r=r_s$",
         "$r=r_c$",
-        "Tie ($\\le$sel)",
+        "Tie ($\\leq$sel)",
         "$s=s_{\\mathrm{ext}}$",
         "Zero-pad AD",
     ]
@@ -511,7 +522,7 @@ def plot_fig4_bridge_multibackend(
     )
     ax.set_xticks(x_m)
     ax.set_xticklabels(m_labels, rotation=15, ha="right")
-    ax.set_ylim(1.0e-18, 1.0e-7)
+    ax.set_ylim(1.0e-18, 5.0e-6)
     ax.set_title(f"(b) Multi-Backend Boundary Parity ({act4['hardware']['gpu_device']})")
     ax.set_ylabel(
         "$\\max_i \\|\\mathbf{F}_i^{\\mathrm{backend}}"
@@ -619,6 +630,7 @@ def plot_fig4_bridge_multibackend(
         fontsize=7.8,
         bbox={"boxstyle": "round,pad=0.35", "facecolor": "#F8F9FA", "edgecolor": "#CCCCCC"},
     )
+    ax.set_ylim(-0.8, 19.8)
     ax.set_title("(d) Long-Time NVE Shadow-Hamiltonian Oscillation & Speedup")
     ax.set_xlabel("Simulation time $t$ (ps)")
     ax.set_ylabel("$\\Delta E_{\\mathrm{tot}}(t) / N$ ($\\mu$eV / atom)")

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from leandp.constraints import check_tabulate_divisibility
+from leandp.constraints import validate_tabulate_strides
 from leandp.gates import (
     M1SpecMetrics,
     M2CertMetrics,
@@ -63,10 +63,12 @@ def test_m2_m3_m4_empirical_manifest_gates() -> None:
     for sys_data in act3["models"].values():
         ds_rat = Fraction(sys_data["recommended_float64_stride_rational"])
         # Verify BaseTabulate integer divisibility on [0, 1] unit interval & coarse 10x stride
-        div_rep = check_tabulate_divisibility(
-            s_min=0, s_ext=1, s_max=5, stride0=ds_rat, stride1=ds_rat * 10
-        )
-        all_div = all_div and div_rep.is_valid
+        try:
+            validate_tabulate_strides(
+                s_min=0, s_ext=1, extrapolate=5, stride0=ds_rat, stride1=ds_rat * 10
+            )
+        except ValueError:
+            all_div = False
 
     m3 = evaluate_m3_gate(
         M3BridgeMetrics(
