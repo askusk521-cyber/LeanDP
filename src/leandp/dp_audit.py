@@ -667,7 +667,9 @@ def eval_dpmodel_conservative(
             atype_arr.reshape(1, nloc),
             box=box_flat.reshape(1, 3, 3) if box_flat is not None else None,
         )
-        ref_e = float(np.asarray(ref_out["energy"]).reshape(-1)[0])
+        ref_e = float(
+            np.sum(np.asarray(ref_out.get("energy_redu", ref_out["energy"]), dtype=np.float64))
+        )
         if abs(total_energy - ref_e) > 1.0e-9 * max(1.0, abs(ref_e)):
             raise RuntimeError(
                 f"Forward energy mismatch vs upstream dpmodel: {total_energy} != {ref_e}"
