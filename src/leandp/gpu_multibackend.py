@@ -201,8 +201,10 @@ def _export_backend_evaluators(
     if include_tf_jax and avail.get("tensorflow") and not is_compressed:
         with contextlib.suppress(Exception):
             import tensorflow as tf
+            from deepmd.tf.env import default_tf_session_config
 
             tf.config.set_visible_devices([], "GPU")
+            default_tf_session_config.device_count["GPU"] = 0
         dp_bin = Path(sys.executable).parent / "dp"
         dp_path = work_dir / f"{tag}.dp"
         pb_path = work_dir / f"{tag}.pb"
