@@ -12,7 +12,6 @@ from typing import Any
 
 import numpy as np
 from deepmd.dpmodel.descriptor.dpa1 import DescrptDPA1
-from deepmd.dpmodel.utils.neighbor_graph import build_neighbor_graph
 from deepmd.dpmodel.utils.nlist import build_neighbor_list, extend_coord_with_ghosts
 from deepmd.dpmodel.utils.region import normalize_coord
 
@@ -465,6 +464,8 @@ def run_act2_tensor_axioms(
         obj.se_atten.mean[...] = 0.0
         obj.se_atten.stddev[...] = 0.1
         return obj
+
+    from deepmd.dpmodel.utils.neighbor_graph import build_neighbor_graph
 
     dpa1_ref = _make_dpa1_with_sel(16)
     n_graph = build_neighbor_graph(
