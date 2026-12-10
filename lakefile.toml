@@ -1,6 +1,6 @@
 name = "LeanDP"
 version = "0.1.0"
-defaultTargets = ["LeanDP"]
+defaultTargets = ["LeanDP", "leandp-cert"]
 
 [[require]]
 name = "mathlib"
@@ -16,3 +16,8 @@ rev = "main"
 name = "LeanDP"
 roots = ["LeanDP"]
 precompileModules = false
+
+
+[[lean_exe]]
+name = "leandp-cert"
+root = "Main"

@@ -22,8 +22,8 @@ PEANO_QUINTIC_DERIV_WORST_U: float = (5.0 - math.sqrt(5.0)) / 10.0
 IEEE754_FLOAT64_UNIT_ROUNDOFF: float = float(np.finfo(np.float64).eps) * 0.5
 IEEE754_FLOAT32_UNIT_ROUNDOFF: float = float(np.finfo(np.float32).eps) * 0.5
 
-# Worst-case finite-difference amplification prefactor in 5 * c_5 * dx^4 for |dx| <= h.
-QUINTIC_DERIV_ROUNDING_FACTOR: float = 60.0
+# Worst-case finite-difference rounding sensitivity max_{u in [0,1]} 2 * 30 u^2 (1-u)^2 = 3.75 <= 6.
+QUINTIC_DERIV_ROUNDING_FACTOR: float = 6.0
 
 # DeePMD-kit v3 smooth attention and exponential switch constants.
 DPA1_DEFAULT_ATTNW_SHIFT: float = 20.0

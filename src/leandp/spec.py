@@ -188,12 +188,17 @@ class CompressionSpec:
         precision: PrecisionTier | None = None,
     ) -> CompressionSpec:
         """Build a validated ``CompressionSpec`` enforcing ``BaseTabulate`` invariants."""
-        if descriptor.descriptor_type in {"dpa1", "se_atten", "se_atten_v2"} and (
-            descriptor.resnet_dt
-        ):
-            raise ValueError(
-                "DeePMD-kit compression forbids resnet_dt=True on attention descriptors"
+        if descriptor.resnet_dt:
+            dims = (1, *descriptor.neuron)
+            has_skip = any(
+                dims[i + 1] == dims[i] or dims[i + 1] == 2 * dims[i]
+                for i in range(len(descriptor.neuron))
             )
+            if has_skip or descriptor.descriptor_type in {"dpa1", "se_atten", "se_atten_v2"}:
+                raise ValueError(
+                    "DeePMD-kit DPTabulate omits NativeLayer.idt; compression forbids "
+                    "descriptor resnet_dt=True (silently corrupts se_e2_a/se_r tables)"
+                )
         r_min = canonicalize_fraction(min_nbor_dist, "min_nbor_dist")
         if r_min <= 0 or r_min >= descriptor.rcut:
             raise ValueError(f"min_nbor_dist ({r_min}) must lie in (0, rcut={descriptor.rcut})")

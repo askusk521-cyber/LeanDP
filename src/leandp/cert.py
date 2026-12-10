@@ -229,6 +229,53 @@ def propagate_tanh_resnet_jet6(
     return m0_upper, m6_padded
 
 
+def propagate_tanh_resnet_jet6_signed(
+    interval_lo: float,
+    interval_hi: float,
+    layers: Sequence[tuple[np.ndarray, np.ndarray]],
+    *,
+    idts: Sequence[np.ndarray | None] | None = None,
+    resnet: bool = True,
+) -> tuple[IntervalVec, IntervalVec, IntervalVec]:
+    """Return signed interval enclosures ``(G_iv, dG_iv, d6G_iv)`` over ``[lo, hi]``."""
+    if not layers:
+        raise ValueError("layers must be non-empty")
+    if idts is not None and len(idts) != len(layers):
+        raise ValueError("idts length must match layers length")
+
+    x_jet: tuple[IntervalVec, ...] = (
+        IntervalVec.from_bounds([interval_lo], [interval_hi]),
+        IntervalVec.constant([1.0]),
+        IntervalVec.constant([0.0]),
+        IntervalVec.constant([0.0]),
+        IntervalVec.constant([0.0]),
+        IntervalVec.constant([0.0]),
+        IntervalVec.constant([0.0]),
+    )
+
+    for layer_idx, (w_raw, b_raw) in enumerate(layers):
+        w = np.asarray(w_raw, dtype=np.float64)
+        b = np.asarray(b_raw, dtype=np.float64).reshape(-1)
+        z_jet = tuple(x_jet[d].linear(w, b if d == 0 else None) for d in range(7))
+        y_jet = tanh_jet6_propagate(z_jet)
+
+        if idts is not None and idts[layer_idx] is not None:
+            idt_vec = IntervalVec.constant(
+                np.asarray(idts[layer_idx], dtype=np.float64).reshape(-1)
+            )
+            y_jet = tuple(y_jet[d].mul(idt_vec) for d in range(7))
+
+        in_dim, out_dim = w.shape
+        if resnet and out_dim == in_dim:
+            y_jet = tuple(y_jet[d].add(x_jet[d]) for d in range(7))
+        elif resnet and out_dim == 2 * in_dim:
+            y_jet = tuple(y_jet[d].add(x_jet[d].concat_double()) for d in range(7))
+
+        x_jet = y_jet
+
+    return x_jet[0], x_jet[1], x_jet[6].scale(720.0)
+
+
 def eval_tanh_resnet_exact_d012(
     xx: np.ndarray,
     layers: Sequence[tuple[np.ndarray, np.ndarray]],

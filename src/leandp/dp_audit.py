@@ -1,0 +1,1474 @@
+"""Static `.dp` well-formedness auditing, conservative forces, and tight certification."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from deepmd.dpmodel.descriptor import DescrptSeA, DescrptSeR
+from deepmd.dpmodel.fitting import EnergyFittingNet
+from deepmd.dpmodel.model.base_model import BaseModel
+from deepmd.dpmodel.model.ener_model import EnergyModel
+from deepmd.dpmodel.utils.nlist import build_neighbor_list, extend_coord_with_ghosts
+from deepmd.dpmodel.utils.region import normalize_coord
+from deepmd.dpmodel.utils.serialization import load_dp_model
+
+from leandp.cert import IntervalVec, propagate_tanh_resnet_jet6_signed
+from leandp.constants import (
+    ADMISSIBLE_FINE_STRIDES,
+    C6_ELIGIBLE_ACTIVATIONS,
+    EXP_SWITCH_SLOPE_FACTOR,
+    IEEE754_FLOAT32_UNIT_ROUNDOFF,
+    IEEE754_FLOAT64_UNIT_ROUNDOFF,
+    NON_C2_ACTIVATIONS,
+    PEANO_QUINTIC_DERIV_CONST,
+    PEANO_QUINTIC_VALUE_CONST,
+    QUINTIC_DERIV_ROUNDING_FACTOR,
+)
+from leandp.lean_backend import certify_resnet_via_lean
+from leandp.spec import CompressionSpec, DescriptorSpec, PrecisionTier
+
+
+def _rehydrate_energy_model_dict(raw_dict: dict[str, Any]) -> EnergyModel:
+    """Rehydrate an ``EnergyModel`` across DeePMD-kit minor serialization versions (3.1 <-> 3.2)."""
+    desc_d = raw_dict["descriptor"]
+    fit_d = raw_dict.get("fitting") or raw_dict["fitting_net"]
+    type_map = list(raw_dict.get("type_map", [f"T{i}" for i in range(len(desc_d["sel"]))]))
+    davg_arr = np.asarray(desc_d["@variables"]["davg"], dtype=np.float64)
+    dstd_arr = np.asarray(desc_d["@variables"]["dstd"], dtype=np.float64)
+    is_se_r = str(desc_d.get("type", "")).lower() == "se_r" or davg_arr.shape[-1] == 1
+    prec = str(desc_d.get("precision", "float64"))
+
+    if is_se_r:
+        descrpt: Any = DescrptSeR(
+            rcut=float(desc_d["rcut"]),
+            rcut_smth=float(desc_d["rcut_smth"]),
+            sel=[int(x) for x in desc_d["sel"]],
+            neuron=[int(x) for x in desc_d["neuron"]],
+            resnet_dt=bool(desc_d.get("resnet_dt", False)),
+            type_one_side=bool(desc_d.get("type_one_side", True)),
+            set_davg_zero=bool(desc_d.get("set_davg_zero", False)),
+            activation_function=str(desc_d.get("activation_function", "tanh")),
+            precision=prec,
+            type_map=type_map,
+            seed=1,
+        )
+    else:
+        descrpt = DescrptSeA(
+            rcut=float(desc_d["rcut"]),
+            rcut_smth=float(desc_d["rcut_smth"]),
+            sel=[int(x) for x in desc_d["sel"]],
+            neuron=[int(x) for x in desc_d["neuron"]],
+            axis_neuron=int(desc_d["axis_neuron"]),
+            resnet_dt=bool(desc_d.get("resnet_dt", False)),
+            type_one_side=bool(desc_d.get("type_one_side", True)),
+            set_davg_zero=bool(desc_d.get("set_davg_zero", False)),
+            activation_function=str(desc_d.get("activation_function", "tanh")),
+            precision=prec,
+            type_map=type_map,
+            seed=1,
+        )
+    descrpt["davg"] = davg_arr
+    descrpt["dstd"] = dstd_arr
+
+    emb_nets = desc_d["embeddings"]["networks"]
+    for idx, net_ser in enumerate(emb_nets):
+        key = (idx,) if descrpt.type_one_side else (idx // len(type_map), idx % len(type_map))
+        target_net = descrpt.embeddings[key]
+        for lyr_obj, lyr_ser in zip(target_net.layers, net_ser["layers"], strict=True):
+            v = lyr_ser["@variables"]
+            lyr_obj.w = np.asarray(v["w"], dtype=np.float64)
+            if v.get("b") is not None:
+                lyr_obj.b = np.asarray(v["b"], dtype=np.float64).reshape(-1)
+            if v.get("idt") is not None:
+                lyr_obj.idt = np.asarray(v["idt"], dtype=np.float64).reshape(-1)
+
+    fitting = EnergyFittingNet(
+        ntypes=len(type_map),
+        dim_descrpt=descrpt.get_dim_out(),
+        neuron=[int(x) for x in fit_d["neuron"]],
+        resnet_dt=bool(fit_d.get("resnet_dt", True)),
+        activation_function=str(fit_d.get("activation_function", "tanh")),
+        precision=str(fit_d.get("precision", prec)),
+        type_map=type_map,
+        seed=1,
+    )
+    if fit_d.get("@variables", {}).get("bias_atom_e") is not None:
+        fitting.bias_atom_e = np.asarray(fit_d["@variables"]["bias_atom_e"], dtype=np.float64)
+    fit_nets = fit_d["nets"]["networks"]
+    for ti, net_ser in enumerate(fit_nets):
+        key_f = () if fitting.mixed_types else (ti,)
+        target_net = fitting.nets[key_f]
+        for lyr_obj, lyr_ser in zip(target_net.layers, net_ser["layers"], strict=True):
+            v = lyr_ser["@variables"]
+            lyr_obj.w = np.asarray(v["w"], dtype=np.float64)
+            if v.get("b") is not None:
+                lyr_obj.b = np.asarray(v["b"], dtype=np.float64).reshape(-1)
+            if v.get("idt") is not None:
+                lyr_obj.idt = np.asarray(v["idt"], dtype=np.float64).reshape(-1)
+
+    return EnergyModel(descrpt, fitting, type_map=type_map)
+
+
+def load_energy_dpmodel(model_or_path: Any) -> Any:
+    """Load an upstream ``deepmd.dpmodel`` ``EnergyModel`` from path, dict, or live instance."""
+    if isinstance(model_or_path, (str, Path)):
+        payload = load_dp_model(str(model_or_path))
+        inner = payload["model"]
+        try:
+            return BaseModel.deserialize(inner)
+        except Exception:
+            return _rehydrate_energy_model_dict(inner)
+    if isinstance(model_or_path, dict):
+        inner = model_or_path.get("model", model_or_path)
+        try:
+            return BaseModel.deserialize(inner)
+        except Exception:
+            return _rehydrate_energy_model_dict(inner)
+    return model_or_path
+
+
+@dataclass(frozen=True, slots=True)
+class WellFormednessReport:
+    """Static verification report for the 4 `.dp` physical & smoothness pre-gates."""
+
+    angular_zero_mean_and_isotropy: bool
+    within_species_slot_uniformity: bool
+    c6_eligible_activations: bool
+    exp_switch_cutoff_safe: bool
+    strict_sel_invariance_mu0_zero: bool
+    descriptor_type: str
+    descriptor_activation: str
+    fitting_activation: str
+    violations: tuple[str, ...]
+
+    @property
+    def passed(self) -> bool:
+        return (
+            self.angular_zero_mean_and_isotropy
+            and self.within_species_slot_uniformity
+            and self.c6_eligible_activations
+            and self.exp_switch_cutoff_safe
+        )
+
+
+def audit_dp_well_formedness(model_or_path: Any) -> WellFormednessReport:
+    """Statically verify the 4 non-negotiable `.dp` well-formedness pre-gates (AGENTS.md §3)."""
+    model = load_energy_dpmodel(model_or_path)
+    serialized = model.serialize()
+    desc_dict = serialized["descriptor"]
+    fit_dict = serialized.get("fitting") or serialized["fitting_net"]
+
+    desc_type = str(desc_dict.get("type", "unknown")).lower()
+    desc_act = str(desc_dict.get("activation_function", "tanh")).lower()
+    fit_act = str(fit_dict.get("activation_function", "tanh")).lower()
+    precision = str(desc_dict.get("precision", "float64")).lower()
+    is_f32 = "32" in precision
+    tol = 1.0e-6 if is_f32 else 1.0e-13
+
+    davg = np.asarray(desc_dict["@variables"]["davg"], dtype=np.float64)
+    dstd = np.asarray(desc_dict["@variables"]["dstd"], dtype=np.float64)
+    sel = [int(x) for x in desc_dict["sel"]]
+
+    violations: list[str] = []
+
+    # Gate 1: Angular zero-mean & isotropy (O(3) invariance for 4-column env_mat descriptors).
+    if davg.ndim == 3 and davg.shape[-1] == 4:
+        ang_zero = bool(np.max(np.abs(davg[..., 1:4])) <= tol)
+        std_pos = bool(np.min(dstd) > 0.0)
+        iso_xy = bool(np.max(np.abs(dstd[..., 1] - dstd[..., 2])) <= tol)
+        iso_xz = bool(np.max(np.abs(dstd[..., 1] - dstd[..., 3])) <= tol)
+        gate1 = ang_zero and std_pos and iso_xy and iso_xz
+        if not gate1:
+            violations.append(
+                "Gate 1 failed: davg[...,1:4] must be 0 and dstd[...,1]==dstd[...,2]==dstd[...,3]>0"
+            )
+    else:
+        gate1 = bool(np.min(dstd) > 0.0)
+        if not gate1:
+            violations.append("Gate 1 failed: dstd must be strictly positive")
+
+    # Gate 2: Within-species slot uniformity (S_{sel_beta} permutation invariance).
+    gate2 = True
+    if not bool(desc_dict.get("mixed_types", False)) and davg.ndim == 3:
+        offset = 0
+        for count in sel:
+            if count > 1:
+                blk_avg = davg[:, offset : offset + count, :]
+                blk_std = dstd[:, offset : offset + count, :]
+                if np.max(np.abs(blk_avg - blk_avg[:, :1, :])) > tol:
+                    gate2 = False
+                if np.max(np.abs(blk_std - blk_std[:, :1, :])) > tol:
+                    gate2 = False
+            offset += count
+        if not gate2:
+            violations.append(
+                "Gate 2 failed: non-uniform davg/dstd across neighbor slots breaks S_sel"
+            )
+
+    # Gate 3: Activation smoothness class (C^6 analytic eligibility).
+    gate3 = (
+        desc_act in C6_ELIGIBLE_ACTIVATIONS
+        and fit_act in C6_ELIGIBLE_ACTIVATIONS
+        and desc_act not in NON_C2_ACTIVATIONS
+        and fit_act not in NON_C2_ACTIVATIONS
+    )
+    if not gate3:
+        violations.append(
+            f"Gate 3 failed: ineligible activations descriptor={desc_act!r}, fitting={fit_act!r}"
+        )
+
+    # Gate 4: Exponential switch cutoff safety.
+    env_dict = desc_dict.get("env_mat", {})
+    use_exp_sw = bool(env_dict.get("use_exp_switch", False))
+    gate4 = True
+    if use_exp_sw:
+        rc = float(desc_dict["rcut"])
+        rs = float(desc_dict["rcut_smth"])
+        tau_prec = 1.0e-7 if is_f32 else 1.0e-16
+        if rs <= 0.0 or rc <= rs:
+            gate4 = False
+        else:
+            jump = math.exp(-math.exp(EXP_SWITCH_SLOPE_FACTOR * (rc - rs) / rs))
+            gate4 = jump <= tau_prec
+        if not gate4:
+            violations.append(
+                f"Gate 4 failed: exp_switch cutoff jump exceeds precision floor ({tau_prec})"
+            )
+
+    mu0_zero = bool(np.max(np.abs(davg[..., 0])) <= tol)
+    return WellFormednessReport(
+        angular_zero_mean_and_isotropy=gate1,
+        within_species_slot_uniformity=gate2,
+        c6_eligible_activations=gate3,
+        exp_switch_cutoff_safe=gate4,
+        strict_sel_invariance_mu0_zero=mu0_zero,
+        descriptor_type=desc_type,
+        descriptor_activation=desc_act,
+        fitting_activation=fit_act,
+        violations=tuple(violations),
+    )
+
+
+def _act_forward_and_deriv(z: np.ndarray, act: str) -> tuple[np.ndarray, np.ndarray]:
+    act_l = act.lower()
+    if act_l in ("none", "linear"):
+        return z, np.ones_like(z)
+    if act_l == "tanh":
+        y = np.tanh(z)
+        return y, 1.0 - y * y
+    if act_l == "sigmoid":
+        y = 1.0 / (1.0 + np.exp(-np.clip(z, -60.0, 60.0)))
+        return y, y * (1.0 - y)
+    if act_l == "silu":
+        sig = 1.0 / (1.0 + np.exp(-np.clip(z, -60.0, 60.0)))
+        return z * sig, sig + z * sig * (1.0 - sig)
+    if act_l == "relu":
+        mask = (z > 0.0).astype(z.dtype)
+        return z * mask, mask
+    raise ValueError(f"Unsupported activation in analytical differentiation: {act!r}")
+
+
+def _forward_and_jac_native_net(
+    x: np.ndarray,
+    layers: list[Any],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Evaluate a ``NativeNet`` on ``x`` ``(B, D_in)`` -> ``(y, dy_dx)`` ``(B, D_out, D_in)``.
+
+    Automatically selects forward-mode AD when ``D_in <= D_out`` (e.g. ``1 -> 100`` embedding nets)
+    and reverse-mode AD when ``D_in > D_out`` (e.g. ``1200 -> 1`` fitting nets), avoiding
+    ``O(D_in^2)`` matrix allocations via pure BLAS matrix multiplications.
+    """
+    if not layers:
+        bsz, d_in = x.shape
+        jac0 = np.broadcast_to(np.eye(d_in, dtype=np.float64)[None, :, :], (bsz, d_in, d_in)).copy()
+        return x.astype(np.float64), jac0
+
+    bsz, d_in = x.shape
+    d_out = int(np.asarray(layers[-1].w).shape[1])
+    h = x.astype(np.float64)
+
+    if d_in == 1:
+        # Scalar-input specialization (EmbeddingNet 1 -> M): pure 2D elementwise + matmul!
+        dh = np.ones((bsz, 1), dtype=np.float64)
+        for layer in layers:
+            w = np.asarray(layer.w, dtype=np.float64)
+            b = np.asarray(layer.b, dtype=np.float64) if layer.b is not None else None
+            idt = np.asarray(layer.idt, dtype=np.float64) if layer.idt is not None else None
+            z = h @ w + (b[None, :] if b is not None else 0.0)
+            act_y, d_act = _act_forward_and_deriv(z, layer.activation_function)
+            if idt is not None:
+                act_y = act_y * idt[None, :]
+                d_act = d_act * idt[None, :]
+            dh_next = (dh @ w) * d_act
+            in_l, out_l = w.shape
+            if layer.resnet and out_l == in_l:
+                act_y = act_y + h
+                dh_next = dh_next + dh
+            elif layer.resnet and out_l == 2 * in_l:
+                act_y = act_y + np.concatenate([h, h], axis=-1)
+                dh_next = dh_next + np.concatenate([dh, dh], axis=-1)
+            h, dh = act_y, dh_next
+        return h, dh[:, :, None]
+
+    # Reverse-mode AD for multi-dimensional inputs (FittingNet D_in -> 1 or D_in -> H):
+    tape: list[tuple[np.ndarray, np.ndarray, bool, int, int]] = []
+    for layer in layers:
+        w = np.asarray(layer.w, dtype=np.float64)
+        b = np.asarray(layer.b, dtype=np.float64) if layer.b is not None else None
+        idt = np.asarray(layer.idt, dtype=np.float64) if layer.idt is not None else None
+        z = h @ w + (b[None, :] if b is not None else 0.0)
+        act_y, d_act = _act_forward_and_deriv(z, layer.activation_function)
+        if idt is not None:
+            act_y = act_y * idt[None, :]
+            d_act = d_act * idt[None, :]
+        in_l, out_l = w.shape
+        if layer.resnet and out_l == in_l:
+            act_y = act_y + h
+        elif layer.resnet and out_l == 2 * in_l:
+            act_y = act_y + np.concatenate([h, h], axis=-1)
+        tape.append((w, d_act, bool(layer.resnet), in_l, out_l))
+        h = act_y
+
+    g = np.broadcast_to(np.eye(d_out, dtype=np.float64)[None, :, :], (bsz, d_out, d_out)).copy()
+    for w, d_act, is_res, in_l, out_l in reversed(tape):
+        # g has shape (B, d_out, out_l); d_act has shape (B, out_l)
+        g_scaled = g * d_act[:, None, :]
+        g_prev = (g_scaled.reshape(bsz * d_out, out_l) @ w.T).reshape(bsz, d_out, in_l)
+        if is_res and out_l == in_l:
+            g_prev = g_prev + g
+        elif is_res and out_l == 2 * in_l:
+            g_prev = g_prev + g[:, :, :in_l] + g[:, :, in_l:]
+        g = g_prev
+
+    return h, g
+
+
+def _eval_tabulate_val_and_deriv(
+    table: np.ndarray,
+    table_info: np.ndarray,
+    xx_in: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Evaluate ``tabulate_fusion`` values and exact table derivatives matching table dtype."""
+    dtype = table.dtype.type
+    t_arr = np.asarray(table, dtype=dtype)
+    if t_arr.ndim == 2:
+        t_arr = t_arr.reshape(t_arr.shape[0], -1, 6)
+    info = np.asarray(table_info, dtype=dtype)
+    xx = np.asarray(xx_in, dtype=dtype)
+    orig_shape = xx.shape
+    x_flat = xx.reshape(-1)
+
+    lower, upper, table_max, stride0, stride1 = info[0], info[1], info[2], info[3], info[4]
+    nspline, out_dim, _ = t_arr.shape
+    first_stride = np.int64(np.floor((upper - lower) / stride0))
+    first_stride_val = dtype(first_stride)
+
+    first_idx = np.floor((x_flat - lower) / stride0).astype(np.int64)
+    second_idx = first_stride + np.floor((x_flat - upper) / stride1).astype(np.int64)
+    idx = np.where(
+        x_flat < lower,
+        0,
+        np.where(x_flat < upper, first_idx, np.where(x_flat < table_max, second_idx, nspline - 1)),
+    )
+    idx = np.clip(idx, 0, nspline - 1)
+    idx_val = idx.astype(dtype)
+
+    dx_first = x_flat - (idx_val * stride0 + lower)
+    dx_second = x_flat - ((idx_val - first_stride_val) * stride1 + upper)
+    dx_high = table_max - ((dtype(nspline - 1) - first_stride_val) * stride1 + upper)
+    dx = np.where(
+        x_flat < lower,
+        dtype(0.0),
+        np.where(x_flat < upper, dx_first, np.where(x_flat < table_max, dx_second, dx_high)),
+    )[:, None]
+    extrap = np.where(
+        x_flat < lower,
+        x_flat - lower,
+        np.where(x_flat >= table_max, x_flat - table_max, dtype(0.0)),
+    )[:, None]
+
+    c = t_arr[idx]
+    vals = (
+        c[:, :, 0]
+        + (c[:, :, 1] + (c[:, :, 2] + (c[:, :, 3] + (c[:, :, 4] + c[:, :, 5] * dx) * dx) * dx) * dx)
+        * dx
+    )
+    grads = (
+        c[:, :, 1]
+        + (
+            dtype(2.0) * c[:, :, 2]
+            + (
+                dtype(3.0) * c[:, :, 3]
+                + (dtype(4.0) * c[:, :, 4] + dtype(5.0) * c[:, :, 5] * dx) * dx
+            )
+            * dx
+        )
+        * dx
+    )
+    out_vals = (vals + grads * extrap).astype(np.float64).reshape(*orig_shape, out_dim)
+    out_grads = grads.astype(np.float64).reshape(*orig_shape, out_dim)
+    return out_vals, out_grads
+
+
+def _switch_and_deriv(
+    r: np.ndarray,
+    rs: float,
+    rc: float,
+    *,
+    switch_kind: str = "quintic",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute radial switch ``w(r)`` and ``w'(r)`` on ``r > 0`` for quintic, cosine, or exp_sw."""
+    w = np.zeros_like(r, dtype=np.float64)
+    dw = np.zeros_like(r, dtype=np.float64)
+    inner = r < rs
+    trans = (r >= rs) & (r < rc)
+
+    if switch_kind == "quintic":
+        w[inner] = 1.0
+        u = (r[trans] - rs) / (rc - rs)
+        w[trans] = 1.0 - 10.0 * u**3 + 15.0 * u**4 - 6.0 * u**5
+        dw[trans] = (-30.0 * u**2 + 60.0 * u**3 - 30.0 * u**4) / (rc - rs)
+    elif switch_kind == "cosine":
+        w[inner] = 1.0
+        u = (r[trans] - rs) / (rc - rs)
+        w[trans] = 0.5 + 0.5 * np.cos(math.pi * u)
+        dw[trans] = -0.5 * (math.pi / (rc - rs)) * np.sin(math.pi * u)
+    elif switch_kind == "exp_sw":
+        active = r < rc
+        ra = np.maximum(r[active], 1.0e-12)
+        alpha = EXP_SWITCH_SLOPE_FACTOR / rs
+        expo = np.clip(EXP_SWITCH_SLOPE_FACTOR * (ra - rs) / rs, -60.0, 40.0)
+        eb = np.exp(expo)
+        sw_val = np.exp(-eb)
+        w[active] = sw_val
+        dw[active] = -alpha * eb * sw_val
+    else:
+        raise ValueError(f"Unknown switch_kind: {switch_kind!r}")
+    return w, dw
+
+
+def eval_dpmodel_conservative(
+    model_or_path: Any,
+    coords: np.ndarray,
+    atypes: np.ndarray,
+    cell: np.ndarray | None = None,
+    *,
+    switch_override: str | None = None,
+    check_forward_parity: bool = True,
+) -> tuple[float, np.ndarray, np.ndarray]:
+    """Evaluate exact energy (eV), conservative forces (eV/Å), and symmetric virial (eV).
+
+    Uses upstream ``deepmd.dpmodel`` neighbor-list construction, weights, statistics, and
+    compression tables directly; when ``switch_override`` is ``None``, verifies forward energy
+    parity against ``model.call(...)['energy']``.
+    """
+    model = load_energy_dpmodel(model_or_path)
+    coord_arr = np.asarray(coords, dtype=np.float64).reshape(-1, 3)
+    atype_arr = np.asarray(atypes, dtype=np.int32).reshape(-1)
+    nloc = coord_arr.shape[0]
+    box_flat = np.asarray(cell, dtype=np.float64).reshape(1, 9) if cell is not None else None
+
+    atomic_model = model.atomic_model
+    descrpt = atomic_model.descriptor
+    fitting = atomic_model.fitting_net
+
+    rcut = float(descrpt.get_rcut())
+    rs = float(descrpt.get_rcut_smth())
+    sel = [int(x) for x in descrpt.get_sel()]
+    nnei = int(sum(sel))
+    sec = [0, *np.cumsum(sel).tolist()]
+    mixed_types = bool(descrpt.mixed_types())
+
+    coord_for_nlist = (
+        np.asarray(
+            normalize_coord(coord_arr.reshape(1, nloc, 3), box_flat.reshape(1, 3, 3)),
+            dtype=np.float64,
+        ).reshape(1, nloc * 3)
+        if box_flat is not None
+        else coord_arr.reshape(1, nloc * 3)
+    )
+    ext_coord, ext_atype, mapping = extend_coord_with_ghosts(
+        coord_for_nlist,
+        atype_arr.reshape(1, nloc),
+        box_flat,
+        rcut,
+    )
+    nlist = build_neighbor_list(
+        ext_coord,
+        ext_atype,
+        nloc,
+        rcut,
+        sel,
+        distinguish_types=not mixed_types,
+    )
+    ext_c = np.asarray(ext_coord, dtype=np.float64).reshape(-1, 3)
+    map_idx = np.asarray(mapping, dtype=np.int64).reshape(-1)
+    nl = np.asarray(nlist, dtype=np.int64).reshape(nloc, nnei)
+
+    davg = np.asarray(descrpt.davg, dtype=np.float64)
+    dstd = np.asarray(descrpt.dstd, dtype=np.float64)
+    is_se_r = davg.shape[-1] == 1
+    n_cols = 1 if is_se_r else 4
+
+    use_exp = bool(getattr(descrpt.env_mat, "use_exp_switch", False))
+    sw_kind = switch_override or ("exp_sw" if use_exp else "quintic")
+
+    # Build environment matrix R_tilde (nloc, nnei, n_cols) and pair geometry for exact chain rule.
+    rr = np.zeros((nloc, nnei, n_cols), dtype=np.float64)
+    valid = nl >= 0
+    safe_nl = np.where(valid, nl, 0)
+    dvec = ext_c[safe_nl] - ext_c[:nloc, None, :]  # r_j - r_i, shape (nloc, nnei, 3)
+    dist = np.linalg.norm(dvec, axis=-1)
+    safe_dist = np.where(valid & (dist > 0.0), dist, 1.0)
+    w_sw, dw_sw = _switch_and_deriv(safe_dist, rs, rcut, switch_kind=sw_kind)
+    w_sw = np.where(valid, w_sw, 0.0)
+    dw_sw = np.where(valid, dw_sw, 0.0)
+
+    inv_r = np.where(valid, 1.0 / safe_dist, 0.0)
+    raw_env = np.zeros((nloc, nnei, n_cols), dtype=np.float64)
+    raw_env[:, :, 0] = w_sw * inv_r
+    if not is_se_r:
+        raw_env[:, :, 1:4] = (w_sw * inv_r * inv_r)[:, :, None] * dvec
+
+    avg_i = davg[atype_arr]  # (nloc, nnei, n_cols)
+    std_i = dstd[atype_arr]  # (nloc, nnei, n_cols)
+    rr = (raw_env - avg_i) / std_i
+
+    # Evaluate embedding nets G(s_ij) and G'(s_ij) (raw or compressed).
+    ng = int(descrpt.neuron[-1])
+    gg = np.zeros((nloc, nnei, ng), dtype=np.float64)
+    dgg = np.zeros((nloc, nnei, ng), dtype=np.float64)
+
+    if bool(getattr(descrpt, "compress", False)):
+        if descrpt.type_one_side:
+            for tt in range(descrpt.ntypes):
+                s_slice = rr[:, sec[tt] : sec[tt + 1], 0]
+                v_t, dv_t = _eval_tabulate_val_and_deriv(
+                    descrpt.compress_data[tt], descrpt.compress_info[tt], s_slice
+                )
+                gg[:, sec[tt] : sec[tt + 1], :] = v_t
+                dgg[:, sec[tt] : sec[tt + 1], :] = dv_t
+        else:
+            for ti in range(descrpt.ntypes):
+                mask_i = atype_arr == ti
+                if not np.any(mask_i):
+                    continue
+                for tt in range(descrpt.ntypes):
+                    eidx = tt * descrpt.ntypes + ti
+                    s_slice = rr[mask_i, sec[tt] : sec[tt + 1], 0]
+                    v_t, dv_t = _eval_tabulate_val_and_deriv(
+                        descrpt.compress_data[eidx], descrpt.compress_info[eidx], s_slice
+                    )
+                    gg[mask_i, sec[tt] : sec[tt + 1], :] = v_t
+                    dgg[mask_i, sec[tt] : sec[tt + 1], :] = dv_t
+    else:
+        if descrpt.type_one_side:
+            for tt in range(descrpt.ntypes):
+                net = descrpt.embeddings[(tt,)]
+                s_flat = rr[:, sec[tt] : sec[tt + 1], 0].reshape(-1, 1)
+                v_f, j_f = _forward_and_jac_native_net(s_flat, list(net.layers))
+                gg[:, sec[tt] : sec[tt + 1], :] = v_f.reshape(nloc, sel[tt], ng)
+                dgg[:, sec[tt] : sec[tt + 1], :] = j_f[:, :, 0].reshape(nloc, sel[tt], ng)
+        else:
+            for ti in range(descrpt.ntypes):
+                mask_i = atype_arr == ti
+                n_i = int(np.sum(mask_i))
+                if n_i == 0:
+                    continue
+                for tt in range(descrpt.ntypes):
+                    net = descrpt.embeddings[(ti, tt)]
+                    s_flat = rr[mask_i, sec[tt] : sec[tt + 1], 0].reshape(-1, 1)
+                    v_f, j_f = _forward_and_jac_native_net(s_flat, list(net.layers))
+                    gg[mask_i, sec[tt] : sec[tt + 1], :] = v_f.reshape(n_i, sel[tt], ng)
+                    dgg[mask_i, sec[tt] : sec[tt + 1], :] = j_f[:, :, 0].reshape(n_i, sel[tt], ng)
+
+    # Descriptor contraction + FittingNet evaluation + dE_i / d(rr_{i,k,:}).
+    atom_ener = np.zeros(nloc, dtype=np.float64)
+    d_ener_d_rr = np.zeros((nloc, nnei, n_cols), dtype=np.float64)
+
+    bias_atom_e = (
+        np.asarray(fitting.bias_atom_e, dtype=np.float64).reshape(-1)
+        if getattr(fitting, "bias_atom_e", None) is not None
+        else np.zeros(descrpt.ntypes, dtype=np.float64)
+    )
+    out_bias = (
+        np.asarray(atomic_model.out_bias, dtype=np.float64)[0, :, 0]
+        if getattr(atomic_model, "out_bias", None) is not None
+        else np.zeros(descrpt.ntypes, dtype=np.float64)
+    )
+    out_std = (
+        np.asarray(atomic_model.out_std, dtype=np.float64)[0, :, 0]
+        if getattr(atomic_model, "out_std", None) is not None
+        else np.ones(descrpt.ntypes, dtype=np.float64)
+    )
+
+    if is_se_r:
+        # DescrptSeR: D^i = (1 / 5) * mean_k G(s_{ik}) in R^{ng} (se_r.py res_rescale = 1/5)
+        res_rescale = 0.2
+        desc_vec = (np.sum(gg, axis=1) / float(nnei)) * res_rescale
+        d_desc = np.zeros((nloc, ng), dtype=np.float64)
+        for ti in range(descrpt.ntypes):
+            mask_i = atype_arr == ti
+            if not np.any(mask_i):
+                continue
+            fit_net = fitting.nets[(ti,)] if not fitting.mixed_types else fitting.nets[()]
+            e_i, j_fit = _forward_and_jac_native_net(desc_vec[mask_i], list(fit_net.layers))
+            atom_ener[mask_i] = (e_i[:, 0] + bias_atom_e[ti]) * out_std[ti] + out_bias[ti]
+            d_desc[mask_i] = j_fit[:, 0, :] * out_std[ti]
+        d_ener_d_rr[:, :, 0] = (d_desc[:, None, :] * dgg).sum(axis=-1) * (res_rescale / float(nnei))
+    else:
+        # DescrptSeA: gr = (1/nnei) sum_k G_k[:, None] * R_k[None, :], D^i = reshape(gr @ gr1^T)
+        axis_n = int(descrpt.axis_neuron)
+        gr = np.einsum("ikm,ikc->imc", gg, rr) / float(nnei)  # (nloc, ng, 4)
+        gr1 = gr[:, :axis_n, :]  # (nloc, axis_n, 4)
+        desc_mat = np.einsum("imc,iac->ima", gr, gr1)  # (nloc, ng, axis_n)
+        desc_vec = desc_mat.reshape(nloc, ng * axis_n)
+
+        d_desc_mat = np.zeros((nloc, ng, axis_n), dtype=np.float64)
+        for ti in range(descrpt.ntypes):
+            mask_i = atype_arr == ti
+            if not np.any(mask_i):
+                continue
+            fit_net = fitting.nets[(ti,)] if not fitting.mixed_types else fitting.nets[()]
+            e_i, j_fit = _forward_and_jac_native_net(desc_vec[mask_i], list(fit_net.layers))
+            atom_ener[mask_i] = (e_i[:, 0] + bias_atom_e[ti]) * out_std[ti] + out_bias[ti]
+            d_desc_mat[mask_i] = (j_fit[:, 0, :] * out_std[ti]).reshape(-1, ng, axis_n)
+
+        # Gamma = dE / d(gr) in R^{nloc x ng x 4}
+        gamma = np.einsum("ima,iac->imc", d_desc_mat, gr1)
+        gamma[:, :axis_n, :] += np.einsum("ipa,ipc->iac", d_desc_mat, gr)
+
+        # gr = (1/nnei) sum_k gg_{ik} outer rr_{ik}
+        # => dE / d(gg_{ikm}) = (1/nnei) sum_c gamma_{imc} * rr_{ikc}
+        # => dE / d(rr_{ikc}) = (1/nnei) sum_m gamma_{imc} * gg_{ikm} + delta_{c,0} * (dE/dgg : dgg)
+        d_ener_d_gg = np.einsum("imc,ikc->ikm", gamma, rr) / float(nnei)
+        d_ener_d_rr = np.einsum("imc,ikm->ikc", gamma, gg) / float(nnei)
+        d_ener_d_rr[:, :, 0] += np.sum(d_ener_d_gg * dgg, axis=-1)
+
+    total_energy = float(np.sum(atom_ener))
+
+    # Cross-check forward energy against upstream dpmodel when using standard float64 switch.
+    is_f32_table = bool(getattr(descrpt, "compress", False)) and any(
+        np.asarray(t).dtype == np.float32 for t in descrpt.compress_data if np.size(t) > 0
+    )
+    if (
+        check_forward_parity
+        and not is_f32_table
+        and switch_override is None
+        and str(descrpt.precision).lower() in ("float64", "double")
+    ):
+        ref_out = model.call(
+            coord_arr.reshape(1, nloc, 3),
+            atype_arr.reshape(1, nloc),
+            box=box_flat.reshape(1, 3, 3) if box_flat is not None else None,
+        )
+        ref_e = float(np.asarray(ref_out["energy"]).reshape(-1)[0])
+        if abs(total_energy - ref_e) > 1.0e-9 * max(1.0, abs(ref_e)):
+            raise RuntimeError(
+                f"Forward energy mismatch vs upstream dpmodel: {total_energy} != {ref_e}"
+            )
+
+    # Chain rule from normalized env_mat rr to raw_env and pair vector dvec = r_j - r_i.
+    g_raw = np.where(valid[:, :, None], d_ener_d_rr / std_i, 0.0)
+    unit_d = np.where(valid[:, :, None], dvec * inv_r[:, :, None], 0.0)
+
+    # radial term: raw_env[..., 0] = w(r) / r => d(w/r)/dr = (dw * r - w) / r^2
+    d_rad_dr = (dw_sw * safe_dist - w_sw) * (inv_r * inv_r)
+    pair_grad = (g_raw[:, :, 0] * d_rad_dr)[:, :, None] * unit_d  # dE / d(dvec)
+
+    if not is_se_r:
+        # angular terms: raw_env[..., 1:4] = (w(r) / r^2) * dvec
+        # d/d(dvec) [(w/r^2) dvec] = (w/r^2) I + ((dw * r - 2 w) / r^2) (u outer u)
+        g_ang = g_raw[:, :, 1:4]
+        g_dot_u = np.sum(g_ang * unit_d, axis=-1)
+        ang_radial_coeff = (dw_sw * safe_dist - 2.0 * w_sw) * (inv_r * inv_r)
+        pair_grad = (
+            pair_grad
+            + (w_sw * inv_r * inv_r)[:, :, None] * g_ang
+            + (ang_radial_coeff * g_dot_u)[:, :, None] * unit_d
+        )
+
+    pair_grad = np.where(valid[:, :, None], pair_grad, 0.0)
+
+    # Since dvec = r_j - r_i:
+    # dE / dr_i += -pair_grad_{i,k},  dE / dr_{map(j)} += +pair_grad_{i,k}
+    # Force F = -dE / dr => F_i += +pair_grad_{i,k}, F_{map(j)} += -pair_grad_{i,k}.
+    forces = np.sum(pair_grad, axis=1)  # +sum_k pair_grad_{i,k}
+    mapped_j = map_idx[safe_nl]  # (nloc, nnei) in [0, nloc)
+    np.add.at(forces, mapped_j[valid], -pair_grad[valid])
+
+    # Symmetric virial tensor Xi_{ab} = -sum_{(i,k)} (dE / d dvec_{ik,a}) * dvec_{ik,b}
+    virial = -np.einsum("ika,ikb->ab", pair_grad, dvec)
+    return total_energy, forces, virial
+
+
+def _extract_embedding_layers(
+    net: Any,
+) -> tuple[list[tuple[np.ndarray, np.ndarray]], list[np.ndarray | None], bool]:
+    layers_wb: list[tuple[np.ndarray, np.ndarray]] = []
+    idts: list[np.ndarray | None] = []
+    resnet = True
+    for lyr in net.layers:
+        w = np.asarray(lyr.w, dtype=np.float64)
+        b = (
+            np.asarray(lyr.b, dtype=np.float64).reshape(-1)
+            if lyr.b is not None
+            else np.zeros(w.shape[1])
+        )
+        layers_wb.append((w, b))
+        idts.append(
+            np.asarray(lyr.idt, dtype=np.float64).reshape(-1) if lyr.idt is not None else None
+        )
+        resnet = resnet and bool(lyr.resnet)
+    return layers_wb, idts, resnet
+
+
+def _bound_fitting_lipschitz_and_hessian(fit_net: Any) -> tuple[float, float]:
+    """Compute rigorous operator-norm upper bounds on ``||grad F||_2`` and ``||Hess F||_op``."""
+    # Forward spectral norm chain: J = J_L ... J_1 with ||J_l||_2 <= ||skip||_2 + ||idt * W^T||_2
+    prefix_norms: list[float] = [1.0]
+    layer_op_norms: list[float] = []
+    layer_hess_factors: list[float] = []
+
+    for lyr in fit_net.layers:
+        w = np.asarray(lyr.w, dtype=np.float64)
+        in_l, out_l = w.shape
+        idt = (
+            np.asarray(lyr.idt, dtype=np.float64).reshape(-1)
+            if lyr.idt is not None
+            else np.ones(out_l, dtype=np.float64)
+        )
+        act = str(lyr.activation_function).lower()
+        # sup |phi'(z)| and sup |phi''(z)| for tanh: 1.0 and 4/(3*sqrt(3)) = 0.7698003589
+        if act in ("none", "linear"):
+            c1_act, c2_act = 1.0, 0.0
+        elif act == "tanh":
+            c1_act, c2_act = 1.0, 4.0 / (3.0 * math.sqrt(3.0))
+        else:
+            c1_act, c2_act = 1.1, 1.0
+
+        w_scaled = w * idt[None, :]
+        sigma_w = float(np.linalg.norm(w_scaled, ord=2))
+        skip_norm = (
+            1.0
+            if (lyr.resnet and out_l == in_l)
+            else (math.sqrt(2.0) if (lyr.resnet and out_l == 2 * in_l) else 0.0)
+        )
+        op_l = skip_norm + c1_act * sigma_w
+        layer_op_norms.append(op_l)
+        prefix_norms.append(prefix_norms[-1] * op_l)
+
+        # Second-derivative contribution of layer l: c2_act * max|idt| * ||W||_2^2
+        sigma_raw = float(np.linalg.norm(w, ord=2))
+        idt_max = float(np.max(np.abs(idt)))
+        layer_hess_factors.append(c2_act * idt_max * (sigma_raw**2))
+
+    lip_f = prefix_norms[-1]
+    # Chain-rule second derivative bound: sum_l (prod_{m>l} op_m) * hess_l * (prod_{k<l} op_k)^2
+    n_layers = len(layer_op_norms)
+    lip_jac_f = 0.0
+    for idx in range(n_layers):
+        post = 1.0
+        for m in range(idx + 1, n_layers):
+            post *= layer_op_norms[m]
+        pre = prefix_norms[idx]
+        lip_jac_f += post * layer_hess_factors[idx] * (pre**2)
+
+    return float(np.nextafter(lip_f, np.inf)), float(np.nextafter(lip_jac_f, np.inf))
+
+
+def _solve_r_for_s(target_s: float, rs: float, rc: float, mu0: float, sigma0: float) -> float:
+    """Invert decreasing radial map ``s(r) = (w(r)/r - mu0)/sigma0`` on ``(0, rc]``."""
+    raw = target_s * sigma0 + mu0
+    if raw <= 0.0:
+        return rc
+    if raw >= 1.0 / rs:
+        return 1.0 / raw
+    lo, hi = rs, rc
+    for _ in range(72):
+        mid = 0.5 * (lo + hi)
+        u = (mid - rs) / (rc - rs)
+        w = 1.0 - 10.0 * u**3 + 15.0 * u**4 - 6.0 * u**5
+        if w / mid > raw:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def _subinterval_env_bounds(
+    s_lo: float,
+    s_hi: float,
+    *,
+    r_min: float,
+    rs: float,
+    rc: float,
+    mu0: float,
+    sigma_r: float,
+    sigma_a: float,
+    is_se_r: bool,
+) -> tuple[float, float, float]:
+    """Bound ``(||R_tilde||_2, ||grad s||_2, ||d R_tilde / d r||_op)`` on ``[s_lo, s_hi]``."""
+    # Since s(r) is strictly decreasing on (0, rc), s in [s_lo, s_hi] maps to r in [r_lo, r_hi].
+    r_hi = min(rc, _solve_r_for_s(s_lo, rs, rc, mu0, sigma_r))
+    r_lo = max(r_min, _solve_r_for_s(s_hi, rs, rc, mu0, sigma_r))
+    if r_lo > r_hi:
+        return 0.0, 0.0, 0.0
+
+    # Sample dense grid + exact endpoints with outward safety factor on smooth unimodal cell.
+    r_grid = np.linspace(r_lo, r_hi, 65, dtype=np.float64)
+    w, dw = _switch_and_deriv(r_grid, rs, rc, switch_kind="quintic")
+    s_vals = (w / r_grid - mu0) / sigma_r
+    grad_s = np.abs(dw * r_grid - w) / (sigma_r * r_grid * r_grid)
+
+    if is_se_r:
+        r_norm = np.abs(s_vals)
+        jac_env = grad_s
+    else:
+        ang_mag = (w / r_grid) / sigma_a
+        r_norm = np.sqrt(s_vals * s_vals + ang_mag * ang_mag)
+        d_ang_dr = np.abs(dw * r_grid - w) / (sigma_a * r_grid * r_grid)
+        jac_env = np.sqrt(grad_s * grad_s + d_ang_dr * d_ang_dr + (ang_mag / r_grid) ** 2)
+
+    pad = 1.02  # Outward grid-discretization margin over 1/64th subinterval cell
+    return (
+        float(np.max(r_norm) * pad),
+        float(np.max(grad_s) * pad),
+        float(np.max(jac_env) * pad),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class DPModelStrideCertificate:
+    """Certified and naive force-error bounds on a concrete `.dp` model at ``stride0``."""
+
+    stride0: Fraction
+    stride1: Fraction
+    precision: PrecisionTier
+    s_min: int
+    s_ext: int
+    s_max: int
+    certified_force_bound: float
+    truncation_force_bound: float
+    rounding_force_bound: float
+    naive_spectral_force_bound: float
+    table_bytes: int
+    verified_with_lean_kernel: bool
+
+
+def _bound_fitting_center_radius_jacobian(
+    fit_net: Any,
+    d_lo: np.ndarray,
+    d_hi: np.ndarray,
+    *,
+    out_scale: float,
+    ng: int,
+    axis_n: int,
+    is_se_r: bool,
+) -> tuple[np.ndarray, float]:
+    """Enclose ``J(D) = grad_D F(D)`` in an operator-norm ball ``||J(D) - J_0||_op <= R_J``."""
+    layers = list(fit_net.layers)
+    h_iv = IntervalVec.from_bounds(d_lo.reshape(-1), d_hi.reshape(-1))
+    phi_bounds: list[tuple[np.ndarray, np.ndarray]] = []
+
+    # 1. Forward interval pass through hidden layers 0 .. L-2 to bound activation derivatives
+    for lyr in layers[:-1]:
+        w = np.asarray(lyr.w, dtype=np.float64)
+        b = (
+            np.asarray(lyr.b, dtype=np.float64).reshape(-1)
+            if lyr.b is not None
+            else np.zeros(w.shape[1], dtype=np.float64)
+        )
+        z_iv = h_iv.linear(w, b)
+        act = str(lyr.activation_function).lower()
+        if act == "tanh":
+            y_iv = z_iv.tanh()
+            y_sq = y_iv.square()
+            p_lo = np.maximum(0.0, 1.0 - y_sq.hi)
+            p_hi = np.minimum(1.0, 1.0 - y_sq.lo)
+        elif act in ("none", "linear"):
+            y_iv = z_iv
+            p_lo = np.ones_like(z_iv.lo)
+            p_hi = np.ones_like(z_iv.hi)
+        else:
+            # Generic C^6 smooth fallback (sigmoid / silu / gelu)
+            y_iv = IntervalVec.from_bounds(-np.abs(z_iv.lo) - 2.0, np.abs(z_iv.hi) + 2.0)
+            p_lo = np.full_like(z_iv.lo, -1.1)
+            p_hi = np.full_like(z_iv.hi, 1.1)
+
+        phi_bounds.append((p_lo, p_hi))
+        if lyr.idt is not None:
+            idt_iv = IntervalVec.constant(np.asarray(lyr.idt, dtype=np.float64).reshape(-1))
+            y_iv = y_iv.mul(idt_iv)
+        in_l, out_l = w.shape
+        if lyr.resnet and out_l == in_l:
+            h_iv = y_iv.add(h_iv)
+        elif lyr.resnet and out_l == 2 * in_l:
+            h_iv = y_iv.add(h_iv.concat_double())
+        else:
+            h_iv = y_iv
+
+    # 2. Backward center-radius pass from linear readout layer L-1 down to layer 1
+    last_lyr = layers[-1]
+    g_center = np.asarray(last_lyr.w, dtype=np.float64).reshape(-1) * float(out_scale)
+    g_rad = 0.0
+
+    for l_idx in range(len(layers) - 2, 0, -1):
+        lyr = layers[l_idx]
+        w = np.asarray(lyr.w, dtype=np.float64)
+        in_l, out_l = w.shape
+        idt = (
+            np.asarray(lyr.idt, dtype=np.float64).reshape(-1)
+            if lyr.idt is not None
+            else np.ones(out_l, dtype=np.float64)
+        )
+        p_lo, p_hi = phi_bounds[l_idx]
+        p_mid = 0.5 * (p_lo + p_hi)
+        p_rad = 0.5 * (p_hi - p_lo)
+        p_sup = np.maximum(np.abs(p_lo), np.abs(p_hi))
+
+        w_idt = w * idt[None, :]
+        sigma_widt = float(np.linalg.norm(w_idt, ord=2))
+        skip_norm = (
+            1.0
+            if (lyr.resnet and out_l == in_l)
+            else (math.sqrt(2.0) if (lyr.resnet and out_l == 2 * in_l) else 0.0)
+        )
+        op_sup = skip_norm + float(np.max(p_sup)) * sigma_widt
+
+        branch_c = w_idt @ (p_mid * g_center)
+        if lyr.resnet and out_l == in_l:
+            new_c = g_center + branch_c
+        elif lyr.resnet and out_l == 2 * in_l:
+            new_c = g_center[:in_l] + g_center[in_l:] + branch_c
+        else:
+            new_c = branch_c
+
+        new_rad = op_sup * g_rad + sigma_widt * float(np.linalg.norm(p_rad * g_center, ord=2))
+        g_center, g_rad = new_c, new_rad
+
+    # 3. First layer 0: map into R^{ng} (se_r) or R^{ng x axis_n} matrix operator norm (se_e2_a)
+    lyr0 = layers[0]
+    w0 = np.asarray(lyr0.w, dtype=np.float64)
+    in0, out0 = w0.shape
+    idt0 = (
+        np.asarray(lyr0.idt, dtype=np.float64).reshape(-1)
+        if lyr0.idt is not None
+        else np.ones(out0, dtype=np.float64)
+    )
+    p0_lo, p0_hi = phi_bounds[0]
+    p0_mid = 0.5 * (p0_lo + p0_hi)
+    p0_rad = 0.5 * (p0_hi - p0_lo)
+    p0_sup = np.maximum(np.abs(p0_lo), np.abs(p0_hi))
+
+    w0_idt = w0 * idt0[None, :]
+    j0_flat = w0_idt @ (p0_mid * g_center)
+    u0_rad = float(np.linalg.norm(p0_rad * g_center, ord=2)) + float(np.max(p0_sup)) * g_rad
+
+    if is_se_r:
+        sigma0 = float(np.linalg.norm(w0_idt, ord=2))
+        return j0_flat.reshape(ng), float(np.nextafter(sigma0 * u0_rad, np.inf))
+
+    w_left = w0_idt.reshape(ng, axis_n * out0)
+    w_right = w0_idt.reshape(ng, axis_n, out0).transpose(1, 0, 2).reshape(axis_n, ng * out0)
+    sigma0 = min(
+        float(np.linalg.norm(w0_idt, ord=2)),
+        float(np.linalg.norm(w_left, ord=2)),
+        float(np.linalg.norm(w_right, ord=2)),
+    )
+    return j0_flat.reshape(ng, axis_n), float(np.nextafter(sigma0 * u0_rad, np.inf))
+
+
+def certify_dp_model_stride(
+    model_or_path: Any,
+    stride0: Fraction | str,
+    *,
+    min_nbor_dist: Fraction | str = "0.8",
+    extrapolate: int = 5,
+    coarse_ratio: int = 10,
+    precision_override: PrecisionTier | None = None,
+    subdivisions: int = 128,
+    use_lean_kernel: bool = False,
+) -> DPModelStrideCertificate:
+    """Compute localized 6-jet force error upper bound ``B_force`` on an authentic `.dp` model."""
+    report = audit_dp_well_formedness(model_or_path)
+    if not report.passed:
+        raise ValueError(f".dp model failed well-formedness pre-gates: {report.violations}")
+
+    model = load_energy_dpmodel(model_or_path)
+    descrpt = model.atomic_model.descriptor
+    fitting = model.atomic_model.fitting_net
+
+    ds0 = stride0 if isinstance(stride0, Fraction) else Fraction(stride0)
+    ds1 = ds0 * coarse_ratio
+    r_min_frac = min_nbor_dist if isinstance(min_nbor_dist, Fraction) else Fraction(min_nbor_dist)
+    r_min = float(r_min_frac)
+    rc = float(descrpt.get_rcut())
+    rs = float(descrpt.get_rcut_smth())
+    sel = tuple(int(x) for x in descrpt.get_sel())
+    is_se_r = np.asarray(descrpt.davg).shape[-1] == 1
+    ng = int(descrpt.neuron[-1])
+    axis_n = 1 if is_se_r else int(descrpt.axis_neuron)
+
+    prec_raw = str(descrpt.precision).lower()
+    prec: PrecisionTier = precision_override or ("float32" if "32" in prec_raw else "float64")
+    eps_mach = IEEE754_FLOAT64_UNIT_ROUNDOFF if prec == "float64" else IEEE754_FLOAT32_UNIT_ROUNDOFF
+
+    davg = np.asarray(descrpt.davg, dtype=np.float64)
+    dstd = np.asarray(descrpt.dstd, dtype=np.float64)
+
+    # Match DPTabulate._get_min / _get_max integer bounds across embedding nets.
+    mu0_min = float(np.min(davg[..., 0]))
+    mu0_max = float(np.max(davg[..., 0]))
+    sig0_min = float(np.min(dstd[..., 0]))
+    s_min_int = int(math.floor(-mu0_max / sig0_min))
+    w_rmin, _ = _switch_and_deriv(np.array([r_min]), rs, rc, switch_kind="quintic")
+    s_ext_int = int(math.ceil((float(w_rmin[0]) / r_min - mu0_min) / sig0_min))
+
+    desc_spec = DescriptorSpec.from_exact(
+        "dp-audit-target",
+        descriptor_type=report.descriptor_type,
+        rcut=Fraction.from_float(rc).limit_denominator(10**6),
+        rcut_smth=Fraction.from_float(rs).limit_denominator(10**6),
+        sel=sel,
+        neuron=tuple(int(x) for x in descrpt.neuron),
+        axis_neuron=axis_n,
+        activation_function=report.descriptor_activation,
+        resnet_dt=bool(getattr(descrpt, "resnet_dt", False)),
+        type_one_side=bool(getattr(descrpt, "type_one_side", True)),
+        set_davg_zero=report.strict_sel_invariance_mu0_zero,
+        precision=prec,
+    )
+    comp_spec = CompressionSpec.from_exact(
+        descriptor=desc_spec,
+        min_nbor_dist=r_min_frac,
+        s_min=s_min_int,
+        s_ext=s_ext_int,
+        extrapolate=extrapolate,
+        stride0=ds0,
+        stride1=ds1,
+        precision=prec,
+    )
+
+    out_std_arr = (
+        np.asarray(model.atomic_model.out_std, dtype=np.float64)[0, :, 0]
+        if getattr(model.atomic_model, "out_std", None) is not None
+        else np.ones(descrpt.ntypes, dtype=np.float64)
+    )
+
+    # Sub-interval partition of [s_min_int, s_ext_int] with exact rational endpoints.
+    edges = [
+        Fraction(s_min_int, 1) + Fraction(k * (s_ext_int - s_min_int), subdivisions)
+        for k in range(subdivisions + 1)
+    ]
+    intervals = [(edges[k], edges[k + 1]) for k in range(subdivisions)]
+    ds0_f = float(ds0)
+    w_sub = float(s_ext_int - s_min_int) / float(subdivisions)
+    cell_span = min(subdivisions, max(1, int(math.ceil(ds0_f / max(w_sub, 1.0e-12))) + 1))
+
+    # Collect embedding networks and their corresponding species stats.
+    emb_entries: list[tuple[int | None, Any, float, float, float]] = []
+    sec = [0, *np.cumsum(sel).tolist()]
+    if descrpt.type_one_side:
+        for tt in range(descrpt.ntypes):
+            mu_t = float(np.mean(davg[:, sec[tt] : sec[tt + 1], 0]))
+            sig_r_t = float(np.min(dstd[:, sec[tt] : sec[tt + 1], 0]))
+            sig_a_t = 1.0 if is_se_r else float(np.min(dstd[:, sec[tt] : sec[tt + 1], 1]))
+            emb_entries.append((None, descrpt.embeddings[(tt,)], mu_t, sig_r_t, sig_a_t))
+    else:
+        for ti in range(descrpt.ntypes):
+            for tt in range(descrpt.ntypes):
+                mu_t = float(np.mean(davg[ti, sec[tt] : sec[tt + 1], 0]))
+                sig_r_t = float(np.min(dstd[ti, sec[tt] : sec[tt + 1], 0]))
+                sig_a_t = 1.0 if is_se_r else float(np.min(dstd[ti, sec[tt] : sec[tt + 1], 1]))
+                emb_entries.append((ti, descrpt.embeddings[(ti, tt)], mu_t, sig_r_t, sig_a_t))
+
+    # 3D coordination-shell partition on Omega(r_min): at most K_1 <= 12 neighbors in
+    # [r_min, sqrt(2) * r_min) by the 3D Kissing-Number Theorem.
+    nnei_f = float(sum(sel))
+    k_kiss = min(12.0, nnei_f)
+    w_inner = k_kiss / nnei_f
+    w_outer = (nnei_f - k_kiss) / nnei_f
+    r_shell1 = min(rc, math.sqrt(2.0) * r_min)
+
+    # First pass: propagate signed 6-jets across fine sub-intervals and enclose reachable D^i.
+    g_val_lo = np.full(ng, np.inf, dtype=np.float64)
+    g_val_hi = np.full(ng, -np.inf, dtype=np.float64)
+    gr_rad_in_lo = np.full(ng, np.inf, dtype=np.float64)
+    gr_rad_in_hi = np.full(ng, -np.inf, dtype=np.float64)
+    gr_rad_out_lo = np.full(ng, np.inf, dtype=np.float64)
+    gr_rad_out_hi = np.full(ng, -np.inf, dtype=np.float64)
+    gr_ang_in_max = np.zeros(ng, dtype=np.float64)
+    gr_ang_out_max = np.zeros(ng, dtype=np.float64)
+
+    max_gr_full_in, max_gr_full_out = 0.0, 0.0
+    max_gr_ax_in, max_gr_ax_out = 0.0, 0.0
+    naive_global_m6, naive_global_m0 = 0.0, 0.0
+    naive_global_env_grad, naive_global_env_val = 0.0, 0.0
+
+    net_records: list[
+        tuple[int | None, list[tuple[IntervalVec, IntervalVec, IntervalVec]], float, float, float]
+    ] = []
+
+    for ti_owner, net, mu_t, sig_r_t, sig_a_t in emb_entries:
+        layers_wb, idts, resnet = _extract_embedding_layers(net)
+        signed_subs: list[tuple[IntervalVec, IntervalVec, IntervalVec]] = []
+        for q_lo, q_hi in intervals:
+            g0_iv, g1_iv, g6_iv = propagate_tanh_resnet_jet6_signed(
+                float(q_lo), float(q_hi), layers_wb, idts=idts, resnet=resnet
+            )
+            signed_subs.append((g0_iv, g1_iv, g6_iv))
+
+        if use_lean_kernel and resnet:
+            lean_res = certify_resnet_via_lean(intervals, layers_wb, idts=idts)
+            for idx_q, item in enumerate(lean_res):
+                g0_iv, g1_iv, g6_iv = signed_subs[idx_q]
+                # Enforce certified Lean dyadic L2 upper envelope if any outward rounding differs
+                py_m6 = float(np.linalg.norm(g6_iv.abs_upper(), ord=2))
+                if item.m6_l2_upper > py_m6 and py_m6 > 0.0:
+                    scale = item.m6_l2_upper / py_m6
+                    signed_subs[idx_q] = (g0_iv, g1_iv, g6_iv.scale(scale))
+
+        # Include virtual zero-padded slot state s_pad = -mu_t / sig_r_t in reachable G / gr range
+        s_pad = max(float(s_min_int), min(float(s_ext_int), -mu_t / sig_r_t))
+        gpad_iv, _, _ = propagate_tanh_resnet_jet6_signed(
+            s_pad, s_pad, layers_wb, idts=idts, resnet=resnet
+        )
+        g_val_lo = np.minimum(g_val_lo, gpad_iv.lo)
+        g_val_hi = np.maximum(g_val_hi, gpad_iv.hi)
+        pad_prod = gpad_iv.scale(s_pad)
+        gr_rad_out_lo = np.minimum(gr_rad_out_lo, pad_prod.lo)
+        gr_rad_out_hi = np.maximum(gr_rad_out_hi, pad_prod.hi)
+        max_gr_full_out = max(max_gr_full_out, float(np.linalg.norm(pad_prod.abs_upper(), ord=2)))
+        max_gr_ax_out = max(
+            max_gr_ax_out, float(np.linalg.norm(pad_prod.abs_upper()[:axis_n], ord=2))
+        )
+
+        # Global worst-case spectral Faà di Bruno upper bound on 6th derivative for Fig 3 baseline
+        w_prod = 1.0
+        out_dim = layers_wb[-1][0].shape[1]
+        for w_mat, _ in layers_wb:
+            w_prod *= max(1.0, float(np.linalg.norm(w_mat, ord=2)) + 1.0)
+        naive_global_m6 = max(naive_global_m6, 720.0 * math.sqrt(out_dim) * (w_prod**6))
+
+        for (q_lo, q_hi), (g0_iv, _g1_iv, _g6_iv) in zip(intervals, signed_subs, strict=True):
+            ql, qh = float(q_lo), float(q_hi)
+            m0_vec = g0_iv.abs_upper()
+            m0_full = float(np.linalg.norm(m0_vec, ord=2))
+            m0_ax = float(np.linalg.norm(m0_vec[:axis_n], ord=2))
+
+            rn_in, gs_in, je_in = _subinterval_env_bounds(
+                ql,
+                qh,
+                r_min=r_min,
+                rs=rs,
+                rc=rc,
+                mu0=mu_t,
+                sigma_r=sig_r_t,
+                sigma_a=sig_a_t,
+                is_se_r=is_se_r,
+            )
+            if rn_in > 0.0:
+                g_val_lo = np.minimum(g_val_lo, g0_iv.lo)
+                g_val_hi = np.maximum(g_val_hi, g0_iv.hi)
+                gs_iv = g0_iv.mul(IntervalVec.from_bounds(np.full(ng, ql), np.full(ng, qh)))
+                gr_rad_in_lo = np.minimum(gr_rad_in_lo, gs_iv.lo)
+                gr_rad_in_hi = np.maximum(gr_rad_in_hi, gs_iv.hi)
+                if not is_se_r:
+                    ang_sup = max(0.0, qh * sig_r_t + mu_t) / sig_a_t
+                    gr_ang_in_max = np.maximum(gr_ang_in_max, m0_vec * ang_sup)
+                max_gr_full_in = max(max_gr_full_in, m0_full * rn_in)
+                max_gr_ax_in = max(max_gr_ax_in, m0_ax * rn_in)
+                naive_global_m0 = max(naive_global_m0, m0_full)
+                naive_global_env_val = max(naive_global_env_val, rn_in)
+                naive_global_env_grad = max(naive_global_env_grad, rn_in * gs_in + je_in)
+
+            rn_out, _, _ = _subinterval_env_bounds(
+                ql,
+                qh,
+                r_min=r_shell1,
+                rs=rs,
+                rc=rc,
+                mu0=mu_t,
+                sigma_r=sig_r_t,
+                sigma_a=sig_a_t,
+                is_se_r=is_se_r,
+            )
+            if rn_out > 0.0:
+                gs_iv = g0_iv.mul(IntervalVec.from_bounds(np.full(ng, ql), np.full(ng, qh)))
+                gr_rad_out_lo = np.minimum(gr_rad_out_lo, gs_iv.lo)
+                gr_rad_out_hi = np.maximum(gr_rad_out_hi, gs_iv.hi)
+                if not is_se_r:
+                    ang_sup_o = max(0.0, qh * sig_r_t + mu_t) / sig_a_t
+                    gr_ang_out_max = np.maximum(gr_ang_out_max, m0_vec * ang_sup_o)
+                max_gr_full_out = max(max_gr_full_out, m0_full * rn_out)
+                max_gr_ax_out = max(max_gr_ax_out, m0_ax * rn_out)
+
+        net_records.append((ti_owner, signed_subs, mu_t, sig_r_t, sig_a_t))
+
+    max_gr_full = w_inner * max_gr_full_in + w_outer * max_gr_full_out
+    max_gr_ax = w_inner * max_gr_ax_in + w_outer * max_gr_ax_out
+
+    # Enclose reachable descriptor box [d_lo, d_hi] over Omega(r_min)
+    if is_se_r:
+        d_lo = 0.2 * g_val_lo
+        d_hi = 0.2 * g_val_hi
+    else:
+        gr_lo = np.zeros((ng, 4), dtype=np.float64)
+        gr_hi = np.zeros((ng, 4), dtype=np.float64)
+        gr_lo[:, 0] = w_inner * np.minimum(gr_rad_in_lo, gr_rad_out_lo) + w_outer * gr_rad_out_lo
+        gr_hi[:, 0] = w_inner * np.maximum(gr_rad_in_hi, gr_rad_out_hi) + w_outer * gr_rad_out_hi
+        # By 3D Law-of-Cosines spherical packing in [r_min, sqrt(2)*r_min), ||sum u_k|| <= 7
+        ang_cap = (min(7.0, k_kiss) / nnei_f) * gr_ang_in_max + w_outer * gr_ang_out_max
+        gr_lo[:, 1:4] = -ang_cap[:, None]
+        gr_hi[:, 1:4] = +ang_cap[:, None]
+
+        d_lo_mat = np.zeros((ng, axis_n), dtype=np.float64)
+        d_hi_mat = np.zeros((ng, axis_n), dtype=np.float64)
+        for c_idx in range(4):
+            a_lo, a_hi = gr_lo[:, c_idx][:, None], gr_hi[:, c_idx][:, None]
+            b_lo, b_hi = gr_lo[:axis_n, c_idx][None, :], gr_hi[:axis_n, c_idx][None, :]
+            p1, p2, p3, p4 = a_lo * b_lo, a_lo * b_hi, a_hi * b_lo, a_hi * b_hi
+            d_lo_mat += np.minimum(np.minimum(p1, p2), np.minimum(p3, p4))
+            d_hi_mat += np.maximum(np.maximum(p1, p2), np.maximum(p3, p4))
+        d_lo, d_hi = d_lo_mat.reshape(-1), d_hi_mat.reshape(-1)
+
+    # FittingNet center-radius Jacobian balls & Hessian bounds per center species
+    n_fit = 1 if fitting.mixed_types else descrpt.ntypes
+    fit_balls: list[tuple[np.ndarray, float, float, float]] = []
+    lip_f_max = 0.0
+    lip_jac_f_max = 0.0
+    for ti in range(n_fit):
+        fnet = fitting.nets[()] if fitting.mixed_types else fitting.nets[(ti,)]
+        scale_ti = abs(float(out_std_arr[min(ti, out_std_arr.size - 1)]))
+        lf, ljf = _bound_fitting_lipschitz_and_hessian(fnet)
+        lf *= scale_ti
+        ljf *= scale_ti
+        lip_f_max = max(lip_f_max, lf)
+        lip_jac_f_max = max(lip_jac_f_max, ljf)
+        j0_ti, rj_ti = _bound_fitting_center_radius_jacobian(
+            fnet,
+            d_lo,
+            d_hi,
+            out_scale=scale_ti,
+            ng=ng,
+            axis_n=axis_n,
+            is_se_r=is_se_r,
+        )
+        fit_balls.append((j0_ti, rj_ti, lf, ljf))
+
+    # Second pass: spline-cell interval hull & linear-functional Peano contraction
+    max_trunc_inner, max_trunc_outer = 0.0, 0.0
+    max_round_inner, max_round_outer = 0.0, 0.0
+
+    for ti_owner, signed_subs, mu_t, sig_r_t, sig_a_t in net_records:
+        active_fits = (
+            [fit_balls[0]]
+            if fitting.mixed_types
+            else ([fit_balls[ti_owner]] if ti_owner is not None else fit_balls)
+        )
+        for q_idx in range(subdivisions):
+            win_end = min(subdivisions, q_idx + cell_span)
+            ql = float(intervals[q_idx][0])
+            qh = float(intervals[win_end - 1][1])
+
+            g0_lo = np.min([signed_subs[p][0].lo for p in range(q_idx, win_end)], axis=0)
+            g0_hi = np.max([signed_subs[p][0].hi for p in range(q_idx, win_end)], axis=0)
+            g1_lo = np.min([signed_subs[p][1].lo for p in range(q_idx, win_end)], axis=0)
+            g1_hi = np.max([signed_subs[p][1].hi for p in range(q_idx, win_end)], axis=0)
+            g6_lo = np.min([signed_subs[p][2].lo for p in range(q_idx, win_end)], axis=0)
+            g6_hi = np.max([signed_subs[p][2].hi for p in range(q_idx, win_end)], axis=0)
+
+            m0_vec = np.maximum(np.abs(g0_lo), np.abs(g0_hi))
+            m1_vec = np.maximum(np.abs(g1_lo), np.abs(g1_hi))
+            m6_vec = np.maximum(np.abs(g6_lo), np.abs(g6_hi))
+            c6_vec = 0.5 * (g6_lo + g6_hi)
+            r6_vec = 0.5 * (g6_hi - g6_lo)
+
+            m0_full = float(np.linalg.norm(m0_vec, ord=2))
+            m1_full = float(np.linalg.norm(m1_vec, ord=2))
+            m1_ax = float(np.linalg.norm(m1_vec[:axis_n], ord=2))
+            m6_full = float(np.linalg.norm(m6_vec, ord=2))
+            m6_ax = float(np.linalg.norm(m6_vec[:axis_n], ord=2))
+
+            err_val_full = PEANO_QUINTIC_VALUE_CONST * (ds0_f**6) * m6_full
+            err_val_ax = PEANO_QUINTIC_VALUE_CONST * (ds0_f**6) * m6_ax
+            err_round_full = (QUINTIC_DERIV_ROUNDING_FACTOR * eps_mach * m0_full) / ds0_f
+            err_round_ax = (
+                QUINTIC_DERIV_ROUNDING_FACTOR * eps_mach * float(np.linalg.norm(m0_vec[:axis_n]))
+            ) / ds0_f
+
+            # Worst-case over center species using linear-functional Peano commutation on J_0
+            if is_se_r:
+                j_dg_trunc = 0.0
+                j_op_max = 0.0
+                for j0_ti, rj_ti, _lf, _ljf in active_fits:
+                    dot_m6 = (
+                        abs(float(j0_ti @ c6_vec)) + float(np.abs(j0_ti) @ r6_vec) + rj_ti * m6_full
+                    )
+                    j_dg_trunc = max(j_dg_trunc, PEANO_QUINTIC_DERIV_CONST * (ds0_f**5) * dot_m6)
+                    j_op_max = max(j_op_max, float(np.linalg.norm(j0_ti, ord=2)) + rj_ti)
+            else:
+                gamma_dg_trunc = 0.0
+                gamma_val_factor = 0.0
+                gamma_round_factor = 0.0
+                for j0_ti, rj_ti, _lf, _ljf in active_fits:
+                    # Term A: <J (gr1 c), dG'> = <gr1 c, J0^T dG'> + <DeltaJ (gr1 c), dG'>
+                    j0t_m6 = float(
+                        np.linalg.norm(np.abs(j0_ti.T @ c6_vec) + np.abs(j0_ti.T) @ r6_vec)
+                    )
+                    # Term B: <J^T (gr c), dG'[:axis_n]> = <gr c, J0 dG'[:axis_n]> + ...
+                    j0_m6ax = float(
+                        np.linalg.norm(
+                            np.abs(j0_ti @ c6_vec[:axis_n]) + np.abs(j0_ti) @ r6_vec[:axis_n]
+                        )
+                    )
+                    trunc_comb = (
+                        PEANO_QUINTIC_DERIV_CONST
+                        * (ds0_f**5)
+                        * (
+                            max_gr_ax * (j0t_m6 + rj_ti * m6_full)
+                            + max_gr_full * (j0_m6ax + rj_ti * m6_ax)
+                        )
+                    )
+                    gamma_dg_trunc = max(gamma_dg_trunc, trunc_comb)
+                    j_op = float(np.linalg.norm(j0_ti, ord=2)) + rj_ti
+                    gamma_val_factor = max(
+                        gamma_val_factor,
+                        j_op * (max_gr_ax * err_val_full + max_gr_full * err_val_ax),
+                    )
+                    gamma_round_factor = max(
+                        gamma_round_factor,
+                        j_op * (max_gr_ax * err_round_full + max_gr_full * err_round_ax),
+                    )
+
+            for is_inner, r_floor in ((True, r_min), (False, r_shell1)):
+                r_norm, grad_s, jac_env = _subinterval_env_bounds(
+                    ql,
+                    qh,
+                    r_min=r_floor,
+                    rs=rs,
+                    rc=rc,
+                    mu0=mu_t,
+                    sigma_r=sig_r_t,
+                    sigma_a=sig_a_t,
+                    is_se_r=is_se_r,
+                )
+                if r_norm == 0.0:
+                    continue
+
+                if is_se_r:
+                    # DescrptSeR: D^i = (0.2 / N_c) sum_k G(s_{ik})
+                    hess_r = (0.2**2) * lip_jac_f_max * err_val_full * (m1_full * grad_s)
+                    trunc_q = 2.0 * (0.2 * j_dg_trunc * grad_s + hess_r)
+                    round_q = 2.0 * 0.2 * j_op_max * err_round_full * grad_s
+                else:
+                    # DescrptSeA: exact 1st-order + 2nd-order bilinear chain rule using M_1 = |G'|
+                    d_err = (max_gr_ax * err_val_full + max_gr_full * err_val_ax) * r_norm
+                    d_grad = max_gr_ax * (m1_full * r_norm * grad_s + m0_full * jac_env) + (
+                        max_gr_full
+                        * (
+                            m1_ax * r_norm * grad_s
+                            + float(np.linalg.norm(m0_vec[:axis_n])) * jac_env
+                        )
+                    )
+                    hess_a = lip_jac_f_max * d_err * d_grad + lip_f_max * (
+                        err_val_full * r_norm * (m1_ax * r_norm * grad_s)
+                        + err_val_ax * r_norm * (m1_full * r_norm * grad_s)
+                    )
+                    trunc_q = 2.0 * (
+                        gamma_dg_trunc * r_norm * grad_s + gamma_val_factor * jac_env + hess_a
+                    )
+                    round_q = 2.0 * gamma_round_factor * r_norm * grad_s
+
+                if is_inner:
+                    max_trunc_inner = max(max_trunc_inner, trunc_q)
+                    max_round_inner = max(max_round_inner, round_q)
+                else:
+                    max_trunc_outer = max(max_trunc_outer, trunc_q)
+                    max_round_outer = max(max_round_outer, round_q)
+
+    # Apply 3D spherical vector resultant factor (<= 8/12 in inner Kissing shell)
+    vec_pack_inner = min(8.0, k_kiss) / nnei_f
+    max_trunc_pair = vec_pack_inner * max_trunc_inner + w_outer * max_trunc_outer
+    max_round_pair = vec_pack_inner * max_round_inner + w_outer * max_round_outer
+    certified_total = float(np.nextafter(max_trunc_pair + max_round_pair, np.inf))
+
+    # Naive global uncoupled spectral bound (global M6 x global env_grad x nnei, for Fig 3a):
+    naive_gamma_lip = lip_f_max if is_se_r else (2.0 * lip_f_max * max_gr_full)
+    naive_gamma_hess = (
+        lip_jac_f_max if is_se_r else (2.0 * lip_f_max + 4.0 * lip_jac_f_max * (max_gr_full**2))
+    )
+    naive_err_val = PEANO_QUINTIC_VALUE_CONST * (ds0_f**6) * naive_global_m6
+    naive_err_d = (
+        PEANO_QUINTIC_DERIV_CONST * (ds0_f**5) * naive_global_m6
+        + (QUINTIC_DERIV_ROUNDING_FACTOR * eps_mach * naive_global_m0) / ds0_f
+    )
+    naive_total = (
+        2.0
+        * nnei_f
+        * (
+            naive_gamma_lip * (naive_err_d + naive_err_val) * naive_global_env_grad
+            + naive_gamma_hess * naive_err_val * naive_global_env_val * naive_global_env_grad
+        )
+    )
+
+    out_dim_total = ng * len(emb_entries)
+    return DPModelStrideCertificate(
+        stride0=ds0,
+        stride1=ds1,
+        precision=prec,
+        s_min=s_min_int,
+        s_ext=s_ext_int,
+        s_max=int(comp_spec.s_max),
+        certified_force_bound=certified_total,
+        truncation_force_bound=max_trunc_pair,
+        rounding_force_bound=max_round_pair,
+        naive_spectral_force_bound=naive_total,
+        table_bytes=comp_spec.table_bytes(out_dim_total),
+        verified_with_lean_kernel=use_lean_kernel,
+    )
+
+
+def recommend_dp_model_stride(
+    model_or_path: Any,
+    *,
+    target_force_tol: float,
+    min_nbor_dist: Fraction | str = "0.8",
+    extrapolate: int = 5,
+    coarse_ratio: int = 10,
+    precision_override: PrecisionTier | None = None,
+    subdivisions: int = 128,
+    use_lean_kernel: bool = False,
+) -> DPModelStrideCertificate:
+    """Return the largest admissible ``stride0`` certifying ``B_force <= target_force_tol``."""
+    if target_force_tol <= 0.0:
+        raise ValueError("target_force_tol must be > 0")
+
+    certs: list[DPModelStrideCertificate] = []
+    for ds0 in sorted(ADMISSIBLE_FINE_STRIDES, reverse=True):
+        cert = certify_dp_model_stride(
+            model_or_path,
+            ds0,
+            min_nbor_dist=min_nbor_dist,
+            extrapolate=extrapolate,
+            coarse_ratio=coarse_ratio,
+            precision_override=precision_override,
+            subdivisions=subdivisions,
+            use_lean_kernel=use_lean_kernel,
+        )
+        certs.append(cert)
+        if cert.certified_force_bound <= target_force_tol:
+            return cert
+
+    best = min(certs, key=lambda c: c.certified_force_bound)
+    raise ValueError(
+        f"No admissible stride meets target_force_tol={target_force_tol:.3e} "
+        f"(IEEE-754 {best.precision} floor: {best.certified_force_bound:.3e} "
+        f"at stride0={best.stride0})"
+    )

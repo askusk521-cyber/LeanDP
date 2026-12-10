@@ -26,6 +26,8 @@ data/cache/
 runs/
 artifacts/
 *.dp
+!datasets/frozen/*.dp
+!datasets/frozen/*.npy
 *.pb
 *.pt
 *.pth

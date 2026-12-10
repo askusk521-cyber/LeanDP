@@ -85,7 +85,7 @@ def test_descriptor_rejects_unsafe_exp_switch_or_dpa1_resnet_dt_compression() ->
         resnet_dt=True,
     )
     assert dpa1_dt.mixed_types
-    with pytest.raises(ValueError, match="forbids resnet_dt=True"):
+    with pytest.raises(ValueError, match="forbids descriptor resnet_dt=True"):
         CompressionSpec.from_exact(
             descriptor=dpa1_dt,
             min_nbor_dist="0.8",
@@ -105,14 +105,18 @@ def test_lean_sorry_counter_ignores_comments_and_audits_repo() -> None:
 
     repo_lean = Path(__file__).resolve().parents[1] / "LeanDP"
     counts = count_lean_sorries(repo_lean)
-    # Basic.lean, EnvMat.lean, SymmetryVirial.lean, and TaylorJet.lean are already 0-sorry!
-    assert counts["Spec/Basic.lean"] == 0
-    assert counts["Spec/EnvMat.lean"] == 0
-    assert counts["Spec/SymmetryVirial.lean"] == 0
-    assert counts["Cert/TaylorJet.lean"] == 0
-    # Switch.lean and Spline.lean hold the 2 tracked M1/M2 target theorems:
-    assert counts["Spec/Switch.lean"] == 1
-    assert counts["Cert/Spline.lean"] == 1
+    assert sum(counts.values()) == 0
+    for expected_file in (
+        "Spec/Basic.lean",
+        "Spec/Splice.lean",
+        "Spec/Switch.lean",
+        "Spec/EnvMat.lean",
+        "Spec/Attention.lean",
+        "Spec/SymmetryVirial.lean",
+        "Cert/Spline.lean",
+        "Cert/TaylorJet.lean",
+    ):
+        assert counts[expected_file] == 0
 
 
 def test_m1_to_m4_exit_gate_evaluators() -> None:

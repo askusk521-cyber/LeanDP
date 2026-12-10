@@ -11,6 +11,12 @@ import numpy as np
 
 from leandp.boundary import synthesize_boundary_golden_suite
 from leandp.cert import recommend_certified_strides
+from leandp.dp_audit import audit_dp_well_formedness, recommend_dp_model_stride
+from leandp.experiments import (
+    run_act1_continuum_gap,
+    run_act2_tensor_axioms,
+    run_act3_compression_ucurve,
+)
 from leandp.gates import count_lean_sorries
 from leandp.spec import DescriptorSpec
 
@@ -55,6 +61,51 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=("float64", "float32"),
         default="float64",
         help="Compressed table floating-point precision",
+    )
+
+    p_dp = sub.add_parser(
+        "certify-dp",
+        help="Audit `.dp` model well-formedness and recommend certified `dp compress -s` stride",
+    )
+    p_dp.add_argument("model_path", type=Path, help="Path to platform-independent `.dp` HDF5 model")
+    p_dp.add_argument(
+        "--tol", type=float, default=1.0e-4, help="Target force error bound (eV/Angstrom)"
+    )
+    p_dp.add_argument(
+        "--min-nbor-dist",
+        type=str,
+        default="0.8",
+        help="Exact rational minimum neighbor distance (Angstrom)",
+    )
+    p_dp.add_argument(
+        "--use-lean-kernel",
+        action="store_true",
+        help="Verify 6-jet channel bounds directly via compiled Lean 4 `leandp-cert` binary",
+    )
+
+    p_bench = sub.add_parser(
+        "run-benchmarks",
+        help="Execute Four-Act benchmark experiments and write versioned JSON manifests",
+    )
+    p_bench.add_argument(
+        "--acts",
+        type=int,
+        nargs="+",
+        choices=(1, 2, 3),
+        default=[1, 2, 3],
+        help="Which local Acts (1, 2, 3) to execute",
+    )
+    p_bench.add_argument(
+        "--frozen-dir",
+        type=Path,
+        default=Path("datasets/frozen"),
+        help="Directory for frozen `.dp` benchmark models",
+    )
+    p_bench.add_argument(
+        "--manifests-dir",
+        type=Path,
+        default=Path("manifests"),
+        help="Output directory for archived JSON manifests",
     )
     return parser
 
@@ -130,6 +181,71 @@ def main(argv: Sequence[str] | None = None) -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.command == "certify-dp":
+        wf = audit_dp_well_formedness(args.model_path)
+        if not wf.passed:
+            print(
+                json.dumps(
+                    {
+                        "well_formed": False,
+                        "violations": list(wf.violations),
+                    },
+                    indent=2,
+                )
+            )
+            return 2
+        cert = recommend_dp_model_stride(
+            args.model_path,
+            target_force_tol=args.tol,
+            min_nbor_dist=args.min_nbor_dist,
+            use_lean_kernel=args.use_lean_kernel,
+        )
+        print(
+            json.dumps(
+                {
+                    "well_formed": True,
+                    "strict_sel_invariance_mu0_zero": wf.strict_sel_invariance_mu0_zero,
+                    "recommended_stride0": f"{cert.stride0.numerator}/{cert.stride0.denominator}",
+                    "stride0_decimal": float(cert.stride0),
+                    "stride1_decimal": float(cert.stride1),
+                    "precision": cert.precision,
+                    "certified_force_bound": cert.certified_force_bound,
+                    "truncation_force_bound": cert.truncation_force_bound,
+                    "rounding_force_bound": cert.rounding_force_bound,
+                    "naive_spectral_force_bound": cert.naive_spectral_force_bound,
+                    "table_bytes": cert.table_bytes,
+                    "verified_with_lean_kernel": cert.verified_with_lean_kernel,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.command == "run-benchmarks":
+        summary: dict[str, object] = {}
+        if 1 in args.acts:
+            m1 = run_act1_continuum_gap(args.frozen_dir, args.manifests_dir)
+            summary["act1_nve_drifts_ev_atom_ns"] = {
+                k: v["drift_rate_ev_atom_ns"] for k, v in m1["nve_trajectories"].items()
+            }
+            summary["act1_misaligned_sext_jump_ev"] = m1["sext_dual_grid_scan"][
+                "misaligned_energy_jump_at_sext_ev"
+            ]
+            summary["act1_sel_overflow_tie_jump_ev"] = m1["sel_overflow_tie_scan"][
+                "se_e2_a_tie_energy_jump_ev"
+            ]
+        if 2 in args.acts:
+            m2 = run_act2_tensor_axioms(args.frozen_dir, args.manifests_dir)
+            summary["act2_bias_and_dpa1"] = m2["bias_and_attention_audit"]
+            summary["act2_symmetry_and_ad"] = m2["symmetry_conservation_and_ad_audit"]
+        if 3 in args.acts:
+            m3 = run_act3_compression_ucurve(args.frozen_dir, args.manifests_dir)
+            summary["act3_bound_violation_rate"] = m3["bound_violation_rate"]
+            summary["act3_min_f64_tightness_ratio"] = m3["min_float64_truncation_tightness_ratio"]
+            summary["act3_ts_hessian"] = m3["malonaldehyde_ts_hessian_audit"]
+        print(json.dumps(summary, indent=2))
         return 0
 
     return 1

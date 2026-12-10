@@ -7,14 +7,15 @@ module
 public import Mathlib.Analysis.Calculus.ContDiff.Basic
 public import Mathlib.Analysis.Calculus.FDeriv.Basic
 public import Mathlib.Analysis.SpecialFunctions.Sqrt
+public import Mathlib.Data.Fin.VecNotation
 public import Mathlib.LinearAlgebra.Matrix.Symmetric
 public import Mathlib.LinearAlgebra.Matrix.Trace
 
 /-!
-# LeanDP-Spec Basic Types & NaN-Absorbing Eager-AD Domain
+# LeanDP-Spec Basic Types, Lattice PBC Geometry & NaN-Absorbing Eager-AD Domain
 
-Foundational geometric types (`Vec3`, `Mat3`, periodic lattice configurations) and the
-extended real domain `ExtReal = ℝ ⊔ {⊥_NaN}` required to model IEEE-754 / reverse-mode
+Foundational geometric types (`Vec3`, `Mat3`, periodic lattice-tiled relative displacements) and
+the extended real domain `ExtReal = ℝ ⊔ {⊥_NaN}` required to model IEEE-754 / reverse-mode
 automatic differentiation (`0 * NaN = NaN`) in eager `xp.where` branches (`safe_gradient.py`).
 -/
 
@@ -28,11 +29,30 @@ abbrev Vec3 := Fin 3 → ℝ
 /-- 3×3 real matrix for lattice cell vectors, linear strain, and virial stress tensors. -/
 abbrev Mat3 := Matrix (Fin 3) (Fin 3) ℝ
 
-/-- Periodic atomistic configuration with `N` local atoms and 3×3 cell matrix `h`. -/
+/-- Periodic atomistic configuration with `N` local atoms and 3×3 row-major cell matrix `cell`
+(matching `dpmodel/utils/region.py`, where row `a` is the `a`-th Bravais lattice vector). -/
 structure PeriodicConfig (N : ℕ) where
   coords : Fin N → Vec3
   types : Fin N → ℕ
   cell : Mat3
+
+/-- Lattice shift vector $\mathbf{n}\mathbf{h} = \sum_{a=0}^2 n_a \mathbf{h}_a$ for integer
+image indices `n : Fin 3 → ℤ`. -/
+def latticeShift (cell : Mat3) (n : Fin 3 → ℤ) : Vec3 :=
+  fun c => ∑ a : Fin 3, (n a : ℝ) * cell a c
+
+/-- Periodic lattice-tiled relative displacement $\mathbf{r}_{ji,\mathbf{n}} =
+(\mathbf{r}_j + \mathbf{n}\mathbf{h}) - \mathbf{r}_i$ (`extend_input_and_build_neighbor_list`). -/
+def latticeRelVec {N : ℕ} (cfg : PeriodicConfig N) (i j : Fin N) (n : Fin 3 → ℤ) : Vec3 :=
+  fun c => cfg.coords j c + latticeShift cfg.cell n c - cfg.coords i c
+
+/-- Squared Euclidean norm $\|\mathbf{v}\|_2^2 = v_0^2 + v_1^2 + v_2^2$. -/
+def normSq3 (v : Vec3) : ℝ :=
+  ∑ c : Fin 3, (v c) ^ 2
+
+/-- Euclidean norm $\|\mathbf{v}\|_2 = \sqrt{\|\mathbf{v}\|_2^2}$. -/
+def norm3 (v : Vec3) : ℝ :=
+  Real.sqrt (normSq3 v)
 
 /-- Extended real scalar domain modeling IEEE-754 `NaN` absorption in eager AD pullbacks. -/
 inductive ExtReal where
@@ -92,6 +112,52 @@ theorem safeDoubleWhereSqrtPullback_no_nan (x : ℝ) :
   by_cases h : 0 < x
   · simp [h, mul, add, IsFinite]
   · simp [h, mul, add, IsFinite]
+
+/-- Naive 3D vector norm reverse-AD pullback `where(‖v‖² > 0, √(‖v‖²), 0)` wrt `v c`. -/
+def naiveVectorNormPullback (v : Vec3) (c : Fin 3) : ExtReal :=
+  let sq := normSq3 v
+  let cond := decide (0 < sq)
+  let dNorm := mul (rawSqrtDeriv sq) (.val (2 * v c))
+  eagerWherePullback cond dNorm (.val 0)
+
+/-- Coincident zero-padded dummy coordinates (`v = 0`) trigger `0 * NaN = NaN` in naive single-`where`
+3D vector norm differentiation! -/
+theorem naiveVectorNormPullback_nan_at_zero (c : Fin 3) :
+    naiveVectorNormPullback (fun _ => 0) c = .nan := by
+  simp [naiveVectorNormPullback, normSq3, rawSqrtDeriv, eagerWherePullback, mul, add]
+
+/-- DeePMD `safe_for_vector_norm` nested double-`where` reverse-AD pullback wrt component `v c`:
+`mask = sum(v^2) > 0; where(mask, sqrt(sum(where(mask, v, 1)^2)), 0)`. -/
+def safeForVectorNormPullback (v : Vec3) (c : Fin 3) : ExtReal :=
+  let sq := normSq3 v
+  let cond := decide (0 < sq)
+  let vSafe : Vec3 := fun k => if cond then v k else 1
+  let sqSafe := normSq3 vSafe
+  let dInner := mul (rawSqrtDeriv sqSafe) (.val (2 * vSafe c))
+  let dMaskedInput := eagerWherePullback cond dInner (.val 0)
+  eagerWherePullback cond dMaskedInput (.val 0)
+
+/-- Theorem (3D `safe_for_vector_norm` Total NaN-Free AD Guarantee):
+For EVERY 3D displacement `v : Vec3` (including coincident zero-padded ghost coordinates `v = 0`),
+the eager reverse-AD pullback is strictly finite (`IsFinite`) across all 3 Cartesian axes, and
+evaluates to `.val 0` on coincident zero-padded slots. -/
+theorem safeForVectorNormPullback_no_nan (v : Vec3) (c : Fin 3) :
+    (safeForVectorNormPullback v c).IsFinite := by
+  unfold safeForVectorNormPullback eagerWherePullback rawSqrtDeriv
+  by_cases h : 0 < normSq3 v
+  · simp [h, mul, add, IsFinite]
+  · have h3 : (0 : ℝ) < normSq3 (fun _ : Fin 3 => (1 : ℝ)) := by
+      norm_num [normSq3, Fin.sum_univ_three]
+    simp [h, h3, mul, add, IsFinite]
+
+theorem safeForVectorNormPullback_at_zero (c : Fin 3) :
+    safeForVectorNormPullback (fun _ => 0) c = .val 0 := by
+  unfold safeForVectorNormPullback eagerWherePullback rawSqrtDeriv
+  have h0 : ¬ (0 < normSq3 (fun _ : Fin 3 => (0 : ℝ))) := by
+    norm_num [normSq3, Fin.sum_univ_three]
+  have h3 : (0 : ℝ) < normSq3 (fun _ : Fin 3 => (1 : ℝ)) := by
+    norm_num [normSq3, Fin.sum_univ_three]
+  simp [h0, h3, mul, add]
 
 end ExtReal
 
