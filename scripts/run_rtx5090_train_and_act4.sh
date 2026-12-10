@@ -2,6 +2,12 @@
 set -euo pipefail
 
 PY_BIN="/group/software/deepmd-kit-3.1.1/bin/python"
+export CUDA_HOME="/group/software/cuda-12.9.1"
+export PATH="/group/software/cuda-12.9.1/bin:${PATH}"
+export LD_LIBRARY_PATH="/group/software/cuda-12.9.1/lib64:${LD_LIBRARY_PATH:-}"
+export XLA_FLAGS="--xla_gpu_cuda_data_dir=/group/software/cuda-12.9.1"
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+export TF_FORCE_GPU_ALLOW_GROWTH=true
 export PYTHONPATH="src:${PYTHONPATH:-}"
 export PYTHONUNBUFFERED=1
 export PYTHONNOUSERSITE=1
