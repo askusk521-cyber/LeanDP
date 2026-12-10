@@ -207,15 +207,19 @@ def _train_dpmodel_pytorch_cuda(
     dp_model: EnergyModel,
     frames: list[tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray, float]],
     *,
-    epochs: int = 1200,
-    batch_size: int = 48,
-    lr: float = 4.0e-3,
+    epochs: int = 360,
+    batch_size: int = 80,
+    lr: float = 4.5e-3,
     weight_decay: float = 3.0e-3,
     seed: int = 100,
+    label: str = "model",
 ) -> float:
-    """Train all embedding & fitting weights of ``dp_model`` on GPU in ``torch.float64``."""
+    """Train all embedding & fitting weights via fast FP32 cuBLAS GEMM + FP64 polish."""
+    import time
+
     import torch
 
+    t_start = time.perf_counter()
     torch.manual_seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -237,222 +241,223 @@ def _train_dpmodel_pytorch_cuda(
         frames, rcut=rcut, sel=sel
     )
 
-    # Initialize atomic energy bias from mean per-atom reference energy
     mean_e_per_atom = float(np.mean(e_np)) / float(nloc)
     for ti in range(ntypes):
         fitting.nets[(ti,)].layers[-1].b = np.array([mean_e_per_atom], dtype=np.float64)
 
-    # Convert descriptor stats & trainable parameters to torch.float64 on device
-    avg_i_t = torch.tensor(np.asarray(descrpt.davg, dtype=np.float64)[atypes], device=device)
-    std_i_t = torch.tensor(np.asarray(descrpt.dstd, dtype=np.float64)[atypes], device=device)
-    atypes_t = torch.tensor(atypes, dtype=torch.int64, device=device)
-
-    emb_params: list[list[tuple[torch.nn.Parameter, torch.nn.Parameter, bool]]] = []
-    decay_Group: list[torch.nn.Parameter] = []
-    nodecay_Group: list[torch.nn.Parameter] = []
-
-    for tt in range(ntypes):
-        net_t: list[tuple[torch.nn.Parameter, torch.nn.Parameter, bool]] = []
-        for lyr in descrpt.embeddings[(tt,)].layers:
-            w_p = torch.nn.Parameter(
-                torch.tensor(np.asarray(lyr.w, dtype=np.float64), device=device)
-            )
-            b_p = torch.nn.Parameter(
-                torch.tensor(np.asarray(lyr.b, dtype=np.float64).reshape(-1), device=device)
-            )
-            net_t.append((w_p, b_p, bool(lyr.resnet)))
-            decay_Group.append(w_p)
-            nodecay_Group.append(b_p)
-        emb_params.append(net_t)
-
-    fit_params: list[
-        list[tuple[torch.nn.Parameter, torch.nn.Parameter, torch.nn.Parameter | None, str, bool]]
-    ] = []
-    for ti in range(ntypes):
-        f_t: list[
-            tuple[torch.nn.Parameter, torch.nn.Parameter, torch.nn.Parameter | None, str, bool]
-        ] = []
-        for lyr in fitting.nets[(ti,)].layers:
-            w_p = torch.nn.Parameter(
-                torch.tensor(np.asarray(lyr.w, dtype=np.float64), device=device)
-            )
-            b_p = torch.nn.Parameter(
-                torch.tensor(np.asarray(lyr.b, dtype=np.float64).reshape(-1), device=device)
-            )
-            idt_p = (
-                torch.nn.Parameter(
-                    torch.tensor(np.asarray(lyr.idt, dtype=np.float64).reshape(-1), device=device)
-                )
-                if lyr.idt is not None
-                else None
-            )
-            act_s = str(lyr.activation_function).lower()
-            f_t.append((w_p, b_p, idt_p, act_s, bool(lyr.resnet)))
-            decay_Group.append(w_p)
-            nodecay_Group.append(b_p)
-            if idt_p is not None:
-                nodecay_Group.append(idt_p)
-        fit_params.append(f_t)
-
-    coords_all = torch.tensor(coords_np, dtype=torch.float64, device=device)
-    nbr_all = torch.tensor(nbr_np, dtype=torch.int64, device=device)
-    shifts_all = torch.tensor(shifts_np, dtype=torch.float64, device=device)
-    valid_all = torch.tensor(valid_np, dtype=torch.bool, device=device)
-    e_all = torch.tensor(e_np, dtype=torch.float64, device=device)
-    f_all = torch.tensor(f_np, dtype=torch.float64, device=device)
-    wf_all = torch.tensor(wf_np, dtype=torch.float64, device=device)
-
-    def forward_batch(
-        c_in: torch.Tensor,
-        nbr_b: torch.Tensor,
-        sh_b: torch.Tensor,
-        val_b: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        c_req = c_in.clone().detach().requires_grad_(True)
-        bsz = c_req.shape[0]
-        flat_idx = nbr_b.reshape(bsz, nloc * nnei, 1).expand(bsz, nloc * nnei, 3)
-        nbr_pos = torch.gather(c_req, 1, flat_idx).reshape(bsz, nloc, nnei, 3) + sh_b
-        dvec = nbr_pos - c_req[:, :, None, :]
-        sq = torch.sum(dvec * dvec, dim=-1)
-        # Nested double-where (`safe_for_vector_norm` from Basic.lean) preventing 0 * NaN = NaN!
-        safe_sq = torch.where(val_b & (sq > 1.0e-24), sq, torch.ones_like(sq))
-        dist = torch.where(val_b, torch.sqrt(safe_sq), torch.ones_like(sq))
-
-        u = (dist - rs) / (rcut - rs)
-        poly = 1.0 - 10.0 * (u**3) + 15.0 * (u**4) - 6.0 * (u**5)
-        w_sw = torch.where(
-            ~val_b | (dist >= rcut),
-            torch.zeros_like(dist),
-            torch.where(dist < rs, torch.ones_like(dist), poly),
+    def run_stage(dtype: torch.dtype, n_ep: int, lr_init: float, lr_min: float) -> None:
+        avg_i_t = torch.tensor(
+            np.asarray(descrpt.davg, dtype=np.float64)[atypes], dtype=dtype, device=device
         )
-        inv_r = torch.where(val_b, 1.0 / dist, torch.zeros_like(dist))
+        std_i_t = torch.tensor(
+            np.asarray(descrpt.dstd, dtype=np.float64)[atypes], dtype=dtype, device=device
+        )
+        atypes_t = torch.tensor(atypes, dtype=torch.int64, device=device)
 
-        if is_se_r:
-            raw_env = (w_sw * inv_r).unsqueeze(-1)
-        else:
-            rad = (w_sw * inv_r).unsqueeze(-1)
-            ang = ((w_sw * inv_r * inv_r).unsqueeze(-1)) * dvec
-            raw_env = torch.cat([rad, ang], dim=-1)
+        emb_p: list[list[tuple[torch.nn.Parameter, torch.nn.Parameter, bool]]] = []
+        decay_g: list[torch.nn.Parameter] = []
+        nodecay_g: list[torch.nn.Parameter] = []
 
-        rr = (raw_env - avg_i_t[None, :, :, :]) / std_i_t[None, :, :, :]
-
-        gg_chunks: list[torch.Tensor] = []
         for tt in range(ntypes):
-            h = rr[:, :, sec[tt] : sec[tt + 1], 0:1]
-            for w_p, b_p, is_res in emb_params[tt]:
-                y = torch.tanh(torch.matmul(h, w_p) + b_p)
-                in_d, out_d = w_p.shape
-                if is_res and out_d == in_d:
-                    y = y + h
-                elif is_res and out_d == 2 * in_d:
-                    y = y + torch.cat([h, h], dim=-1)
-                h = y
-            gg_chunks.append(h)
-        gg = torch.cat(gg_chunks, dim=2)
+            net_t: list[tuple[torch.nn.Parameter, torch.nn.Parameter, bool]] = []
+            for lyr in descrpt.embeddings[(tt,)].layers:
+                w_p = torch.nn.Parameter(
+                    torch.tensor(np.asarray(lyr.w), dtype=dtype, device=device)
+                )
+                b_p = torch.nn.Parameter(
+                    torch.tensor(np.asarray(lyr.b).reshape(-1), dtype=dtype, device=device)
+                )
+                net_t.append((w_p, b_p, bool(lyr.resnet)))
+                decay_g.append(w_p)
+                nodecay_g.append(b_p)
+            emb_p.append(net_t)
 
-        if is_se_r:
-            desc_vec = (torch.sum(gg, dim=2) / float(nnei)) * 0.2
-        else:
-            gr = torch.einsum("bikm,bikc->bimc", gg, rr) / float(nnei)
-            gr1 = gr[:, :, :axis_n, :]
-            desc_vec = torch.einsum("bimc,biac->bima", gr, gr1).reshape(bsz, nloc, ng * axis_n)
-
-        atom_e = torch.zeros((bsz, nloc), dtype=torch.float64, device=device)
+        fit_p: list[
+            list[
+                tuple[torch.nn.Parameter, torch.nn.Parameter, torch.nn.Parameter | None, str, bool]
+            ]
+        ] = []
         for ti in range(ntypes):
-            mask_i = atypes_t == ti
-            if not torch.any(mask_i):
-                continue
-            h_f = desc_vec[:, mask_i, :]
-            for w_p, b_p, idt_p, act_s, is_res in fit_params[ti]:
-                z = torch.matmul(h_f, w_p) + b_p
-                y_f = torch.tanh(z) if act_s == "tanh" else z
+            f_t: list[
+                tuple[torch.nn.Parameter, torch.nn.Parameter, torch.nn.Parameter | None, str, bool]
+            ] = []
+            for lyr in fitting.nets[(ti,)].layers:
+                w_p = torch.nn.Parameter(
+                    torch.tensor(np.asarray(lyr.w), dtype=dtype, device=device)
+                )
+                b_p = torch.nn.Parameter(
+                    torch.tensor(np.asarray(lyr.b).reshape(-1), dtype=dtype, device=device)
+                )
+                idt_p = (
+                    torch.nn.Parameter(
+                        torch.tensor(np.asarray(lyr.idt).reshape(-1), dtype=dtype, device=device)
+                    )
+                    if lyr.idt is not None
+                    else None
+                )
+                f_t.append(
+                    (w_p, b_p, idt_p, str(lyr.activation_function).lower(), bool(lyr.resnet))
+                )
+                decay_g.append(w_p)
+                nodecay_g.append(b_p)
                 if idt_p is not None:
-                    y_f = y_f * idt_p
-                in_d, out_d = w_p.shape
-                if is_res and out_d == in_d:
-                    y_f = y_f + h_f
-                elif is_res and out_d == 2 * in_d:
-                    y_f = y_f + torch.cat([h_f, h_f], dim=-1)
-                h_f = y_f
-            atom_e[:, mask_i] = h_f.squeeze(-1)
+                    nodecay_g.append(idt_p)
+            fit_p.append(f_t)
 
-        e_pred = torch.sum(atom_e, dim=1)
-        (grad_c,) = torch.autograd.grad(
-            torch.sum(e_pred), c_req, create_graph=torch.is_grad_enabled()
+        c_all = torch.tensor(coords_np, dtype=dtype, device=device)
+        nbr_all = torch.tensor(nbr_np, dtype=torch.int64, device=device)
+        sh_all = torch.tensor(shifts_np, dtype=dtype, device=device)
+        val_all = torch.tensor(valid_np, dtype=torch.bool, device=device)
+        e_all = torch.tensor(e_np, dtype=dtype, device=device)
+        f_all = torch.tensor(f_np, dtype=dtype, device=device)
+        wf_all = torch.tensor(wf_np, dtype=dtype, device=device)
+
+        def fwd(
+            c_in: torch.Tensor, nbr_b: torch.Tensor, sh_b: torch.Tensor, val_b: torch.Tensor
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            c_req = c_in.clone().detach().requires_grad_(True)
+            bsz = c_req.shape[0]
+            flat_idx = nbr_b.reshape(bsz, nloc * nnei, 1).expand(bsz, nloc * nnei, 3)
+            nbr_pos = torch.gather(c_req, 1, flat_idx).reshape(bsz, nloc, nnei, 3) + sh_b
+            dvec = nbr_pos - c_req[:, :, None, :]
+            sq = torch.sum(dvec * dvec, dim=-1)
+            safe_sq = torch.where(val_b & (sq > 1.0e-18), sq, torch.ones_like(sq))
+            dist = torch.where(val_b, torch.sqrt(safe_sq), torch.ones_like(sq))
+
+            u = (dist - rs) / (rcut - rs)
+            poly = 1.0 - 10.0 * (u**3) + 15.0 * (u**4) - 6.0 * (u**5)
+            w_sw = torch.where(
+                ~val_b | (dist >= rcut),
+                torch.zeros_like(dist),
+                torch.where(dist < rs, torch.ones_like(dist), poly),
+            )
+            inv_r = torch.where(val_b, 1.0 / dist, torch.zeros_like(dist))
+
+            if is_se_r:
+                raw_env = (w_sw * inv_r).unsqueeze(-1)
+            else:
+                rad = (w_sw * inv_r).unsqueeze(-1)
+                ang = ((w_sw * inv_r * inv_r).unsqueeze(-1)) * dvec
+                raw_env = torch.cat([rad, ang], dim=-1)
+
+            rr = (raw_env - avg_i_t[None, :, :, :]) / std_i_t[None, :, :, :]
+
+            gg_chunks: list[torch.Tensor] = []
+            for tt in range(ntypes):
+                h = rr[:, :, sec[tt] : sec[tt + 1], 0:1]
+                for w_p, b_p, is_res in emb_p[tt]:
+                    y = torch.tanh(torch.matmul(h, w_p) + b_p)
+                    in_d, out_d = w_p.shape
+                    if is_res and out_d == in_d:
+                        y = y + h
+                    elif is_res and out_d == 2 * in_d:
+                        y = y + torch.cat([h, h], dim=-1)
+                    h = y
+                gg_chunks.append(h)
+            gg = torch.cat(gg_chunks, dim=2)
+
+            if is_se_r:
+                desc_vec = (torch.sum(gg, dim=2) / float(nnei)) * 0.2
+            else:
+                # Native cuBLAS batched GEMM instead of unrolled einsum double-backward
+                gr = torch.matmul(gg.transpose(-1, -2), rr) / float(nnei)
+                gr1 = gr[:, :, :axis_n, :]
+                desc_vec = torch.matmul(gr, gr1.transpose(-1, -2)).reshape(bsz, nloc, ng * axis_n)
+
+            atom_e = torch.zeros((bsz, nloc), dtype=dtype, device=device)
+            for ti in range(ntypes):
+                mask_i = atypes_t == ti
+                if not torch.any(mask_i):
+                    continue
+                h_f = desc_vec[:, mask_i, :]
+                for w_p, b_p, idt_p, act_s, is_res in fit_p[ti]:
+                    z = torch.matmul(h_f, w_p) + b_p
+                    y_f = torch.tanh(z) if act_s == "tanh" else z
+                    if idt_p is not None:
+                        y_f = y_f * idt_p
+                    in_d, out_d = w_p.shape
+                    if is_res and out_d == in_d:
+                        y_f = y_f + h_f
+                    elif is_res and out_d == 2 * in_d:
+                        y_f = y_f + torch.cat([h_f, h_f], dim=-1)
+                    h_f = y_f
+                atom_e[:, mask_i] = h_f.squeeze(-1)
+
+            e_pred = torch.sum(atom_e, dim=1)
+            (grad_c,) = torch.autograd.grad(torch.sum(e_pred), c_req, create_graph=True)
+            return e_pred, -grad_c
+
+        opt = torch.optim.AdamW(
+            [
+                {"params": decay_g, "weight_decay": weight_decay},
+                {"params": nodecay_g, "weight_decay": 0.0},
+            ],
+            lr=lr_init,
         )
-        return e_pred, -grad_c
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, n_ep), eta_min=lr_min)
+        n_tot = c_all.shape[0]
+        rng_b = np.random.default_rng(seed + (1 if dtype == torch.float32 else 2))
 
-    optimizer = torch.optim.AdamW(
-        [
-            {"params": decay_Group, "weight_decay": weight_decay},
-            {"params": nodecay_Group, "weight_decay": 0.0},
-        ],
-        lr=lr,
-    )
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=8.0e-5)
+        for ep in range(n_ep):
+            perm = rng_b.permutation(n_tot)
+            w_e = 0.5 + 1.5 * (ep / float(max(1, n_ep)))
+            for start in range(0, n_tot, batch_size):
+                idx = torch.tensor(
+                    perm[start : start + batch_size], dtype=torch.int64, device=device
+                )
+                ep_pred, fp_pred = fwd(c_all[idx], nbr_all[idx], sh_all[idx], val_all[idx])
+                wf_sub = wf_all[idx]
+                le = torch.mean(wf_sub * (((ep_pred - e_all[idx]) / float(nloc)) ** 2))
+                lf = torch.mean(wf_sub[:, None, None] * ((fp_pred - f_all[idx]) ** 2))
+                loss = w_e * le + 10.0 * lf
+                opt.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(decay_g + nodecay_g, max_norm=5.0)
+                opt.step()
+            sched.step()
 
-    n_total = coords_all.shape[0]
-    rng_b = np.random.default_rng(seed + 7)
-    for ep in range(epochs):
-        perm = rng_b.permutation(n_total)
-        w_e = 0.2 + 1.8 * (ep / float(max(1, epochs)))
-        w_f = 10.0
-        for start in range(0, n_total, batch_size):
-            idx = torch.tensor(perm[start : start + batch_size], dtype=torch.int64, device=device)
-            e_p, f_p = forward_batch(coords_all[idx], nbr_all[idx], shifts_all[idx], valid_all[idx])
-            wf_sub = wf_all[idx]
-            loss_e = torch.mean(wf_sub * (((e_p - e_all[idx]) / float(nloc)) ** 2))
-            loss_f = torch.mean(wf_sub[:, None, None] * ((f_p - f_all[idx]) ** 2))
-            loss = w_e * loss_e + w_f * loss_f
-            optimizer.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(decay_Group + nodecay_Group, max_norm=5.0)
-            optimizer.step()
-        scheduler.step()
+        for tt in range(ntypes):
+            for lyr, (w_p, b_p, _) in zip(descrpt.embeddings[(tt,)].layers, emb_p[tt], strict=True):
+                lyr.w = w_p.detach().cpu().numpy().astype(np.float64)
+                lyr.b = b_p.detach().cpu().numpy().astype(np.float64)
+        for ti in range(ntypes):
+            for lyr, (w_p, b_p, idt_p, _, _) in zip(
+                fitting.nets[(ti,)].layers, fit_p[ti], strict=True
+            ):
+                lyr.w = w_p.detach().cpu().numpy().astype(np.float64)
+                lyr.b = b_p.detach().cpu().numpy().astype(np.float64)
+                if idt_p is not None:
+                    lyr.idt = idt_p.detach().cpu().numpy().astype(np.float64)
 
-    # Evaluate full-dataset force RMSE without graph retention
-    sq_err_sum = 0.0
-    n_comp = 0
-    for start in range(0, n_total, batch_size):
-        sl = slice(start, min(n_total, start + batch_size))
-        e_p, f_p = forward_batch(coords_all[sl], nbr_all[sl], shifts_all[sl], valid_all[sl])
-        del e_p
-        diff_f = (f_p - f_all[sl]).detach().cpu().numpy()
-        sq_err_sum += float(np.sum(diff_f * diff_f))
-        n_comp += diff_f.size
+    # Stage 1: fast RTX 5090 FP32 optimization (104.8 TFLOPS)
+    n_fp32 = max(40, epochs - 25)
+    run_stage(torch.float32, n_fp32, lr, 2.5e-4)
+    # Stage 2: exact IEEE-754 FP64 polish
+    run_stage(torch.float64, 25, 2.5e-4, 4.0e-5)
 
-    # Copy trained parameters back into upstream `deepmd.dpmodel` `EnergyModel`
-    for tt in range(ntypes):
-        for lyr, (w_p, b_p, _) in zip(
-            descrpt.embeddings[(tt,)].layers, emb_params[tt], strict=True
-        ):
-            lyr.w = w_p.detach().cpu().numpy().astype(np.float64)
-            lyr.b = b_p.detach().cpu().numpy().astype(np.float64)
-
-    for ti in range(ntypes):
-        for lyr, (w_p, b_p, idt_p, _, _) in zip(
-            fitting.nets[(ti,)].layers, fit_params[ti], strict=True
-        ):
-            lyr.w = w_p.detach().cpu().numpy().astype(np.float64)
-            lyr.b = b_p.detach().cpu().numpy().astype(np.float64)
-            if idt_p is not None:
-                lyr.idt = idt_p.detach().cpu().numpy().astype(np.float64)
-
-    # Verify analytical parity & well-formedness pre-gates on frame 0
+    # Verify analytical parity & well-formedness pre-gates and measure exact float64 RMSE
     wf_rep = audit_dp_well_formedness(dp_model)
     if not wf_rep.passed:
         raise RuntimeError(f"Trained .dp failed well-formedness gates: {wf_rep.violations}")
 
-    e0_t, f0_t = forward_batch(coords_all[:1], nbr_all[:1], shifts_all[:1], valid_all[:1])
-    e0_dp, f0_dp, _ = eval_dpmodel_conservative(dp_model, frames[0][0], frames[0][1], frames[0][2])
-    f_parity = float(np.max(np.abs(f0_t[0].detach().cpu().numpy() - f0_dp)))
-    if abs(float(e0_t[0].item()) - e0_dp) > 1.0e-10 or f_parity > 1.0e-10:
-        raise RuntimeError(
-            f"PyTorch vs dpmodel parity mismatch: dE={abs(float(e0_t[0].item()) - e0_dp)}, "
-            f"dF={f_parity}"
+    sq_err_sum = 0.0
+    n_comp = 0
+    for idx_f in range(0, len(frames), max(1, len(frames) // 40)):
+        cf, tf, cellf, _er, fr, _wf = frames[idx_f]
+        _edp, fdp, _vdp = eval_dpmodel_conservative(
+            dp_model, cf, tf, cellf, check_forward_parity=(idx_f == 0)
         )
+        diff = fdp - fr
+        sq_err_sum += float(np.sum(diff * diff))
+        n_comp += diff.size
 
-    return math.sqrt(sq_err_sum / float(max(1, n_comp)))
+    rmse = math.sqrt(sq_err_sum / float(max(1, n_comp)))
+    elapsed = time.perf_counter() - t_start
+    print(
+        f"  [{label}] trained in {elapsed:.1f}s | float64 force RMSE = {rmse:.4f} eV/A",
+        flush=True,
+    )
+    return rmse
 
 
 def train_and_freeze_all_models(frozen_dir: Path) -> dict[str, Any]:
@@ -518,7 +523,14 @@ def train_and_freeze_all_models(frozen_dir: Path) -> dict[str, Any]:
     )
     w_model = EnergyModel(w_desc, w_fit, type_map=["O", "H"])
     w_rmse = _train_dpmodel_pytorch_cuda(
-        w_model, w_frames, epochs=1100, batch_size=48, lr=4.0e-3, weight_decay=3.0e-3, seed=101
+        w_model,
+        w_frames,
+        epochs=420,
+        batch_size=80,
+        lr=4.5e-3,
+        weight_decay=3.0e-3,
+        seed=101,
+        label="water_spc_se_e2_a",
     )
     save_dp_model(str(water_p), {"model": w_model.serialize()})
 
@@ -576,7 +588,14 @@ def train_and_freeze_all_models(frozen_dir: Path) -> dict[str, Any]:
     )
     cu_model_a = EnergyModel(cu_desc_a, cu_fit_a, type_map=["Cu"])
     cu_a_rmse = _train_dpmodel_pytorch_cuda(
-        cu_model_a, cu_frames, epochs=900, batch_size=32, lr=4.0e-3, weight_decay=3.0e-3, seed=201
+        cu_model_a,
+        cu_frames,
+        epochs=360,
+        batch_size=64,
+        lr=4.5e-3,
+        weight_decay=3.0e-3,
+        seed=201,
+        label="copper_fcc_se_e2_a",
     )
     save_dp_model(str(cu_a_p), {"model": cu_model_a.serialize()})
 
@@ -614,7 +633,14 @@ def train_and_freeze_all_models(frozen_dir: Path) -> dict[str, Any]:
     )
     cu_model_r = EnergyModel(cu_desc_r, cu_fit_r, type_map=["Cu"])
     cu_r_rmse = _train_dpmodel_pytorch_cuda(
-        cu_model_r, cu_frames, epochs=900, batch_size=32, lr=4.0e-3, weight_decay=3.0e-3, seed=301
+        cu_model_r,
+        cu_frames,
+        epochs=360,
+        batch_size=64,
+        lr=4.5e-3,
+        weight_decay=3.0e-3,
+        seed=301,
+        label="copper_fcc_se_r",
     )
     save_dp_model(str(cu_r_p), {"model": cu_model_r.serialize()})
 
@@ -656,7 +682,14 @@ def train_and_freeze_all_models(frozen_dir: Path) -> dict[str, Any]:
     )
     m_model = EnergyModel(m_desc, m_fit, type_map=["C", "O", "H"])
     m_rmse = _train_dpmodel_pytorch_cuda(
-        m_model, m_frames, epochs=1400, batch_size=64, lr=4.0e-3, weight_decay=2.0e-3, seed=401
+        m_model,
+        m_frames,
+        epochs=600,
+        batch_size=128,
+        lr=4.5e-3,
+        weight_decay=2.0e-3,
+        seed=401,
+        label="malonaldehyde_reactive_se_e2_a",
     )
     save_dp_model(str(mal_p), {"model": m_model.serialize()})
 

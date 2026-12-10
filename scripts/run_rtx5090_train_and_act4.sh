@@ -3,6 +3,7 @@ set -euo pipefail
 
 PY_BIN="/group/software/deepmd-kit-3.1.1/bin/python"
 export PYTHONPATH="src:${PYTHONPATH:-}"
+export PYTHONUNBUFFERED=1
 
 echo "=== [1/2] Training & Freezing 4 Calibrated [25, 50, 100] .dp Models on RTX 5090 ==="
 "${PY_BIN}" -m leandp.train_frozen_gpu --frozen-dir datasets/frozen
