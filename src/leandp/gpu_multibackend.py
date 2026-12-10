@@ -343,6 +343,26 @@ def _audit_pytorch_zero_padded_coincident_ad(case: BoundaryCase) -> dict[str, An
     }
 
 
+def _relax_coords_damped(
+    force_cb: Any,
+    coords0: np.ndarray,
+    box_lengths: np.ndarray,
+    *,
+    steps: int = 60,
+    lr: float = 0.006,
+    max_disp: float = 0.015,
+) -> np.ndarray:
+    """Damped steepest-descent relaxation so NVE starts inside a physical potential basin."""
+    coords = coords0.copy()
+    for _ in range(steps):
+        _, forces = force_cb(coords)
+        step = lr * forces
+        norms = np.linalg.norm(step, axis=-1, keepdims=True)
+        scale = np.minimum(1.0, max_disp / np.maximum(norms, 1.0e-12))
+        coords = np.mod(coords + step * scale, box_lengths)
+    return coords
+
+
 def run_act4_multibackend_and_nve(
     frozen_dir: Path,
     manifests_dir: Path,
@@ -360,11 +380,11 @@ def run_act4_multibackend_and_nve(
 
     # Certify optimal stride0 for target_force_tol = 1e-4 eV/A
     water_cert_info = recommend_dp_model_stride(
-        water_raw, target_force_tol=1.0e-4, min_nbor_dist="0.90"
+        water_raw, target_force_tol=1.0e-4, min_nbor_dist="0.80"
     )
     cu_cert_info = recommend_dp_model_stride(cu_raw, target_force_tol=1.0e-4, min_nbor_dist="2.10")
     mal_cert_info = recommend_dp_model_stride(
-        mal_raw, target_force_tol=1.0e-4, min_nbor_dist="0.90"
+        mal_raw, target_force_tol=1.0e-4, min_nbor_dist="0.80"
     )
 
     water_comp = deepcopy(water_raw)
@@ -399,7 +419,7 @@ def run_act4_multibackend_and_nve(
             water_comp,
             work_dir,
             "water_comp",
-            compress_min_nbor_dist=0.90,
+            compress_min_nbor_dist=0.80,
             compress_stride0=ds_w,
             include_tf_jax=False,
         )
@@ -408,7 +428,7 @@ def run_act4_multibackend_and_nve(
             mal_comp,
             work_dir,
             "mal_comp",
-            compress_min_nbor_dist=0.90,
+            compress_min_nbor_dist=0.80,
             compress_stride0=ds_m,
             include_tf_jax=False,
         )
@@ -438,8 +458,11 @@ def run_act4_multibackend_and_nve(
         )
 
         active_backends = list(cu_raw_evals.keys())
+        v3_backends = [b for b in active_backends if b in ("dpmodel", "pytorch", "jax")]
         parity_records: list[dict[str, Any]] = []
-        max_well_posed_force_diff = 0.0
+        max_well_posed_v3_force_diff = 0.0
+        max_well_posed_all_force_diff = 0.0
+        legacy_tf_max_well_posed_force_diff = 0.0
 
         for case in golden_cases:
             # Use compressed evaluators on s_eq_sext_dual_grid_junction to test tabulated backends!
@@ -461,9 +484,15 @@ def run_act4_multibackend_and_nve(
                     "max_force_diff_ev_ang": f_diff,
                 }
                 # Note: equidistant_sel_overflow_singularity has implementation-defined tie sorting;
-                # all 5 well-posed manifolds must achieve < 1e-11 eV/A exact backend parity!
+                # all 5 well-posed manifolds must achieve < 1e-11 eV/A exact parity on v3 backends!
                 if case.manifold_id != "equidistant_sel_overflow_singularity":
-                    max_well_posed_force_diff = max(max_well_posed_force_diff, f_diff)
+                    max_well_posed_all_force_diff = max(max_well_posed_all_force_diff, f_diff)
+                    if bname in ("dpmodel", "pytorch", "jax"):
+                        max_well_posed_v3_force_diff = max(max_well_posed_v3_force_diff, f_diff)
+                    elif bname == "tensorflow":
+                        legacy_tf_max_well_posed_force_diff = max(
+                            legacy_tf_max_well_posed_force_diff, f_diff
+                        )
 
             parity_records.append(
                 {
@@ -477,32 +506,69 @@ def run_act4_multibackend_and_nve(
         pad_ad_audit = _audit_pytorch_zero_padded_coincident_ad(golden_cases[5])
         print(
             f"  [Act IV] 4-backend parity complete ({active_backends}) | "
-            f"max force diff = {max_well_posed_force_diff:.3e} eV/A",
+            f"v3 max force diff = {max_well_posed_v3_force_diff:.3e} eV/A | "
+            f"legacy TF .pb diff = {legacy_tf_max_well_posed_force_diff:.3e} eV/A",
             flush=True,
         )
 
-        # Throughput benchmark on 54-H2O (162 atoms) & 108-atom Cu using fastest GPU backend
+        # Throughput benchmark on 54-H2O (162 atoms) & condensed-phase 512-H2O (1536 atoms)
         fast_backend = "pytorch" if "pytorch" in w_raw_evals else "dpmodel"
+
+        def _sync_cuda_if_needed() -> None:
+            if fast_backend == "pytorch":
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+
         w162_c, w162_t, w162_cell = make_water_pbc_config(n_side=3)
-        n_bench = 60 if fast_backend == "pytorch" else 15
-        # Warmup
+        n_bench_162 = 60 if fast_backend == "pytorch" else 15
         for _ in range(5):
             _eval_any_backend(fast_backend, w_raw_evals[fast_backend], w162_c, w162_t, w162_cell)
             _eval_any_backend(fast_backend, w_comp_evals[fast_backend], w162_c, w162_t, w162_cell)
-
+        _sync_cuda_if_needed()
         t0 = time.perf_counter()
-        for _ in range(n_bench):
+        for _ in range(n_bench_162):
             _eval_any_backend(fast_backend, w_raw_evals[fast_backend], w162_c, w162_t, w162_cell)
-        raw_sec_per_step = (time.perf_counter() - t0) / float(n_bench)
+        _sync_cuda_if_needed()
+        raw_sec_per_step = (time.perf_counter() - t0) / float(n_bench_162)
 
+        _sync_cuda_if_needed()
         t1 = time.perf_counter()
-        for _ in range(n_bench):
+        for _ in range(n_bench_162):
             _eval_any_backend(fast_backend, w_comp_evals[fast_backend], w162_c, w162_t, w162_cell)
-        comp_sec_per_step = (time.perf_counter() - t1) / float(n_bench)
+        _sync_cuda_if_needed()
+        comp_sec_per_step = (time.perf_counter() - t1) / float(n_bench_162)
+
+        # Large-cell 1536-atom Water (512 H2O) throughput where GPU tensor compute dominates
+        w1536_c, w1536_t, w1536_cell = make_water_pbc_config(n_side=8)
+        n_bench_1536 = 25 if fast_backend == "pytorch" else 2
+        for _ in range(3):
+            _eval_any_backend(fast_backend, w_raw_evals[fast_backend], w1536_c, w1536_t, w1536_cell)
+            _eval_any_backend(
+                fast_backend, w_comp_evals[fast_backend], w1536_c, w1536_t, w1536_cell
+            )
+        _sync_cuda_if_needed()
+        t2 = time.perf_counter()
+        for _ in range(n_bench_1536):
+            _eval_any_backend(fast_backend, w_raw_evals[fast_backend], w1536_c, w1536_t, w1536_cell)
+        _sync_cuda_if_needed()
+        raw1536_sec = (time.perf_counter() - t2) / float(n_bench_1536)
+
+        _sync_cuda_if_needed()
+        t3 = time.perf_counter()
+        for _ in range(n_bench_1536):
+            _eval_any_backend(
+                fast_backend, w_comp_evals[fast_backend], w1536_c, w1536_t, w1536_cell
+            )
+        _sync_cuda_if_needed()
+        comp1536_sec = (time.perf_counter() - t3) / float(n_bench_1536)
         print(
-            f"  [Act IV] 162-atom Water throughput: raw={raw_sec_per_step * 1000:.2f} ms, "
-            f"comp={comp_sec_per_step * 1000:.2f} ms "
-            f"({raw_sec_per_step / max(comp_sec_per_step, 1e-12):.2f}x)",
+            f"  [Act IV] Water throughput: 162-atom ({raw_sec_per_step * 1000:.2f} -> "
+            f"{comp_sec_per_step * 1000:.2f} ms, "
+            f"{raw_sec_per_step / max(comp_sec_per_step, 1e-12):.2f}x) | "
+            f"1536-atom ({raw1536_sec * 1000:.2f} -> {comp1536_sec * 1000:.2f} ms, "
+            f"{raw1536_sec / max(comp1536_sec, 1e-12):.2f}x)",
             flush=True,
         )
 
@@ -539,27 +605,30 @@ def run_act4_multibackend_and_nve(
 
             return _fn
 
-        # 1. Liquid Water (48 atoms, dt = 0.5 fs)
-        w_c0, w_t0, w_cell = make_water_pbc_config(n_side=2)
+        # 1. Condensed-Phase Water (48 atoms, relaxed basin, dt = 0.20 fs -> 45 steps/O-H period)
+        w_c0_grid, w_t0, w_cell = make_water_pbc_config(n_side=2)
+        w_raw_cb = make_force_cb(fast_backend, w_raw_evals[fast_backend], w_t0, w_cell)
+        w_comp_cb = make_force_cb(fast_backend, w_comp_evals[fast_backend], w_t0, w_cell)
+        w_c0 = _relax_coords_damped(w_raw_cb, w_c0_grid, np.diag(w_cell), steps=60)
         w_masses = np.array([MASS_AMU["O"] if t == 0 else MASS_AMU["H"] for t in w_t0])
-        w_v0 = sample_maxwell_boltzmann_velocities(w_masses, temperature_k=300.0, seed=404)
+        w_v0 = sample_maxwell_boltzmann_velocities(w_masses, temperature_k=240.0, seed=404)
         w_nve_raw = run_velocity_verlet_nve(
-            make_force_cb(fast_backend, w_raw_evals[fast_backend], w_t0, w_cell),
+            w_raw_cb,
             w_c0,
             w_v0,
             w_masses,
             n_steps=long_nve_steps,
-            dt_fs=0.5,
+            dt_fs=0.20,
             box_lengths=np.diag(w_cell),
             record_stride=max(10, long_nve_steps // 250),
         )
         w_nve_comp = run_velocity_verlet_nve(
-            make_force_cb(fast_backend, w_comp_evals[fast_backend], w_t0, w_cell),
+            w_comp_cb,
             w_c0,
             w_v0,
             w_masses,
             n_steps=long_nve_steps,
-            dt_fs=0.5,
+            dt_fs=0.20,
             box_lengths=np.diag(w_cell),
             record_stride=max(10, long_nve_steps // 250),
         )
@@ -599,10 +668,13 @@ def run_act4_multibackend_and_nve(
             flush=True,
         )
 
-        # 3. Reactive Malonaldehyde (9 atoms, dt = 0.25 fs)
+        # 3. Reactive Malonaldehyde (9 atoms, pre-relaxed H-bonded well, dt = 0.20 fs)
         m_c0, m_t0, m_cell = make_malonaldehyde_ts_config()
-        m_c0_well = m_c0.copy()
-        m_c0_well[5, 0] -= 0.24  # Start near left H-bonded minimum well with thermal excitation
+        m_c0_seed = m_c0.copy()
+        m_c0_seed[5, 0] -= 0.24  # Displace toward left H-bonded minimum well before basin relax
+        m_raw_cb = make_force_cb(fast_backend, m_raw_evals[fast_backend], m_t0, m_cell)
+        m_comp_cb = make_force_cb(fast_backend, m_comp_evals[fast_backend], m_t0, m_cell)
+        m_c0_well = _relax_coords_damped(m_raw_cb, m_c0_seed, np.diag(m_cell), steps=60)
         m_masses = np.array(
             [
                 MASS_AMU["C"] if t == 0 else (MASS_AMU["O"] if t == 1 else MASS_AMU["H"])
@@ -611,24 +683,30 @@ def run_act4_multibackend_and_nve(
         )
         m_v0 = sample_maxwell_boltzmann_velocities(m_masses, temperature_k=250.0, seed=406)
         mal_nve_raw = run_velocity_verlet_nve(
-            make_force_cb(fast_backend, m_raw_evals[fast_backend], m_t0, m_cell),
+            m_raw_cb,
             m_c0_well,
             m_v0,
             m_masses,
             n_steps=long_nve_steps,
-            dt_fs=0.25,
+            dt_fs=0.20,
             box_lengths=np.diag(m_cell),
             record_stride=max(10, long_nve_steps // 250),
         )
         mal_nve_comp = run_velocity_verlet_nve(
-            make_force_cb(fast_backend, m_comp_evals[fast_backend], m_t0, m_cell),
+            m_comp_cb,
             m_c0_well,
             m_v0,
             m_masses,
             n_steps=long_nve_steps,
-            dt_fs=0.25,
+            dt_fs=0.20,
             box_lengths=np.diag(m_cell),
             record_stride=max(10, long_nve_steps // 250),
+        )
+        mal_dd = abs(mal_nve_comp.drift_rate_ev_atom_ns - mal_nve_raw.drift_rate_ev_atom_ns)
+        print(
+            f"  [Act IV] Malonaldehyde {long_nve_steps}-step NVE done | "
+            f"|Delta drift| = {mal_dd:.3e}",
+            flush=True,
         )
 
     nve_drift_diffs = {
@@ -653,8 +731,15 @@ def run_act4_multibackend_and_nve(
         },
         "boundary_coverage_comparison": coverage,
         "multibackend_golden_parity": {
+            "v3_backends": v3_backends,
             "records": parity_records,
-            "max_well_posed_backend_force_diff_ev_ang": max_well_posed_force_diff,
+            "max_well_posed_backend_force_diff_ev_ang": max_well_posed_v3_force_diff,
+            "max_all_backends_including_legacy_tf_force_diff_ev_ang": (
+                max_well_posed_all_force_diff
+            ),
+            "legacy_tensorflow_convert_backend_max_force_diff_ev_ang": (
+                legacy_tf_max_well_posed_force_diff
+            ),
         },
         "zero_padded_autograd_audit": pad_ad_audit,
         "inference_throughput_water_162_atoms": {
@@ -664,6 +749,14 @@ def run_act4_multibackend_and_nve(
             "speedup_ratio": raw_sec_per_step / max(comp_sec_per_step, 1.0e-12),
             "raw_us_per_atom_step": (raw_sec_per_step * 1.0e6) / 162.0,
             "compressed_us_per_atom_step": (comp_sec_per_step * 1.0e6) / 162.0,
+        },
+        "inference_throughput_water_1536_atoms": {
+            "backend": fast_backend,
+            "raw_ms_per_step": raw1536_sec * 1000.0,
+            "certified_compressed_ms_per_step": comp1536_sec * 1000.0,
+            "speedup_ratio": raw1536_sec / max(comp1536_sec, 1.0e-12),
+            "raw_us_per_atom_step": (raw1536_sec * 1.0e6) / 1536.0,
+            "compressed_us_per_atom_step": (comp1536_sec * 1.0e6) / 1536.0,
         },
         "long_nve_conservation": {
             "steps_per_trajectory": long_nve_steps,

@@ -487,7 +487,7 @@ def plot_fig4_bridge_multibackend(
     for bi, bname in enumerate(b_names):
         vals = [
             max(
-                1.0e-16,
+                1.0e-18,
                 float(
                     r["backend_diffs"].get(bname, {"max_force_diff_ev_ang": 0.0})[
                         "max_force_diff_ev_ang"
@@ -497,18 +497,21 @@ def plot_fig4_bridge_multibackend(
             for r in recs
         ]
         offset = (bi - 0.5 * (len(b_names) - 1)) * bw
+        lbl = "tensorflow (.pb convert)" if bname == "tensorflow" else f"{bname} vs dpmodel"
         ax.bar(
             x_m + offset,
             vals,
             width=bw * 0.9,
             color=colors_b[bi % len(colors_b)],
-            label=f"{bname} vs dpmodel",
+            label=lbl,
         )
     ax.set_yscale("log")
-    ax.axhline(1.0e-11, color="#D55E00", linestyle="--", label="M4 parity gate ($10^{-11}$ eV/Å)")
+    ax.axhline(
+        1.0e-11, color="#D55E00", linestyle="--", label="M4 v3 parity gate ($10^{-11}$ eV/Å)"
+    )
     ax.set_xticks(x_m)
     ax.set_xticklabels(m_labels, rotation=15, ha="right")
-    ax.set_ylim(1.0e-17, 1.0e-9)
+    ax.set_ylim(1.0e-18, 1.0e-7)
     ax.set_title(f"(b) Multi-Backend Boundary Parity ({act4['hardware']['gpu_device']})")
     ax.set_ylabel(
         "$\\max_i \\|\\mathbf{F}_i^{\\mathrm{backend}}"
@@ -526,19 +529,31 @@ def plot_fig4_bridge_multibackend(
         "Malonaldehyde\n(Reactive)",
     ]
     raw_drifts = [
-        max(1.0e-9, float(lnve["water_raw"]["drift_rate_ev_atom_ns"])),
-        max(1.0e-9, float(lnve["copper_raw"]["drift_rate_ev_atom_ns"])),
-        max(1.0e-9, float(lnve["malonaldehyde_raw"]["drift_rate_ev_atom_ns"])),
+        max(1.0e-12, float(lnve["water_raw"]["drift_rate_ev_atom_ns"])),
+        max(1.0e-12, float(lnve["copper_raw"]["drift_rate_ev_atom_ns"])),
+        max(1.0e-12, float(lnve["malonaldehyde_raw"]["drift_rate_ev_atom_ns"])),
     ]
     comp_drifts = [
-        max(1.0e-9, float(lnve["water_certified_compressed"]["drift_rate_ev_atom_ns"])),
-        max(1.0e-9, float(lnve["copper_certified_compressed"]["drift_rate_ev_atom_ns"])),
-        max(1.0e-9, float(lnve["malonaldehyde_certified_compressed"]["drift_rate_ev_atom_ns"])),
+        max(1.0e-12, float(lnve["water_certified_compressed"]["drift_rate_ev_atom_ns"])),
+        max(1.0e-12, float(lnve["copper_certified_compressed"]["drift_rate_ev_atom_ns"])),
+        max(1.0e-12, float(lnve["malonaldehyde_certified_compressed"]["drift_rate_ev_atom_ns"])),
     ]
     drift_diffs = [
-        max(1.0e-9, float(lnve["nve_drift_diffs_ev_atom_ns"]["water_spc_se_e2_a"])),
-        max(1.0e-9, float(lnve["nve_drift_diffs_ev_atom_ns"]["copper_fcc_se_e2_a"])),
-        max(1.0e-9, float(lnve["nve_drift_diffs_ev_atom_ns"]["malonaldehyde_reactive_se_e2_a"])),
+        max(1.0e-12, float(lnve["nve_drift_diffs_ev_atom_ns"]["water_spc_se_e2_a"])),
+        max(
+            1.0e-12,
+            float(
+                lnve[
+                    "copper_fcc_se_e2_a"
+                    if "copper_fcc_se_e2_a" in lnve
+                    else "nve_drift_diffs_ev_atom_ns"
+                ]["copper_fcc_se_e2_a"]
+            ),
+        ),
+        max(
+            1.0e-12,
+            float(lnve["nve_drift_diffs_ev_atom_ns"]["malonaldehyde_reactive_se_e2_a"]),
+        ),
     ]
     x_s = np.arange(3)
     ax.bar(x_s - 0.25, raw_drifts, width=0.23, color="#0072B2", label="Raw uncompressed")
@@ -582,10 +597,14 @@ def plot_fig4_bridge_multibackend(
         alpha=0.85,
         label="Water certified compressed",
     )
-    tp = act4["inference_throughput_water_162_atoms"]
+    tp = act4.get(
+        "inference_throughput_water_1536_atoms",
+        act4["inference_throughput_water_162_atoms"],
+    )
+    n_tp_atoms = 1536 if "inference_throughput_water_1536_atoms" in act4 else 162
     info_box = (
         f"Hardware: {act4['hardware']['gpu_device']}\n"
-        f"Backend: {tp['backend']}\n"
+        f"Backend: {tp['backend']} ({n_tp_atoms}-atom H$_2$O)\n"
         f"Raw: {tp['raw_ms_per_step']:.2f} ms/step\n"
         f"Certified comp: {tp['certified_compressed_ms_per_step']:.2f} ms/step\n"
         f"Speedup: {tp['speedup_ratio']:.2f}x"
