@@ -29,7 +29,7 @@ from leandp.constants import (
     PEANO_QUINTIC_VALUE_CONST,
     QUINTIC_DERIV_ROUNDING_FACTOR,
 )
-from leandp.lean_backend import certify_resnet_via_lean
+from leandp.lean_backend import certify_dp_model_via_lean
 from leandp.spec import CompressionSpec, DescriptorSpec, PrecisionTier
 
 
@@ -731,6 +731,25 @@ def _extract_embedding_layers(
     return layers_wb, idts, resnet
 
 
+def _op_norm_gram_p4(w_mat: np.ndarray, *, p: int = 4) -> float:
+    """Iterated Gram-squaring upper bound ``||W||_2 <= ||G^(2^p)||_inf^(2^{-(p+1)})``.
+
+    Mirrors ``LeanDP.Cert.opNormUpperDyadic`` (`spectralNorm_le_iteratedGram_inf` &
+    `opNorm_le_of_transpose_bound`), forming the symmetric Gram matrix on ``min(m, n)``.
+    """
+    m, n = w_mat.shape
+    if m == 0 or n == 0:
+        return 0.0
+    gram = (w_mat.T @ w_mat) if n <= m else (w_mat @ w_mat.T)
+    cur = gram
+    for _ in range(p):
+        cur = cur @ cur
+    inf_norm = float(np.max(np.sum(np.abs(cur), axis=1)))
+    if inf_norm <= 0.0:
+        return 0.0
+    return float(np.nextafter(inf_norm ** (2.0 ** (-(p + 1))), np.inf))
+
+
 def _bound_fitting_lipschitz_and_hessian(fit_net: Any) -> tuple[float, float]:
     """Compute rigorous operator-norm upper bounds on ``||grad F||_2`` and ``||Hess F||_op``."""
     # Forward spectral norm chain: J = J_L ... J_1 with ||J_l||_2 <= ||skip||_2 + ||idt * W^T||_2
@@ -756,7 +775,7 @@ def _bound_fitting_lipschitz_and_hessian(fit_net: Any) -> tuple[float, float]:
             c1_act, c2_act = 1.1, 1.0
 
         w_scaled = w * idt[None, :]
-        sigma_w = float(np.linalg.norm(w_scaled, ord=2))
+        sigma_w = _op_norm_gram_p4(w_scaled)
         skip_norm = (
             1.0
             if (lyr.resnet and out_l == in_l)
@@ -767,7 +786,7 @@ def _bound_fitting_lipschitz_and_hessian(fit_net: Any) -> tuple[float, float]:
         prefix_norms.append(prefix_norms[-1] * op_l)
 
         # Second-derivative contribution of layer l: c2_act * max|idt| * ||W||_2^2
-        sigma_raw = float(np.linalg.norm(w, ord=2))
+        sigma_raw = _op_norm_gram_p4(w)
         idt_max = float(np.max(np.abs(idt)))
         layer_hess_factors.append(c2_act * idt_max * (sigma_raw**2))
 
@@ -804,6 +823,16 @@ def _solve_r_for_s(target_s: float, rs: float, rc: float, mu0: float, sigma0: fl
     return 0.5 * (lo + hi)
 
 
+def _quintic_switch_div_r(r: float, rs: float, rc: float) -> float:
+    """Exact monotone scalar evaluation of ``quinticSwitch(rs, rc, r) / r`` (`r > 0`)."""
+    if r <= 0.0 or r >= rc:
+        return 0.0
+    if r <= rs:
+        return 1.0 / r
+    u = (r - rs) / (rc - rs)
+    return ((1.0 - u) ** 3 * (1.0 + 3.0 * u + 6.0 * u * u)) / r
+
+
 def _subinterval_env_bounds(
     s_lo: float,
     s_hi: float,
@@ -816,33 +845,86 @@ def _subinterval_env_bounds(
     sigma_a: float,
     is_se_r: bool,
 ) -> tuple[float, float, float]:
-    """Bound ``(||R_tilde||_2, ||grad s||_2, ||d R_tilde / d r||_op)`` on ``[s_lo, s_hi]``."""
-    # Since s(r) is strictly decreasing on (0, rc), s in [s_lo, s_hi] maps to r in [r_lo, r_hi].
-    r_hi = min(rc, _solve_r_for_s(s_lo, rs, rc, mu0, sigma_r))
-    r_lo = max(r_min, _solve_r_for_s(s_hi, rs, rc, mu0, sigma_r))
+    """Monotone 8-subcell enclosure of ``(||R_tilde||_2, ||grad s||_2, ||d R_tilde / d r||_op)``.
+
+    Mirrors ``LeanDP.Cert.subintervalEnvBoundsDyadic`` (`subintervalEnvBoundsDyadic_sound`),
+    eliminating heuristic grid sampling and ``pad = 1.02`` factors.
+    """
+    if (
+        sigma_r <= 0.0
+        or (not is_se_r and sigma_a <= 0.0)
+        or r_min <= 0.0
+        or rc <= r_min
+        or rc <= rs
+    ):
+        return 0.0, 0.0, 0.0
+    raw_lo = s_lo * sigma_r + mu0
+    raw_hi = s_hi * sigma_r + mu0
+    f_min = _quintic_switch_div_r(r_min, rs, rc)
+    if raw_hi < 0.0 or f_min < raw_lo:
+        return 0.0, 0.0, 0.0
+
+    # Rigorous outward bisection bracket [r_lo, r_hi] subseteq [r_min, rc]
+    if f_min <= raw_hi:
+        r_lo = r_min
+    else:
+        a, b = r_min, rc
+        for _ in range(54):
+            m = 0.5 * (a + b)
+            if _quintic_switch_div_r(m, rs, rc) >= raw_hi:
+                a = m
+            else:
+                b = m
+        r_lo = a
+
+    if raw_lo <= 0.0:
+        r_hi = rc
+    else:
+        a, b = r_lo, rc
+        for _ in range(54):
+            m = 0.5 * (a + b)
+            if _quintic_switch_div_r(m, rs, rc) <= raw_lo:
+                b = m
+            else:
+                a = m
+        r_hi = b
+
     if r_lo > r_hi:
         return 0.0, 0.0, 0.0
 
-    # Sample dense grid + exact endpoints with outward safety factor on smooth unimodal cell.
-    r_grid = np.linspace(r_lo, r_hi, 65, dtype=np.float64)
-    w, dw = _switch_and_deriv(r_grid, rs, rc, switch_kind="quintic")
-    s_vals = (w / r_grid - mu0) / sigma_r
-    grad_s = np.abs(dw * r_grid - w) / (sigma_r * r_grid * r_grid)
+    max_rn, max_gs, max_je = 0.0, 0.0, 0.0
+    span = r_hi - r_lo
+    for k in range(8):
+        ak = max(r_min, r_lo + span * (k / 8.0))
+        bk = min(rc, max(ak, r_lo + span * ((k + 1) / 8.0)))
+        fa = _quintic_switch_div_r(ak, rs, rc)
+        fb = _quintic_switch_div_r(bk, rs, rc)
+        sa = (fa - mu0) / sigma_r
+        sb = (fb - mu0) / sigma_r
+        s_abs = max(abs(sa), abs(sb))
+        if bk <= rs or ak >= rc:
+            d_max = 0.0
+        else:
+            u_lo = max(0.0, (ak - rs) / (rc - rs))
+            u_hi = min(1.0, (bk - rs) / (rc - rs))
+            d_max = 30.0 * (u_hi**2) * ((1.0 - u_lo) ** 2) / (rc - rs)
+        gs = (fa + d_max) / (sigma_r * ak)
+        if is_se_r:
+            rn, je = s_abs, gs
+        else:
+            ang = fa / sigma_a
+            rn = math.sqrt(s_abs * s_abs + ang * ang)
+            d_ang = (fa + d_max) / (sigma_a * ak)
+            ang_div_r = ang / ak
+            je = math.sqrt(gs * gs + d_ang * d_ang + ang_div_r * ang_div_r)
+        max_rn = max(max_rn, rn)
+        max_gs = max(max_gs, gs)
+        max_je = max(max_je, je)
 
-    if is_se_r:
-        r_norm = np.abs(s_vals)
-        jac_env = grad_s
-    else:
-        ang_mag = (w / r_grid) / sigma_a
-        r_norm = np.sqrt(s_vals * s_vals + ang_mag * ang_mag)
-        d_ang_dr = np.abs(dw * r_grid - w) / (sigma_a * r_grid * r_grid)
-        jac_env = np.sqrt(grad_s * grad_s + d_ang_dr * d_ang_dr + (ang_mag / r_grid) ** 2)
-
-    pad = 1.02  # Outward grid-discretization margin over 1/64th subinterval cell
     return (
-        float(np.max(r_norm) * pad),
-        float(np.max(grad_s) * pad),
-        float(np.max(jac_env) * pad),
+        float(np.nextafter(max_rn, np.inf)) if max_rn > 0.0 else 0.0,
+        float(np.nextafter(max_gs, np.inf)) if max_gs > 0.0 else 0.0,
+        float(np.nextafter(max_je, np.inf)) if max_je > 0.0 else 0.0,
     )
 
 
@@ -936,7 +1018,7 @@ def _bound_fitting_center_radius_jacobian(
         p_sup = np.maximum(np.abs(p_lo), np.abs(p_hi))
 
         w_idt = w * idt[None, :]
-        sigma_widt = float(np.linalg.norm(w_idt, ord=2))
+        sigma_widt = _op_norm_gram_p4(w_idt)
         skip_norm = (
             1.0
             if (lyr.resnet and out_l == in_l)
@@ -974,15 +1056,15 @@ def _bound_fitting_center_radius_jacobian(
     u0_rad = float(np.linalg.norm(p0_rad * g_center, ord=2)) + float(np.max(p0_sup)) * g_rad
 
     if is_se_r:
-        sigma0 = float(np.linalg.norm(w0_idt, ord=2))
+        sigma0 = _op_norm_gram_p4(w0_idt)
         return j0_flat.reshape(ng), float(np.nextafter(sigma0 * u0_rad, np.inf))
 
     w_left = w0_idt.reshape(ng, axis_n * out0)
     w_right = w0_idt.reshape(ng, axis_n, out0).transpose(1, 0, 2).reshape(axis_n, ng * out0)
     sigma0 = min(
-        float(np.linalg.norm(w0_idt, ord=2)),
-        float(np.linalg.norm(w_left, ord=2)),
-        float(np.linalg.norm(w_right, ord=2)),
+        _op_norm_gram_p4(w0_idt),
+        _op_norm_gram_p4(w_left),
+        _op_norm_gram_p4(w_right),
     )
     return j0_flat.reshape(ng, axis_n), float(np.nextafter(sigma0 * u0_rad, np.inf))
 
@@ -1025,14 +1107,6 @@ def certify_dp_model_stride(
     davg = np.asarray(descrpt.davg, dtype=np.float64)
     dstd = np.asarray(descrpt.dstd, dtype=np.float64)
 
-    # Match DPTabulate._get_min / _get_max integer bounds across embedding nets.
-    mu0_min = float(np.min(davg[..., 0]))
-    mu0_max = float(np.max(davg[..., 0]))
-    sig0_min = float(np.min(dstd[..., 0]))
-    s_min_int = int(math.floor(-mu0_max / sig0_min))
-    w_rmin, _ = _switch_and_deriv(np.array([r_min]), rs, rc, switch_kind="quintic")
-    s_ext_int = int(math.ceil((float(w_rmin[0]) / r_min - mu0_min) / sig0_min))
-
     desc_spec = DescriptorSpec.from_exact(
         "dp-audit-target",
         descriptor_type=report.descriptor_type,
@@ -1047,6 +1121,55 @@ def certify_dp_model_stride(
         set_davg_zero=report.strict_sel_invariance_mu0_zero,
         precision=prec,
     )
+
+    n_emb = descrpt.ntypes if descrpt.type_one_side else (descrpt.ntypes * descrpt.ntypes)
+    out_dim_total = ng * int(n_emb)
+
+    if use_lean_kernel:
+        # Delegate 100% of numerical/geometric certification to compiled Lean 4 `leandp-cert` TCB:
+        lean_certs, _ = certify_dp_model_via_lean(
+            model,
+            [ds0],
+            min_nbor_dist=r_min_frac,
+            eps_mach=eps_mach,
+            subdivisions=subdivisions,
+        )
+        lc = lean_certs[0]
+        comp_spec_lean = CompressionSpec.from_exact(
+            descriptor=desc_spec,
+            min_nbor_dist=r_min_frac,
+            s_min=lc.s_min,
+            s_ext=lc.s_ext,
+            extrapolate=extrapolate,
+            stride0=ds0,
+            stride1=ds1,
+            precision=prec,
+        )
+        return DPModelStrideCertificate(
+            stride0=ds0,
+            stride1=ds1,
+            precision=prec,
+            s_min=lc.s_min,
+            s_ext=lc.s_ext,
+            s_max=int(comp_spec_lean.s_max),
+            certified_force_bound=lc.certified_force_bound,
+            truncation_force_bound=lc.truncation_force_bound,
+            rounding_force_bound=lc.rounding_force_bound,
+            naive_spectral_force_bound=lc.naive_spectral_force_bound,
+            table_bytes=comp_spec_lean.table_bytes(out_dim_total),
+            verified_with_lean_kernel=True,
+        )
+
+    # Match DPTabulate._get_min / _get_max integer bounds across embedding nets.
+    mu0_min = float(np.min(davg[..., 0]))
+    mu0_max = float(np.max(davg[..., 0]))
+    sig0_min = float(np.min(dstd[..., 0]))
+    s_min_int = int(math.floor(-mu0_max / sig0_min))
+    s_ext_int = max(
+        s_min_int + 1,
+        int(math.ceil((_quintic_switch_div_r(r_min, rs, rc) - mu0_min) / sig0_min)),
+    )
+
     comp_spec = CompressionSpec.from_exact(
         descriptor=desc_spec,
         min_nbor_dist=r_min_frac,
@@ -1071,8 +1194,10 @@ def certify_dp_model_stride(
     ]
     intervals = [(edges[k], edges[k + 1]) for k in range(subdivisions)]
     ds0_f = float(ds0)
-    w_sub = float(s_ext_int - s_min_int) / float(subdivisions)
-    cell_span = min(subdivisions, max(1, int(math.ceil(ds0_f / max(w_sub, 1.0e-12))) + 1))
+    w_sub = Fraction(s_ext_int - s_min_int, subdivisions)
+    ratio_q = ds0 / w_sub if w_sub > 0 else Fraction(1, 1)
+    ceil_span = (ratio_q.numerator + ratio_q.denominator - 1) // ratio_q.denominator + 1
+    cell_span = min(subdivisions, max(1, int(ceil_span)))
 
     # Collect embedding networks and their corresponding species stats.
     emb_entries: list[tuple[int | None, Any, float, float, float]] = []
@@ -1091,26 +1216,46 @@ def certify_dp_model_stride(
                 sig_a_t = 1.0 if is_se_r else float(np.min(dstd[ti, sec[tt] : sec[tt + 1], 1]))
                 emb_entries.append((ti, descrpt.embeddings[(ti, tt)], mu_t, sig_r_t, sig_a_t))
 
-    # 3D coordination-shell partition on Omega(r_min): at most K_1 <= 12 neighbors in
-    # [r_min, sqrt(2) * r_min) by the 3D Kissing-Number Theorem.
-    nnei_f = float(sum(sel))
-    k_kiss = min(12.0, nnei_f)
-    w_inner = k_kiss / nnei_f
-    w_outer = (nnei_f - k_kiss) / nnei_f
-    r_shell1 = min(rc, math.sqrt(2.0) * r_min)
+    # Formally proved 4-shell Delsarte occupancy & hemisphere signed vector resultant weights
+    # (`delsarte_shell_1p05_le_14`, `1p12_le_17`, `1p20_le_21`, `hemisphere_signed_vector_...`)
+    nnei_f = float(max(1, sum(sel)))
+    r_shells = (r_min, r_min * 1.05, r_min * 1.12, r_min * 1.20)
+    n1_cap, n2_cap, n3_cap = min(nnei_f, 14.0), min(nnei_f, 17.0), min(nnei_f, 21.0)
+    w_scalar = (
+        n1_cap / nnei_f,
+        (n2_cap - n1_cap) / nnei_f,
+        (n3_cap - n2_cap) / nnei_f,
+        (nnei_f - n3_cap) / nnei_f,
+    )
+    a1, a2, a3 = 241.0 / 441.0, 943.0 / 1568.0, 47.0 / 72.0
+    v1_cap = min(nnei_f, math.sqrt(14.0 * (2.0 * (1.0 - a1) + a1 * 14.0)))
+    v2_cap = min(nnei_f, max(v1_cap, math.sqrt(17.0 * (2.0 * (1.0 - a2) + a2 * 17.0))))
+    v3_cap = min(nnei_f, max(v2_cap, math.sqrt(21.0 * (2.0 * (1.0 - a3) + a3 * 21.0))))
+    w_vec = (
+        v1_cap / nnei_f,
+        (v2_cap - v1_cap) / nnei_f,
+        (v3_cap - v2_cap) / nnei_f,
+        (nnei_f - v3_cap) / nnei_f,
+    )
+    u1_cap = min(nnei_f, math.sqrt(14.0 * (1.0 - a1 + a1 * 14.0)))
+    u2_cap = min(nnei_f, max(u1_cap, math.sqrt(17.0 * (1.0 - a2 + a2 * 17.0))))
+    u3_cap = min(nnei_f, max(u2_cap, math.sqrt(21.0 * (1.0 - a3 + a3 * 21.0))))
+    w_uni = (
+        u1_cap / nnei_f,
+        (u2_cap - u1_cap) / nnei_f,
+        (u3_cap - u2_cap) / nnei_f,
+        (nnei_f - u3_cap) / nnei_f,
+    )
 
     # First pass: propagate signed 6-jets across fine sub-intervals and enclose reachable D^i.
     g_val_lo = np.full(ng, np.inf, dtype=np.float64)
     g_val_hi = np.full(ng, -np.inf, dtype=np.float64)
-    gr_rad_in_lo = np.full(ng, np.inf, dtype=np.float64)
-    gr_rad_in_hi = np.full(ng, -np.inf, dtype=np.float64)
-    gr_rad_out_lo = np.full(ng, np.inf, dtype=np.float64)
-    gr_rad_out_hi = np.full(ng, -np.inf, dtype=np.float64)
-    gr_ang_in_max = np.zeros(ng, dtype=np.float64)
-    gr_ang_out_max = np.zeros(ng, dtype=np.float64)
+    gr_rad_lo = np.full((4, ng), np.inf, dtype=np.float64)
+    gr_rad_hi = np.full((4, ng), -np.inf, dtype=np.float64)
+    gr_ang_max = np.zeros((4, ng), dtype=np.float64)
+    max_gr_full_sh = np.zeros(4, dtype=np.float64)
+    max_gr_ax_sh = np.zeros(4, dtype=np.float64)
 
-    max_gr_full_in, max_gr_full_out = 0.0, 0.0
-    max_gr_ax_in, max_gr_ax_out = 0.0, 0.0
     naive_global_m6, naive_global_m0 = 0.0, 0.0
     naive_global_env_grad, naive_global_env_val = 0.0, 0.0
 
@@ -1127,16 +1272,6 @@ def certify_dp_model_stride(
             )
             signed_subs.append((g0_iv, g1_iv, g6_iv))
 
-        if use_lean_kernel and resnet:
-            lean_res = certify_resnet_via_lean(intervals, layers_wb, idts=idts)
-            for idx_q, item in enumerate(lean_res):
-                g0_iv, g1_iv, g6_iv = signed_subs[idx_q]
-                # Enforce certified Lean dyadic L2 upper envelope if any outward rounding differs
-                py_m6 = float(np.linalg.norm(g6_iv.abs_upper(), ord=2))
-                if item.m6_l2_upper > py_m6 and py_m6 > 0.0:
-                    scale = item.m6_l2_upper / py_m6
-                    signed_subs[idx_q] = (g0_iv, g1_iv, g6_iv.scale(scale))
-
         # Include virtual zero-padded slot state s_pad = -mu_t / sig_r_t in reachable G / gr range
         s_pad = max(float(s_min_int), min(float(s_ext_int), -mu_t / sig_r_t))
         gpad_iv, _, _ = propagate_tanh_resnet_jet6_signed(
@@ -1145,18 +1280,19 @@ def certify_dp_model_stride(
         g_val_lo = np.minimum(g_val_lo, gpad_iv.lo)
         g_val_hi = np.maximum(g_val_hi, gpad_iv.hi)
         pad_prod = gpad_iv.scale(s_pad)
-        gr_rad_out_lo = np.minimum(gr_rad_out_lo, pad_prod.lo)
-        gr_rad_out_hi = np.maximum(gr_rad_out_hi, pad_prod.hi)
-        max_gr_full_out = max(max_gr_full_out, float(np.linalg.norm(pad_prod.abs_upper(), ord=2)))
-        max_gr_ax_out = max(
-            max_gr_ax_out, float(np.linalg.norm(pad_prod.abs_upper()[:axis_n], ord=2))
+        gr_rad_lo[3] = np.minimum(gr_rad_lo[3], pad_prod.lo)
+        gr_rad_hi[3] = np.maximum(gr_rad_hi[3], pad_prod.hi)
+        max_gr_full_sh[3] = max(
+            max_gr_full_sh[3], float(np.linalg.norm(pad_prod.abs_upper(), ord=2))
+        )
+        max_gr_ax_sh[3] = max(
+            max_gr_ax_sh[3], float(np.linalg.norm(pad_prod.abs_upper()[:axis_n], ord=2))
         )
 
-        # Global worst-case spectral Faà di Bruno upper bound on 6th derivative for Fig 3 baseline
         w_prod = 1.0
         out_dim = layers_wb[-1][0].shape[1]
         for w_mat, _ in layers_wb:
-            w_prod *= max(1.0, float(np.linalg.norm(w_mat, ord=2)) + 1.0)
+            w_prod *= max(1.0, _op_norm_gram_p4(w_mat) + 1.0)
         naive_global_m6 = max(naive_global_m6, 720.0 * math.sqrt(out_dim) * (w_prod**6))
 
         for (q_lo, q_hi), (g0_iv, _g1_iv, _g6_iv) in zip(intervals, signed_subs, strict=True):
@@ -1165,57 +1301,45 @@ def certify_dp_model_stride(
             m0_full = float(np.linalg.norm(m0_vec, ord=2))
             m0_ax = float(np.linalg.norm(m0_vec[:axis_n], ord=2))
 
-            rn_in, gs_in, je_in = _subinterval_env_bounds(
-                ql,
-                qh,
-                r_min=r_min,
-                rs=rs,
-                rc=rc,
-                mu0=mu_t,
-                sigma_r=sig_r_t,
-                sigma_a=sig_a_t,
-                is_se_r=is_se_r,
-            )
-            if rn_in > 0.0:
-                g_val_lo = np.minimum(g_val_lo, g0_iv.lo)
-                g_val_hi = np.maximum(g_val_hi, g0_iv.hi)
-                gs_iv = g0_iv.mul(IntervalVec.from_bounds(np.full(ng, ql), np.full(ng, qh)))
-                gr_rad_in_lo = np.minimum(gr_rad_in_lo, gs_iv.lo)
-                gr_rad_in_hi = np.maximum(gr_rad_in_hi, gs_iv.hi)
-                if not is_se_r:
-                    ang_sup = max(0.0, qh * sig_r_t + mu_t) / sig_a_t
-                    gr_ang_in_max = np.maximum(gr_ang_in_max, m0_vec * ang_sup)
-                max_gr_full_in = max(max_gr_full_in, m0_full * rn_in)
-                max_gr_ax_in = max(max_gr_ax_in, m0_ax * rn_in)
-                naive_global_m0 = max(naive_global_m0, m0_full)
-                naive_global_env_val = max(naive_global_env_val, rn_in)
-                naive_global_env_grad = max(naive_global_env_grad, rn_in * gs_in + je_in)
-
-            rn_out, _, _ = _subinterval_env_bounds(
-                ql,
-                qh,
-                r_min=r_shell1,
-                rs=rs,
-                rc=rc,
-                mu0=mu_t,
-                sigma_r=sig_r_t,
-                sigma_a=sig_a_t,
-                is_se_r=is_se_r,
-            )
-            if rn_out > 0.0:
-                gs_iv = g0_iv.mul(IntervalVec.from_bounds(np.full(ng, ql), np.full(ng, qh)))
-                gr_rad_out_lo = np.minimum(gr_rad_out_lo, gs_iv.lo)
-                gr_rad_out_hi = np.maximum(gr_rad_out_hi, gs_iv.hi)
-                if not is_se_r:
-                    ang_sup_o = max(0.0, qh * sig_r_t + mu_t) / sig_a_t
-                    gr_ang_out_max = np.maximum(gr_ang_out_max, m0_vec * ang_sup_o)
-                max_gr_full_out = max(max_gr_full_out, m0_full * rn_out)
-                max_gr_ax_out = max(max_gr_ax_out, m0_ax * rn_out)
+            for sh_idx, r_floor in enumerate(r_shells):
+                rn_sh, gs_sh, je_sh = _subinterval_env_bounds(
+                    ql,
+                    qh,
+                    r_min=r_floor,
+                    rs=rs,
+                    rc=rc,
+                    mu0=mu_t,
+                    sigma_r=sig_r_t,
+                    sigma_a=sig_a_t,
+                    is_se_r=is_se_r,
+                )
+                if rn_sh > 0.0:
+                    if sh_idx == 0:
+                        g_val_lo = np.minimum(g_val_lo, g0_iv.lo)
+                        g_val_hi = np.maximum(g_val_hi, g0_iv.hi)
+                        naive_global_m0 = max(naive_global_m0, m0_full)
+                        naive_global_env_val = max(naive_global_env_val, rn_sh)
+                        naive_global_env_grad = max(naive_global_env_grad, rn_sh * gs_sh + je_sh)
+                    gs_iv = g0_iv.mul(IntervalVec.from_bounds(np.full(ng, ql), np.full(ng, qh)))
+                    gr_rad_lo[sh_idx] = np.minimum(gr_rad_lo[sh_idx], gs_iv.lo)
+                    gr_rad_hi[sh_idx] = np.maximum(gr_rad_hi[sh_idx], gs_iv.hi)
+                    if not is_se_r:
+                        ang_sup = max(0.0, qh * sig_r_t + mu_t) / sig_a_t
+                        gr_ang_max[sh_idx] = np.maximum(gr_ang_max[sh_idx], m0_vec * ang_sup)
+                    max_gr_full_sh[sh_idx] = max(max_gr_full_sh[sh_idx], m0_full * rn_sh)
+                    max_gr_ax_sh[sh_idx] = max(max_gr_ax_sh[sh_idx], m0_ax * rn_sh)
 
         net_records.append((ti_owner, signed_subs, mu_t, sig_r_t, sig_a_t))
 
-    max_gr_full = w_inner * max_gr_full_in + w_outer * max_gr_full_out
-    max_gr_ax = w_inner * max_gr_ax_in + w_outer * max_gr_ax_out
+    for sh_idx in range(2, -1, -1):
+        max_gr_full_sh[sh_idx] = max(max_gr_full_sh[sh_idx], max_gr_full_sh[sh_idx + 1])
+        max_gr_ax_sh[sh_idx] = max(max_gr_ax_sh[sh_idx], max_gr_ax_sh[sh_idx + 1])
+        gr_rad_lo[sh_idx] = np.minimum(gr_rad_lo[sh_idx], gr_rad_lo[sh_idx + 1])
+        gr_rad_hi[sh_idx] = np.maximum(gr_rad_hi[sh_idx], gr_rad_hi[sh_idx + 1])
+        gr_ang_max[sh_idx] = np.maximum(gr_ang_max[sh_idx], gr_ang_max[sh_idx + 1])
+
+    max_gr_full = float(sum(w_scalar[i] * max_gr_full_sh[i] for i in range(4)))
+    max_gr_ax = float(sum(w_scalar[i] * max_gr_ax_sh[i] for i in range(4)))
 
     # Enclose reachable descriptor box [d_lo, d_hi] over Omega(r_min)
     if is_se_r:
@@ -1224,10 +1348,10 @@ def certify_dp_model_stride(
     else:
         gr_lo = np.zeros((ng, 4), dtype=np.float64)
         gr_hi = np.zeros((ng, 4), dtype=np.float64)
-        gr_lo[:, 0] = w_inner * np.minimum(gr_rad_in_lo, gr_rad_out_lo) + w_outer * gr_rad_out_lo
-        gr_hi[:, 0] = w_inner * np.maximum(gr_rad_in_hi, gr_rad_out_hi) + w_outer * gr_rad_out_hi
-        # By 3D Law-of-Cosines spherical packing in [r_min, sqrt(2)*r_min), ||sum u_k|| <= 7
-        ang_cap = (min(7.0, k_kiss) / nnei_f) * gr_ang_in_max + w_outer * gr_ang_out_max
+        for sh_idx in range(4):
+            gr_lo[:, 0] += w_scalar[sh_idx] * gr_rad_lo[sh_idx]
+            gr_hi[:, 0] += w_scalar[sh_idx] * gr_rad_hi[sh_idx]
+        ang_cap = sum(w_uni[i] * gr_ang_max[i] for i in range(4))
         gr_lo[:, 1:4] = -ang_cap[:, None]
         gr_hi[:, 1:4] = +ang_cap[:, None]
 
@@ -1266,8 +1390,9 @@ def certify_dp_model_stride(
         fit_balls.append((j0_ti, rj_ti, lf, ljf))
 
     # Second pass: spline-cell interval hull & linear-functional Peano contraction
-    max_trunc_inner, max_trunc_outer = 0.0, 0.0
-    max_round_inner, max_round_outer = 0.0, 0.0
+    max_trunc_rad = np.zeros(4, dtype=np.float64)
+    max_trunc_trans = np.zeros(4, dtype=np.float64)
+    max_round_rad = np.zeros(4, dtype=np.float64)
 
     for ti_owner, signed_subs, mu_t, sig_r_t, sig_a_t in net_records:
         active_fits = (
@@ -1292,6 +1417,7 @@ def certify_dp_model_stride(
             m6_vec = np.maximum(np.abs(g6_lo), np.abs(g6_hi))
 
             m0_full = float(np.linalg.norm(m0_vec, ord=2))
+            m0_ax = float(np.linalg.norm(m0_vec[:axis_n], ord=2))
             m1_full = float(np.linalg.norm(m1_vec, ord=2))
             m1_ax = float(np.linalg.norm(m1_vec[:axis_n], ord=2))
             m6_full = float(np.linalg.norm(m6_vec, ord=2))
@@ -1300,11 +1426,8 @@ def certify_dp_model_stride(
             err_val_full = PEANO_QUINTIC_VALUE_CONST * (ds0_f**6) * m6_full
             err_val_ax = PEANO_QUINTIC_VALUE_CONST * (ds0_f**6) * m6_ax
             err_round_full = (QUINTIC_DERIV_ROUNDING_FACTOR * eps_mach * m0_full) / ds0_f
-            err_round_ax = (
-                QUINTIC_DERIV_ROUNDING_FACTOR * eps_mach * float(np.linalg.norm(m0_vec[:axis_n]))
-            ) / ds0_f
+            err_round_ax = (QUINTIC_DERIV_ROUNDING_FACTOR * eps_mach * m0_ax) / ds0_f
 
-            # Exact scalar-functional supremum max_{p in window} sup_{xi in I_p} |<J_0, G^(6)(xi)>|
             sub_c6_r6 = [
                 (
                     0.5 * (signed_subs[p][2].lo + signed_subs[p][2].hi),
@@ -1350,7 +1473,7 @@ def certify_dp_model_stride(
                         * (max_gr_ax * j0t_m6 + max_gr_full * j0_m6ax)
                     )
                     gamma_dg_trunc = max(gamma_dg_trunc, trunc_comb)
-                    j_op = float(np.linalg.norm(j0_ti, ord=2)) + rj_ti
+                    j_op = _op_norm_gram_p4(j0_ti) + rj_ti
                     gamma_val_factor = max(
                         gamma_val_factor,
                         j_op * (max_gr_ax * err_val_full + max_gr_full * err_val_ax),
@@ -1360,7 +1483,7 @@ def certify_dp_model_stride(
                         j_op * (max_gr_ax * err_round_full + max_gr_full * err_round_ax),
                     )
 
-            for is_inner, r_floor in ((True, r_min), (False, r_shell1)):
+            for sh_idx, r_floor in enumerate(r_shells):
                 r_norm, grad_s, jac_env = _subinterval_env_bounds(
                     ql,
                     qh,
@@ -1376,40 +1499,36 @@ def certify_dp_model_stride(
                     continue
 
                 if is_se_r:
-                    # DescrptSeR: D^i = (0.2 / N_c) sum_k G(s_{ik})
                     hess_r = (0.2**2) * lip_jac_f_max * err_val_full * (m1_full * grad_s)
-                    trunc_q = 2.0 * (0.2 * j_dg_trunc * grad_s + hess_r)
+                    trunc_rad_q = 2.0 * (0.2 * j_dg_trunc * grad_s + hess_r)
+                    trunc_trans_q = 0.0
                     round_q = 2.0 * 0.2 * j_op_max * err_round_full * grad_s
                 else:
-                    # DescrptSeA: exact 1st-order + 2nd-order bilinear chain rule using M_1 = |G'|
                     d_err = (max_gr_ax * err_val_full + max_gr_full * err_val_ax) * r_norm
                     d_grad = max_gr_ax * (m1_full * r_norm * grad_s + m0_full * jac_env) + (
-                        max_gr_full
-                        * (
-                            m1_ax * r_norm * grad_s
-                            + float(np.linalg.norm(m0_vec[:axis_n])) * jac_env
-                        )
+                        max_gr_full * (m1_ax * r_norm * grad_s + m0_ax * jac_env)
                     )
                     hess_a = lip_jac_f_max * d_err * d_grad + lip_f_max * (
                         err_val_full * r_norm * (m1_ax * r_norm * grad_s)
                         + err_val_ax * r_norm * (m1_full * r_norm * grad_s)
                     )
-                    trunc_q = 2.0 * (
-                        gamma_dg_trunc * r_norm * grad_s + gamma_val_factor * jac_env + hess_a
-                    )
+                    trunc_rad_q = 2.0 * gamma_dg_trunc * r_norm * grad_s
+                    trunc_trans_q = 2.0 * (gamma_val_factor * jac_env + hess_a)
                     round_q = 2.0 * gamma_round_factor * r_norm * grad_s
 
-                if is_inner:
-                    max_trunc_inner = max(max_trunc_inner, trunc_q)
-                    max_round_inner = max(max_round_inner, round_q)
-                else:
-                    max_trunc_outer = max(max_trunc_outer, trunc_q)
-                    max_round_outer = max(max_round_outer, round_q)
+                max_trunc_rad[sh_idx] = max(max_trunc_rad[sh_idx], trunc_rad_q)
+                max_trunc_trans[sh_idx] = max(max_trunc_trans[sh_idx], trunc_trans_q)
+                max_round_rad[sh_idx] = max(max_round_rad[sh_idx], round_q)
 
-    # Apply 3D spherical vector resultant factor (<= 8/12 in inner Kissing shell)
-    vec_pack_inner = min(8.0, k_kiss) / nnei_f
-    max_trunc_pair = vec_pack_inner * max_trunc_inner + w_outer * max_trunc_outer
-    max_round_pair = vec_pack_inner * max_round_inner + w_outer * max_round_outer
+    for sh_idx in range(2, -1, -1):
+        max_trunc_rad[sh_idx] = max(max_trunc_rad[sh_idx], max_trunc_rad[sh_idx + 1])
+        max_trunc_trans[sh_idx] = max(max_trunc_trans[sh_idx], max_trunc_trans[sh_idx + 1])
+        max_round_rad[sh_idx] = max(max_round_rad[sh_idx], max_round_rad[sh_idx + 1])
+
+    max_trunc_pair = float(
+        sum(w_vec[i] * max_trunc_rad[i] + w_scalar[i] * max_trunc_trans[i] for i in range(4))
+    )
+    max_round_pair = float(sum(w_vec[i] * max_round_rad[i] for i in range(4)))
     certified_total = float(np.nextafter(max_trunc_pair + max_round_pair, np.inf))
 
     # Naive global uncoupled spectral bound (global M6 x global env_grad x nnei, for Fig 3a):
@@ -1431,7 +1550,6 @@ def certify_dp_model_stride(
         )
     )
 
-    out_dim_total = ng * len(emb_entries)
     return DPModelStrideCertificate(
         stride0=ds0,
         stride1=ds1,
@@ -1444,7 +1562,7 @@ def certify_dp_model_stride(
         rounding_force_bound=max_round_pair,
         naive_spectral_force_bound=naive_total,
         table_bytes=comp_spec.table_bytes(out_dim_total),
-        verified_with_lean_kernel=use_lean_kernel,
+        verified_with_lean_kernel=False,
     )
 
 
@@ -1463,6 +1581,92 @@ def recommend_dp_model_stride(
     if target_force_tol <= 0.0:
         raise ValueError("target_force_tol must be > 0")
 
+    if use_lean_kernel:
+        report = audit_dp_well_formedness(model_or_path)
+        if not report.passed:
+            raise ValueError(f".dp model failed well-formedness pre-gates: {report.violations}")
+        model = load_energy_dpmodel(model_or_path)
+        descrpt = model.atomic_model.descriptor
+        r_min_frac = (
+            min_nbor_dist if isinstance(min_nbor_dist, Fraction) else Fraction(min_nbor_dist)
+        )
+        rc = float(descrpt.get_rcut())
+        rs = float(descrpt.get_rcut_smth())
+        sel = tuple(int(x) for x in descrpt.get_sel())
+        is_se_r = np.asarray(descrpt.davg).shape[-1] == 1
+        ng = int(descrpt.neuron[-1])
+        axis_n = 1 if is_se_r else int(descrpt.axis_neuron)
+        prec_raw = str(descrpt.precision).lower()
+        prec: PrecisionTier = precision_override or ("float32" if "32" in prec_raw else "float64")
+        eps_mach = (
+            IEEE754_FLOAT64_UNIT_ROUNDOFF if prec == "float64" else IEEE754_FLOAT32_UNIT_ROUNDOFF
+        )
+        desc_spec = DescriptorSpec.from_exact(
+            "dp-audit-target",
+            descriptor_type=report.descriptor_type,
+            rcut=Fraction.from_float(rc).limit_denominator(10**6),
+            rcut_smth=Fraction.from_float(rs).limit_denominator(10**6),
+            sel=sel,
+            neuron=tuple(int(x) for x in descrpt.neuron),
+            axis_neuron=axis_n,
+            activation_function=report.descriptor_activation,
+            resnet_dt=bool(getattr(descrpt, "resnet_dt", False)),
+            type_one_side=bool(getattr(descrpt, "type_one_side", True)),
+            set_davg_zero=report.strict_sel_invariance_mu0_zero,
+            precision=prec,
+        )
+        n_emb = descrpt.ntypes if descrpt.type_one_side else (descrpt.ntypes * descrpt.ntypes)
+        out_dim_total = ng * int(n_emb)
+        ordered_strides = list(sorted(ADMISSIBLE_FINE_STRIDES, reverse=True))
+        tol_frac = Fraction.from_float(float(target_force_tol))
+        lean_certs, rec_ds0 = certify_dp_model_via_lean(
+            model,
+            ordered_strides,
+            min_nbor_dist=r_min_frac,
+            eps_mach=eps_mach,
+            subdivisions=subdivisions,
+            target_force_tol=tol_frac,
+        )
+        cert_objs: list[DPModelStrideCertificate] = []
+        for lc in lean_certs:
+            ds1 = lc.stride0 * coarse_ratio
+            cs = CompressionSpec.from_exact(
+                descriptor=desc_spec,
+                min_nbor_dist=r_min_frac,
+                s_min=lc.s_min,
+                s_ext=lc.s_ext,
+                extrapolate=extrapolate,
+                stride0=lc.stride0,
+                stride1=ds1,
+                precision=prec,
+            )
+            cert_objs.append(
+                DPModelStrideCertificate(
+                    stride0=lc.stride0,
+                    stride1=ds1,
+                    precision=prec,
+                    s_min=lc.s_min,
+                    s_ext=lc.s_ext,
+                    s_max=int(cs.s_max),
+                    certified_force_bound=lc.certified_force_bound,
+                    truncation_force_bound=lc.truncation_force_bound,
+                    rounding_force_bound=lc.rounding_force_bound,
+                    naive_spectral_force_bound=lc.naive_spectral_force_bound,
+                    table_bytes=cs.table_bytes(out_dim_total),
+                    verified_with_lean_kernel=True,
+                )
+            )
+        if rec_ds0 is not None:
+            for c_obj in cert_objs:
+                if c_obj.stride0 == rec_ds0:
+                    return c_obj
+        best_l = min(cert_objs, key=lambda c: c.certified_force_bound)
+        raise ValueError(
+            f"No admissible stride meets target_force_tol={target_force_tol:.3e} "
+            f"(IEEE-754 {best_l.precision} floor: {best_l.certified_force_bound:.3e} "
+            f"at stride0={best_l.stride0})"
+        )
+
     certs: list[DPModelStrideCertificate] = []
     for ds0 in sorted(ADMISSIBLE_FINE_STRIDES, reverse=True):
         cert = certify_dp_model_stride(
@@ -1473,7 +1677,7 @@ def recommend_dp_model_stride(
             coarse_ratio=coarse_ratio,
             precision_override=precision_override,
             subdivisions=subdivisions,
-            use_lean_kernel=use_lean_kernel,
+            use_lean_kernel=False,
         )
         certs.append(cert)
         if cert.certified_force_bound <= target_force_tol:

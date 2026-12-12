@@ -111,3 +111,18 @@ flowchart TD
 | **M2** | 第 4–5 周 | `LeanDP-Cert` 双尺度样条 $C^2$ 定理、Peano 余项定理与 `LeanCert` 二进区间 6-Jet 传播器 | `LeanDP/Cert/` 下 `sorry` 计数 `== 0`；样条经验误差 100% 被 Peano 上界包络（违规率 `== 0`） |
 | **M3** | 第 6–7 周 | `LeanDP-Bridge` `.dp` 解析器、浮点舍入耦合认证器与主流体系（水/铜/有机小分子）步长标定 | 真实 `.dp` 模型上认证力上界违规率 `== 0`，且 `float64` 下保守比 $\mathcal{B}_{\text{force}} / \Delta F_{\max} \le 25.0$ |
 | **M4** | 第 8 周 | 6 类零测度 `Boundary Golden Suite` 多后端对齐审计、1 ns NVE 能量守恒验证与上游 PR | `6/6` 奇异流形在 `dpmodel`/`pt`/`jax` 对齐误差 $\le 10^{-11}\ \mathrm{eV/\AA}$（`float64`）；压缩前后 1 ns NVE 漂移率差异 $\le 10^{-5}\ \mathrm{eV/(atom\cdot ns)}$ |
+
+---
+
+## 4. 可信计算基（Trusted Computing Base, TCB）边界审计表（v2.0 闭环）
+
+为消除形式化证明层与实验步长证书之间的“内核—脚本断层”，`LeanDP` v2.0 将全部五项紧致算子（线性泛函样条交换、迭代 Gram 平方谱范数与中心—半径雅可比、`se_e2_a` 子空间张量展开、零惩罚球环余弦 + Delsarte 五阶 Legendre SOS 容量 + 半球矢量合力、单调八子胞环境矩阵二进区间包络）全部迁入 `LeanDP/Cert/TightForceBound.lean`（`0 sorry`）并编译进原生二进制 `.lake/build/bin/leandp-cert`（`Main.lean`）：
+
+| 组件模块 | 是否属于 TCB | 形式化/工程职责边界 |
+| --- | --- | --- |
+| **Lean 4 类型检查内核** (`leanprover/lean4:v4.36.0`) | **是（核心 TCB）** | 独立核验 `LeanDP/Spec/*.lean` 与 `LeanDP/Cert/*.lean` 全部公理规约与误差上界定理（`total_sorries == 0`）。 |
+| **`Mathlib4` 实分析与 `LeanCert` 二进区间库** | **是（基础库 TCB）** | 提供经证明的微积分（`ContDiff`、`HasDerivAt`、FTC）与向外舍入区间算术（`IntervalDyadic`、`IntervalRat`）。 |
+| **编译态原生签发器 `.lake/build/bin/leandp-cert`** (`Main.lean` + `TightForceBound.lean`) | **是（执行态 TCB）** | 在编译后的 Lean 4 原生机器码内独立执行 6-Jet 传播、$p=4$ 迭代 Gram 谱范数、中心—半径雅可比、Delsarte 四球壳容量/半球矢量合力与单调环境矩阵区间包络，直接输出精确有理数证书与推荐步长 $\Delta s_1^*$。 |
+| **IEEE-754 精确二进有理数反序列化器** (`Fraction.from_float` in `src/leandp/lean_backend.py`) | **是（I/O 胶水 TCB）** | 无损地将 `.dp`/`.pt`/`.pb` 双精度浮点权重映射为精确整数对 `(n, d)` 传入 `leandp-cert`，并将返回的有理上界经 `np.nextafter` 向 $+\infty$ 严格外舍入为 `float64`。 |
+| **Python NumPy 镜像计算层** (`dp_audit.py` `use_lean_kernel=False`) | **否（已移出 TCB）** | 仅作为快速诊断镜像，由 `tests/test_tight_force_tcb.py` 与 `leandp-cert` 交叉校对（相对偏差 $< 10^{-3}$）。 |
+| **经验探针构型合成、LAMMPS MD 驱动与绘图脚本** | **否（位于 TCB 之外）** | 用于经验误差下界测量、多后端对齐测试、长时动力学模拟与论文图表渲染。 |

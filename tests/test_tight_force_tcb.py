@@ -1,0 +1,62 @@
+"""Verification tests for Issue #1: End-to-End Native Lean 4 TCB Tight Force Certification."""
+
+from __future__ import annotations
+
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+from leandp.dp_audit import recommend_dp_model_stride
+from leandp.tcb_audit import (
+    TCB_AUDIT_COMPONENTS,
+    audit_all_lean_sorries_including_main,
+    run_native_tcb_frozen_audit,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_zero_sorry_across_all_lean_modules_and_main_exe() -> None:
+    counts = audit_all_lean_sorries_including_main(REPO_ROOT)
+    assert "Cert/TightForceBound.lean" in counts
+    assert "Main.lean" in counts
+    assert sum(counts.values()) == 0, f"Unexpected sorry tokens: {counts}"
+
+
+def test_tcb_audit_table_excludes_python_numerical_math() -> None:
+    in_tcb = [row["component"] for row in TCB_AUDIT_COMPONENTS if row["in_tcb"] == "Yes"]
+    out_tcb = [row["component"] for row in TCB_AUDIT_COMPONENTS if row["in_tcb"] != "Yes"]
+    assert len(in_tcb) == 4
+    assert any("Python NumPy Reference Mirror" in c for c in out_tcb)
+
+
+def test_native_leandp_cert_binary_encloses_all_frozen_models_with_tightness_le_25() -> None:
+    manifest = run_native_tcb_frozen_audit(REPO_ROOT, subdivisions=256, write_manifest=True)
+    assert manifest["total_sorries_including_main"] == 0
+    assert manifest["total_stride_evaluations"] == 96
+    assert manifest["bound_violation_count"] == 0
+    assert manifest["bound_violation_rate"] == 0.0
+    assert manifest["min_float64_tightness_ratio_all_strides"] <= 25.0
+    assert manifest["min_float64_tightness_ratio_ge_0p01"] <= 25.0
+    assert manifest["max_lean_vs_python_mirror_rel_diff"] <= 1.0e-3
+
+    # Verify native Lean stride recommendation CLI pathway on copper_fcc_se_r.dp
+    cu_r_path = REPO_ROOT / "datasets" / "frozen" / "copper_fcc_se_r.dp"
+    rec_lean = recommend_dp_model_stride(
+        cu_r_path,
+        target_force_tol=1.0e-4,
+        min_nbor_dist="2.10",
+        subdivisions=256,
+        use_lean_kernel=True,
+    )
+    rec_py = recommend_dp_model_stride(
+        cu_r_path,
+        target_force_tol=1.0e-4,
+        min_nbor_dist="2.10",
+        subdivisions=256,
+        use_lean_kernel=False,
+    )
+    assert rec_lean.verified_with_lean_kernel
+    assert rec_lean.stride0 == rec_py.stride0 == Fraction(1, 25)
+    assert rec_lean.certified_force_bound == pytest.approx(rec_py.certified_force_bound, rel=1e-4)

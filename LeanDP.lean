@@ -8,3 +8,4 @@ public import LeanDP.Spec.Attention
 public import LeanDP.Spec.SymmetryVirial
 public import LeanDP.Cert.Spline
 public import LeanDP.Cert.TaylorJet
+public import LeanDP.Cert.TightForceBound
