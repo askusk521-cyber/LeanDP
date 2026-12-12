@@ -1376,6 +1376,301 @@ def _run_lammps_water_trajectory(
     }
 
 
+def _min_pair_dist_orthorhombic(coords: np.ndarray, box_len: np.ndarray) -> float:
+    """Return minimum pairwise distance under orthorhombic minimum-image PBC."""
+    diff = coords[:, None, :] - coords[None, :, :]
+    diff -= box_len.reshape(1, 1, 3) * np.round(diff / box_len.reshape(1, 1, 3))
+    dist = np.linalg.norm(diff, axis=-1)
+    np.fill_diagonal(dist, 99.0)
+    return float(dist.min())
+
+
+def _identify_intact_water_molecules(
+    coords: np.ndarray, atypes: np.ndarray, box_len: np.ndarray
+) -> list[tuple[int, int, int]]:
+    """Group `(o_idx, h1_idx, h2_idx)` for each O atom using minimum-image PBC."""
+    o_indices = np.where(atypes == 0)[0]
+    h_indices = np.where(atypes == 1)[0]
+    mols: list[tuple[int, int, int]] = []
+    for oi in o_indices:
+        diff = coords[h_indices] - coords[oi]
+        diff -= box_len * np.round(diff / box_len)
+        order = np.argsort(np.linalg.norm(diff, axis=-1))
+        mols.append((int(oi), int(h_indices[order[0]]), int(h_indices[order[1]])))
+    return mols
+
+
+def _build_water_delta_omol25_guard_system(
+    water_data_root: Path, omol25_pt: Path, out_dir: Path, *, n_guard_frames: int = 240
+) -> Path:
+    """Build deterministic Δ-OMol25 out-of-equilibrium boundary-completion shard for SCAN water.
+
+    All 400 equilibrium 300 K SCAN-DFT frames remain 100% untouched. This guard shard samples
+    stretched/compressed covalent O-H bonds (`[0.70, 0.89]` and `[1.10, 1.65]` A), H-bond
+    proton-transfer midpoints, and short-range intermolecular contacts (`r_OO in [1.78, 2.38]` A),
+    anchoring energies and forces via Δ-DFT (`E_SCAN(R0) + E_OMol25(R) - E_OMol25(R0)`).
+    """
+    from deepmd.infer import DeepPot
+
+    set_dir = out_dir / "set.000"
+    if (set_dir / "energy.npy").is_file():
+        return out_dir
+
+    shards = sorted(p for p in water_data_root.glob("data_*") if p.is_dir())
+    d0 = shards[0]
+    at = np.loadtxt(d0 / "type.raw", dtype=np.int32)
+    n_atoms = int(at.shape[0])
+
+    base_coords_list: list[np.ndarray] = []
+    base_boxes_list: list[np.ndarray] = []
+    base_ener_list: list[np.ndarray] = []
+    base_force_list: list[np.ndarray] = []
+    for sh in shards:
+        for sdir in sorted(sh.glob("set.*")):
+            base_coords_list.append(
+                np.load(sdir / "coord.npy").reshape(-1, n_atoms, 3).astype(np.float64)
+            )
+            base_boxes_list.append(np.load(sdir / "box.npy").reshape(-1, 3, 3).astype(np.float64))
+            base_ener_list.append(np.load(sdir / "energy.npy").reshape(-1).astype(np.float64))
+            base_force_list.append(
+                np.load(sdir / "force.npy").reshape(-1, n_atoms, 3).astype(np.float64)
+            )
+
+    all_c = np.concatenate(base_coords_list, axis=0)
+    all_b = np.concatenate(base_boxes_list, axis=0)
+    all_e = np.concatenate(base_ener_list, axis=0)
+    all_f = np.concatenate(base_force_list, axis=0)
+
+    rng = np.random.default_rng(20261213)
+    anch_c = np.zeros((n_guard_frames, n_atoms, 3), dtype=np.float64)
+    pert_c = np.zeros((n_guard_frames, n_atoms, 3), dtype=np.float64)
+    anch_b = np.zeros((n_guard_frames, 3, 3), dtype=np.float64)
+    anch_e = np.zeros((n_guard_frames,), dtype=np.float64)
+    anch_f = np.zeros((n_guard_frames, n_atoms, 3), dtype=np.float64)
+
+    for k in range(n_guard_frames):
+        b_idx = int(rng.integers(0, all_e.shape[0]))
+        c0 = all_c[b_idx].copy()
+        box = all_b[b_idx].copy()
+        box_len = np.diag(box)
+        mols = _identify_intact_water_molecules(c0, at, box_len)
+        c = c0.copy()
+        mode = k % 3
+
+        if mode == 0:
+            # Covalent O-H stretch ([1.10, 1.65] A), compression ([0.70, 0.89] A), and bend
+            chosen = rng.choice(len(mols), size=min(10, len(mols)), replace=False)
+            for j_idx, m_id in enumerate(chosen):
+                oi, h1, h2 = mols[int(m_id)]
+                h_pick = h1 if int(rng.integers(0, 2)) == 0 else h2
+                vec = c[h_pick] - c[oi]
+                vec -= box_len * np.round(vec / box_len)
+                u = vec / max(float(np.linalg.norm(vec)), 1.0e-12)
+                u_jit = u + rng.normal(0.0, 0.10, size=3)
+                u_jit /= max(float(np.linalg.norm(u_jit)), 1.0e-12)
+                r_tgt = (
+                    float(rng.uniform(1.10, 1.65)) if j_idx < 7 else float(rng.uniform(0.70, 0.89))
+                )
+                c_try = c.copy()
+                c_try[h_pick] = c[oi] + u_jit * r_tgt
+                if j_idx < 2:
+                    h_other = h2 if h_pick == h1 else h1
+                    v2 = c[h_other] - c[oi]
+                    v2 -= box_len * np.round(v2 / box_len)
+                    u2 = v2 / max(float(np.linalg.norm(v2)), 1.0e-12)
+                    c_try[h_other] = c[oi] + u2 * float(rng.uniform(1.08, 1.38))
+                if _min_pair_dist_orthorhombic(c_try, box_len) >= 0.68:
+                    c = c_try
+        elif mode == 1:
+            # Short-range rigid H2O-H2O compression (r_OO in [1.78, 2.38] A) + O-H stretch
+            used_m: set[int] = set()
+            cand_m = rng.permutation(len(mols))
+            n_pairs = 0
+            for m_a in cand_m:
+                if int(m_a) in used_m or n_pairs >= 4:
+                    continue
+                oa, _, _ = mols[int(m_a)]
+                best_b, best_d, best_v = -1, 99.0, np.zeros(3)
+                for m_b in range(len(mols)):
+                    if m_b == int(m_a) or m_b in used_m:
+                        continue
+                    ob = mols[m_b][0]
+                    dv = c[ob] - c[oa]
+                    dv -= box_len * np.round(dv / box_len)
+                    dn = float(np.linalg.norm(dv))
+                    if dn < best_d:
+                        best_b, best_d, best_v = m_b, dn, dv
+                if best_b >= 0 and best_d < 3.6:
+                    u_oo = best_v / max(best_d, 1.0e-12)
+                    r_oo_tgt = float(rng.uniform(1.78, 2.38))
+                    shift = u_oo * (r_oo_tgt - best_d)
+                    c_try = c.copy()
+                    for idx_atom in mols[best_b]:
+                        c_try[idx_atom] += shift
+                    if _min_pair_dist_orthorhombic(c_try, box_len) >= 0.68:
+                        c = c_try
+                        used_m.add(int(m_a))
+                        used_m.add(best_b)
+                        n_pairs += 1
+            rem = [m for m in range(len(mols)) if m not in used_m]
+            for m_id in rng.choice(rem, size=min(4, len(rem)), replace=False):
+                oi, h1, _ = mols[int(m_id)]
+                vec = c[h1] - c[oi]
+                vec -= box_len * np.round(vec / box_len)
+                u = vec / max(float(np.linalg.norm(vec)), 1.0e-12)
+                c_try = c.copy()
+                c_try[h1] = c[oi] + u * float(rng.uniform(1.12, 1.55))
+                if _min_pair_dist_orthorhombic(c_try, box_len) >= 0.68:
+                    c = c_try
+        else:
+            # Elevated-T all-atom jitter + H-bond proton-transfer pathway guard
+            jit = rng.normal(0.0, 0.040, size=c.shape)
+            jit -= np.mean(jit, axis=0, keepdims=True)
+            if _min_pair_dist_orthorhombic(c + jit, box_len) >= 0.72:
+                c = c + jit
+            for m_a in rng.choice(len(mols), size=min(5, len(mols)), replace=False):
+                oa, h1, h2 = mols[int(m_a)]
+                best_ob, best_d, best_v = -1, 99.0, np.zeros(3)
+                for m_b in range(len(mols)):
+                    if m_b == int(m_a):
+                        continue
+                    ob = mols[m_b][0]
+                    dv = c[ob] - c[oa]
+                    dv -= box_len * np.round(dv / box_len)
+                    dn = float(np.linalg.norm(dv))
+                    if dn < best_d:
+                        best_ob, best_d, best_v = ob, dn, dv
+                if best_ob >= 0 and best_d < 3.25:
+                    u_hb = best_v / max(best_d, 1.0e-12)
+                    v1 = c[h1] - c[oa]
+                    v1 -= box_len * np.round(v1 / box_len)
+                    v2 = c[h2] - c[oa]
+                    v2 -= box_len * np.round(v2 / box_len)
+                    h_hb = h1 if float(np.dot(v1, u_hb)) >= float(np.dot(v2, u_hb)) else h2
+                    r_don = float(rng.uniform(1.12, min(1.62, best_d - 1.02)))
+                    c_try = c.copy()
+                    c_try[h_hb] = c[oa] + u_hb * r_don + rng.normal(0.0, 0.04, size=3)
+                    if _min_pair_dist_orthorhombic(c_try, box_len) >= 0.68:
+                        c = c_try
+
+        c_wrapped = np.mod(c, box_len.reshape(1, 3))
+        anch_c[k] = c0
+        pert_c[k] = c_wrapped
+        anch_b[k] = box
+        anch_e[k] = all_e[b_idx]
+        anch_f[k] = all_f[b_idx]
+
+    dp_omol = DeepPot(str(omol25_pt))
+    tmap = dp_omol.get_type_map()
+    idx_map = {0: tmap.index("O"), 1: tmap.index("H")}
+    omol_at = [idx_map[int(x)] for x in at]
+
+    e_omol_anch = np.zeros((n_guard_frames,), dtype=np.float64)
+    f_omol_anch = np.zeros((n_guard_frames, n_atoms, 3), dtype=np.float64)
+    e_omol_pert = np.zeros((n_guard_frames,), dtype=np.float64)
+    f_omol_pert = np.zeros((n_guard_frames, n_atoms, 3), dtype=np.float64)
+    chunk = 16
+    for s in range(0, n_guard_frames, chunk):
+        e_idx = min(n_guard_frames, s + chunk)
+        ea, fa, _ = dp_omol.eval(
+            anch_c[s:e_idx].reshape(e_idx - s, -1),
+            anch_b[s:e_idx].reshape(e_idx - s, 9),
+            omol_at,
+        )
+        ep, fp, _ = dp_omol.eval(
+            pert_c[s:e_idx].reshape(e_idx - s, -1),
+            anch_b[s:e_idx].reshape(e_idx - s, 9),
+            omol_at,
+        )
+        e_omol_anch[s:e_idx] = np.asarray(ea, dtype=np.float64).reshape(-1)
+        f_omol_anch[s:e_idx] = np.asarray(fa, dtype=np.float64).reshape(e_idx - s, n_atoms, 3)
+        e_omol_pert[s:e_idx] = np.asarray(ep, dtype=np.float64).reshape(-1)
+        f_omol_pert[s:e_idx] = np.asarray(fp, dtype=np.float64).reshape(e_idx - s, n_atoms, 3)
+
+    e_guard = anch_e + (e_omol_pert - e_omol_anch)
+    f_guard = anch_f + (f_omol_pert - f_omol_anch)
+    f_guard -= np.mean(f_guard, axis=1, keepdims=True)
+
+    set_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "type.raw").write_text((d0 / "type.raw").read_text(encoding="utf-8"), "utf-8")
+    if (d0 / "type_map.raw").is_file():
+        (out_dir / "type_map.raw").write_text(
+            (d0 / "type_map.raw").read_text(encoding="utf-8"), "utf-8"
+        )
+    np.save(set_dir / "coord.npy", pert_c.reshape(n_guard_frames, -1).astype(np.float32))
+    np.save(set_dir / "box.npy", anch_b.reshape(n_guard_frames, 9).astype(np.float32))
+    np.save(set_dir / "energy.npy", e_guard.astype(np.float32))
+    np.save(set_dir / "force.npy", f_guard.reshape(n_guard_frames, -1).astype(np.float32))
+    return out_dir
+
+
+def _verify_water_potential_boundary_gates(
+    dp_model: Any, c0: np.ndarray, at0: np.ndarray, box0_len: np.ndarray
+) -> dict[str, float]:
+    """Verify restorative covalent O-H stretch barrier and short-range Pauli repulsion."""
+    box_mat = np.diag(box0_len)
+    e_eq, _, _ = eval_dpmodel_conservative(dp_model, c0, at0, box_mat)
+    mols = _identify_intact_water_molecules(c0, at0, box0_len)
+    o0_idx, h0_idx, _ = mols[0]
+    v_oh = c0[h0_idx] - c0[o0_idx]
+    v_oh -= box0_len * np.round(v_oh / box0_len)
+    u_oh = v_oh / float(np.linalg.norm(v_oh))
+
+    def _probe_oh(r_ang: float) -> tuple[float, float]:
+        c = c0.copy()
+        c[h0_idx] = c0[o0_idx] + u_oh * r_ang
+        e, f, _ = eval_dpmodel_conservative(dp_model, c, at0, box_mat)
+        return float(e - e_eq), float(np.dot(f[h0_idx], u_oh))
+
+    de_125, f_125 = _probe_oh(1.25)
+    de_140, f_140 = _probe_oh(1.40)
+    _, f_078 = _probe_oh(0.78)
+    if f_125 > -1.0 or f_140 > -1.0 or de_140 < 0.80:
+        raise RuntimeError(
+            f"O-H stretch barrier gate failed: dE(1.25)={de_125:.3f}, F(1.25)={f_125:.3f}, "
+            f"dE(1.40)={de_140:.3f}, F(1.40)={f_140:.3f}"
+        )
+    if f_078 < 5.0:
+        raise RuntimeError(f"Short-range O-H repulsion gate failed: F(0.78)={f_078:.3f} eV/A")
+
+    # Rigid H2O-H2O O-O compression at 2.00 A
+    best_m, best_d, best_v = 1, 99.0, np.zeros(3)
+    for m_id in range(1, len(mols)):
+        dv = c0[mols[m_id][0]] - c0[o0_idx]
+        dv -= box0_len * np.round(dv / box0_len)
+        dn = float(np.linalg.norm(dv))
+        if dn < best_d:
+            best_m, best_d, best_v = m_id, dn, dv
+    u_oo = best_v / best_d
+    c_oo = c0.copy()
+    for idx_atom in mols[best_m]:
+        c_oo[idx_atom] += u_oo * (2.00 - best_d)
+    _, f_oo_arr, _ = eval_dpmodel_conservative(dp_model, c_oo, at0, box_mat)
+    f_mol_rep = float(np.dot(f_oo_arr[list(mols[best_m])].sum(axis=0), u_oo))
+    if f_mol_rep < 3.0:
+        raise RuntimeError(f"Short-range O-O repulsion gate failed: F_mol(2.00)={f_mol_rep:.3f}")
+
+    return {
+        "oh_stretch_de_1p25_ev": de_125,
+        "oh_stretch_force_1p25_ev_ang": f_125,
+        "oh_stretch_de_1p40_ev": de_140,
+        "oh_stretch_force_1p40_ev_ang": f_140,
+        "oh_compress_force_0p78_ev_ang": f_078,
+        "oo_rigid_repulsion_force_2p00_ev_ang": f_mol_rep,
+    }
+
+
+def _read_lammps_data_coords(data_path: Path, n_atoms: int) -> np.ndarray:
+    """Parse `(N, 3)` Cartesian coordinates sorted by atom ID from a LAMMPS `write_data` file."""
+    lines = data_path.read_text(encoding="utf-8").splitlines()
+    ia = next(i for i, ln in enumerate(lines) if ln.startswith("Atoms")) + 2
+    coords = np.zeros((n_atoms, 3), dtype=np.float64)
+    for ln in lines[ia : ia + n_atoms]:
+        pts = ln.split()
+        coords[int(pts[0]) - 1] = [float(pts[2]), float(pts[3]), float(pts[4])]
+    return coords
+
+
 def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[str, Any]:
     """Train 300 K SCAN-DFT 64-H2O `se_e2_a` potential, equilibrate box, and export 3 `.pth`."""
     from deepmd.entrypoints.convert_backend import convert_backend
@@ -1386,7 +1681,12 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
         return json.loads(meta_path.read_text(encoding="utf-8"))
 
     water_data_root = stage4_dir / "water_data"
-    systems = sorted(str(p) for p in water_data_root.glob("data_*") if p.is_dir())
+    base_systems = sorted(str(p) for p in water_data_root.glob("data_*") if p.is_dir())
+    omol25_pt = stage4_dir / "models" / "DPA4C-Neo-OMol25-100M-v20260820.pt"
+    guard_dir = _build_water_delta_omol25_guard_system(
+        water_data_root, omol25_pt, work_dir / "scan_delta_guard_data", n_guard_frames=240
+    )
+    systems = [*base_systems, str(guard_dir)]
     raw_dp_path = work_dir / "water_scan_raw.dp"
     if not raw_dp_path.is_file():
         train_dir = work_dir / "train_scan_water"
@@ -1407,14 +1707,15 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
                     "seed": 2026,
                 },
                 "fitting_net": {
-                    "neuron": [120, 120, 120],
+                    "neuron": [240, 240, 240],
                     "resnet_dt": True,
                     "seed": 2026,
                 },
+                "data_stat_nbatch": 20,
             },
             "learning_rate": {
                 "type": "exp",
-                "decay_steps": 3000,
+                "decay_steps": 4000,
                 "start_lr": 1.0e-3,
                 "stop_lr": 3.51e-8,
             },
@@ -1429,11 +1730,11 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
             },
             "training": {
                 "training_data": {"systems": systems, "batch_size": 2},
-                "numb_steps": 60000,
+                "numb_steps": 80000,
                 "seed": 2026,
                 "disp_file": "lcurve.out",
                 "disp_freq": 2000,
-                "save_freq": 60000,
+                "save_freq": 80000,
             },
         }
         in_cfg_path = train_dir / "input.json"
@@ -1456,10 +1757,11 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
 
     # Stride s0 = 0.001 A (fine stride inside stock BaseTabulate's float32 divided-diff U-curve!)
     s0, s1 = 0.001, 0.01
+    min_nbor = 0.65
     stock32 = deepcopy(raw32)
-    stock32.atomic_model.descriptor.enable_compression(0.75, 5, s0, s1)
+    stock32.atomic_model.descriptor.enable_compression(min_nbor, 5, s0, s1)
     lean32 = synthesize_exact_compressed_dpmodel(
-        raw32, min_nbor_dist=0.75, stride0=s0, stride1=s1, target_table_dtype=np.float32
+        raw32, min_nbor_dist=min_nbor, stride0=s0, stride1=s1, target_table_dtype=np.float32
     )
 
     pth_fp64 = _export_dpmodel_to_pth(
@@ -1473,10 +1775,12 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
     )
 
     # Measure single-frame force error vs fp64 & native fp32 uncompressed on real SCAN water frame 0
-    d0 = Path(systems[0])
+    d0 = Path(base_systems[0])
     c0 = np.load(d0 / "set.000" / "coord.npy")[0].reshape(-1, 3).astype(np.float64)
     box0 = np.diag(np.load(d0 / "set.000" / "box.npy")[0].reshape(3, 3)).astype(np.float64)
     at0 = np.loadtxt(d0 / "type.raw", dtype=np.int32)
+    boundary_gates = _verify_water_potential_boundary_gates(raw64, c0, at0, box0)
+
     _, f_ref32, _ = eval_dpmodel_conservative(raw32, c0, at0, np.diag(box0))
     _, f_st32, _ = eval_dpmodel_conservative(stock32, c0, at0, np.diag(box0))
     _, f_ln32, _ = eval_dpmodel_conservative(lean32, c0, at0, np.diag(box0))
@@ -1486,9 +1790,10 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
         int(np.asarray(t).nbytes) for t in lean32.atomic_model.descriptor.compress_data
     )
 
-    # Equilibrate 64-H2O at 300 K for 15 ps (30,000 steps) on `pth_fp64` and write `equil_300k.data`
+    # Equilibrate 64-H2O at 300 K for 10 ps (20,000 steps) on `pth_fp64` and write `equil_300k.data`
     init_data = work_dir / "init_scan.data"
     equil_data = work_dir / "equil_300k.data"
+    preflight_data = work_dir / "preflight_50k_end.data"
     write_lammps_atomic_data(init_data, c0, at0, box0, ["O", "H"])
     in_eq = work_dir / "in.equil"
     in_eq.write_text(
@@ -1516,22 +1821,12 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
     )
     subprocess.run([_find_lmp_binary(), "-in", str(in_eq)], check=True, capture_output=True)
 
-    # Pre-flight verification: ensure equilibrated structure has physical min_r >= 0.85 A
-    # and stable 300 K NVE conservation over 10,000 steps before launching 1.00 ns runs.
-    eq_lines = equil_data.read_text(encoding="utf-8").splitlines()
-    ia_eq = next(i for i, ln in enumerate(eq_lines) if ln.startswith("Atoms")) + 2
-    eq_coords = np.zeros((c0.shape[0], 3), dtype=np.float64)
-    for ln in eq_lines[ia_eq : ia_eq + c0.shape[0]]:
-        pts = ln.split()
-        eq_coords[int(pts[0]) - 1] = [float(pts[2]), float(pts[3]), float(pts[4])]
-    eq_diff = eq_coords[:, None, :] - eq_coords[None, :, :]
-    eq_diff -= box0.reshape(1, 1, 3) * np.round(eq_diff / box0.reshape(1, 1, 3))
-    eq_dist = np.linalg.norm(eq_diff, axis=-1)
-    np.fill_diagonal(eq_dist, 99.0)
-    eq_min_r = float(eq_dist.min())
+    eq_coords = _read_lammps_data_coords(equil_data, c0.shape[0])
+    eq_min_r = _min_pair_dist_orthorhombic(eq_coords, box0)
     if eq_min_r < 0.85:
         raise RuntimeError(f"Equilibrated water collapsed to unphysical min_r={eq_min_r:.4f} A")
 
+    # Pre-flight 25 ps (50,000 steps) 300 K NVE verification + intact-H2O topology gate
     in_chk = work_dir / "in.preflight_nve"
     in_chk.write_text(
         "\n".join(
@@ -1549,8 +1844,9 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
                 "fix 1 all nve",
                 "thermo_style custom step temp pe ke etotal",
                 "thermo_modify format float %.12g",
-                "thermo 1000",
-                "run 10000",
+                "thermo 2000",
+                "run 50000",
+                f"write_data {preflight_data}",
             ]
         )
         + "\n",
@@ -1563,12 +1859,33 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
     if not (240.0 <= float(th_chk["mean_temp_k"]) <= 360.0):
         raise RuntimeError(f"Unphysical pre-flight NVE temperature: {th_chk['mean_temp_k']:.2f} K")
 
+    pf_coords = _read_lammps_data_coords(preflight_data, c0.shape[0])
+    pf_diff = pf_coords[:, None, :] - pf_coords[None, :, :]
+    pf_diff -= box0.reshape(1, 1, 3) * np.round(pf_diff / box0.reshape(1, 1, 3))
+    pf_dist = np.linalg.norm(pf_diff, axis=-1)
+    np.fill_diagonal(pf_dist, 99.0)
+    o_idx = np.where(at0 == 0)[0]
+    h_idx = np.where(at0 == 1)[0]
+    pf_oo_min = float(pf_dist[np.ix_(o_idx, o_idx)].min())
+    pf_oh_sorted = np.sort(pf_dist[np.ix_(o_idx, h_idx)], axis=1)
+    pf_oh_intra_max = float(pf_oh_sorted[:, :2].max())
+    pf_oh_inter_min = float(pf_oh_sorted[:, 2:].min())
+    if pf_oo_min < 2.25 or pf_oh_intra_max > 1.22 or pf_oh_inter_min < 1.28:
+        raise RuntimeError(
+            f"Pre-flight 50k NVE topology drift: oo_min={pf_oo_min:.3f}, "
+            f"oh_intra_max={pf_oh_intra_max:.3f}, oh_inter_min={pf_oh_inter_min:.3f}"
+        )
+
     meta = {
         "stride0": s0,
         "stride1": s1,
+        "min_nbor_dist": min_nbor,
         "equil_min_pair_dist_ang": eq_min_r,
-        "preflight_10k_nve_mean_temp_k": th_chk["mean_temp_k"],
-        "preflight_10k_nve_drift_mev_atom_ns": th_chk["nve_drift_mev_atom_ns"],
+        "boundary_gates": boundary_gates,
+        "preflight_50k_nve_mean_temp_k": th_chk["mean_temp_k"],
+        "preflight_50k_nve_drift_mev_atom_ns": th_chk["nve_drift_mev_atom_ns"],
+        "preflight_50k_oo_min_ang": pf_oo_min,
+        "preflight_50k_oh_intra_max_ang": pf_oh_intra_max,
         "table_bytes_fp32": tbl_bytes32,
         "stock_fp32_max_force_err_ev_ang": err_st,
         "leandp_fp64_to_fp32_max_force_err_ev_ang": err_ln,
