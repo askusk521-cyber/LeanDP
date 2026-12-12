@@ -635,6 +635,7 @@ def _export_dpa4c_pt2_variants(
     min_nbor_dist: float = 0.90,
 ) -> dict[str, Any]:
     """Export `uncomp`, `stock_0p002`, and `leandp_lowrank` `.pt2` packages for `DPA-4c`."""
+    import deepmd.pt.cxx_op  # noqa: F401
     import torch
     from deepmd.pt_expt.entrypoints.compress import enable_compression
     from deepmd.pt_expt.kernels.dpa4c import graph_compress as gc
