@@ -1,33 +1,40 @@
-# LeanDP
+# LeanDP v2.0
 
-Formal mathematical specification (`LeanDP-Spec`), machine-checked quintic spline & 6th-order Riccati Taylor-jet force error certification (`LeanDP-Cert`), and zero-measure adversarial boundary synthesis (`LeanDP-Bridge`) for **DeePMD-kit v3** (`dpmodel` and `dp compress`), built on **Lean 4**, **Mathlib4**, and **LeanCert**.
+**Formal Error Ledgers for Controlled Atomistic Simulation**: machine-checked continuum smoothness & symmetry specification (`LeanDP-Spec`), native dyadic Taylor-jet force certification & constructive operator unlocks (`LeanDP-Cert` / `leandp-cert`), and 9-manifold × 6-stack boundary synthesis + RTX 5090 native LAMMPS verification (`LeanDP-Bridge`) for **`deepmodeling/deepmd-kit` v3.2.1** (`dpmodel`, `BaseTabulate`, and `pt_expt.descriptor.dpa4*`), built on **Lean 4.36.0**, **Mathlib4**, and **LeanCert**.
 
-- **Technical Design & Source Audit**: [`docs/design-rfc.md`](docs/design-rfc.md)
-- **Four-Act Narrative & Scientific Significance Blueprint**: [`docs/narrative-blueprint.md`](docs/narrative-blueprint.md)
-- **Full Quantitative Benchmark & Verification Report (M0–M4 PASS)**: [`docs/benchmark-report.md`](docs/benchmark-report.md)
-- **Four-Act Publication Manuscript & Figures**: [`paper/manuscript_leandp_main.md`](paper/manuscript_leandp_main.md) (`paper/figures/fig{1..4}_*.{pdf,png}`)
+- **Formal-to-Upstream Traceability Matrix (35 Indexed Claims)**: [`docs/REFERENCES.md`](docs/REFERENCES.md)
+- **Technical Design RFC & Fail-Closed TCB Architecture**: [`docs/design-rfc.md`](docs/design-rfc.md)
+- **Controlled-Approximation Narrative & Scientific Blueprint**: [`docs/narrative-blueprint.md`](docs/narrative-blueprint.md)
+- **Full Quantitative Verification & Benchmark Report**: [`docs/benchmark-report.md`](docs/benchmark-report.md)
+- **Self-Contained LaTeX Manuscript, SI & 6 Publication Figures**: [`paper/latex/main.tex`](paper/latex/main.tex) · [`paper/latex/supplementary.tex`](paper/latex/supplementary.tex) · [`paper/generate_v2_figures.py`](paper/generate_v2_figures.py)
 
 ---
 
-## Verified Milestone Status (M0–M4: 100% Closed)
+## Core Scientific Premise: Controlled Approximation vs. Uncontrolled Operator Defects
 
-| Milestone | Verification Gate | Target | Measured Result | Verdict |
+Atomistic simulation is inherently a chain of **controlled approximations** (DFT exchange–correlation functionals, MLIP generalization RMSE of `20–50 meV/Å`, finite-step symplectic integration, spatial cutoffs, IEEE-754 arithmetic, quintic splines, and low-rank basis projections). Production MD engines do **not** need pure-math $\mathbb{R}$-exactness (`= 0` residual) everywhere—they require **conservative $C^2$ Hamiltonian structure** + **rigorously bounded cross-operator perturbations**.
+
+Rather than acting as punitive "boolean math police" adding `RuntimeError` rejection gates, **`LeanDP` v2.0** constructs a machine-checked multi-operator error ledger (`0 sorry`, foundational axioms `{propext, Classical.choice, Quot.sound}` only) that **unlocks two high-throughput simulation regimes stock `DeePMD-kit` could not reach—with zero C++/CUDA kernel edits**:
+
+1. **Breakthrough A — Awakening `DPA-4c`'s `0%`-Activated Low-Rank Folded CUDA Mega-Kernel (`CERT-15`, `CERT-17`)**:
+   - Upstream `v3.2.1` ships a precompiled rank-32 folded CUDA Mega-Kernel (`dpa4c_canonical_compress_energy_force`), yet stock `build_low_rank_table` (`_LOW_RANK_TOLERANCE = 1e-8`, unweighted `[0, r_c]` SVD) returns `empty()` on **`0/3` (`0%`)** official `DPA4C-OMol25-100M` models (`Neo`, `Air`, `Plus`) and blows up 3D forces to `1.29–2.65 eV/Å` if forced.
+   - Proving zero-$1/h$-blowup linear-subspace Hermite bounds (`quinticHermite_smoothSubspace_channel_bounds`) and replacing unweighted `[0, r_c]` SVD with physical-domain `[r_min, r_c]` `C3CutoffEnvelope(p=5)` Euclidean-$\ell_2$ Sobolev-$H^1$ SVD activates the low-rank `sm_120` CUDA Mega-Kernel on **`3/3` (`100%`)** models, lowers 3D force error by **`40.1×–224.5×`** (`0/40` `leandp-cert` violations), and shrinks active GPU spline tables by **`19.4×–47.2×`** (`9.28 MB -> 196.8 KB` on `Plus`, fitting inside GPU L1/L2 cache).
+2. **Breakthrough B — Eliminating `BaseTabulate`'s 10-Year `float32` U-Curve & Lifting the 8-Year `resnet_dt=True` Ban (`CERT-14`, `CERT-16`, Upstream `PR #6227`)**:
+   - Proving sharp two-endpoint divided-difference blowup $\frac{15}{4}\frac{\epsilon_{32} M_0}{h}$ (`CERT-14`) alongside $1/h$-free runtime Horner evaluation error (`CERT-16`) reveals that `dp compress`'s `float32` U-curve floor was self-inflicted by quantizing knots *before* dividing by $h^5$.
+   - Synthesizing `[a_0..a_5]` offline in `float64` (with `NativeLayer.idt` derivative propagation, **upstream `PR #6227` LGTM**) and casting only finished Horner coefficients to `float32` cuts pure-`float32` runtime force error by **`288×–5,910.6×`** and Malonaldehyde proton-transfer TS normal-mode error by **`217×`** (`45.02 -> 0.207 cm⁻¹`).
+
+---
+
+## Verified Milestone & Governance Ledger
+
+| Pillar | Verification Gate | Target | Measured Result | Verdict |
 | --- | --- | --- | --- | --- |
-| **M1 (`LeanDP-Spec`)** | Zero-`sorry` Lean 4 continuous axiom proofs (`LeanDP/Spec/*.lean`) | `0` `sorry`, `lake build` OK | **`0` `sorry`** across 6 modules (`0` warnings) | **PASS** |
-| **M2 (`LeanDP-Cert`)** | Zero-`sorry` spline/6-Jet proofs (`LeanDP/Cert/*.lean`) & `leandp-cert` binary | `0` `sorry`, `0.0` violations | **`0` `sorry`**, **`0 / 96` (`0.0`)** bound violations | **PASS** |
-| **M3 (`LeanDP-Bridge`)** | `float64` force-bound tightness $\mathcal{B}_{\text{force}} / \Delta F_{\max}$ & `BaseTabulate` divisibility | `<= 25.0`, `100%` divisible | **`17.06×`** min tightness, `100%` exact integer quotients | **PASS** |
-| **M4 (Multi-Backend & NVE)** | 6-manifold `Boundary Golden Suite` RTX 5090 parity (`dpmodel`/`pytorch`/`jax`) & 10k-step NVE drift parity | `6/6`, `<= 1e-11 eV/Å`, `<= 1e-5 eV/(atom·ns)` | **`6/6`**, **`1.78e-15 eV/Å`**, **`9.25e-9 eV/(atom·ns)`** (`3.51×` speedup) | **PASS** |
-
----
-
-## Architecture & Three-Layer Closed Loop
-
-1. **Layer 1 — `LeanDP-Spec`** (`LeanDP/Spec/`, Lean 4 + `Mathlib4`):
-   Continuous real-domain ($\mathbb{R}^{3N}$) formalization of periodic lattice environment matrices (`Basic.lean`), general piecewise $C^1/C^2$ splicing (`Splice.lean`), radial switch regularity hierarchy ($C^1 \setminus C^2$ legacy cosine, unique minimal-degree $C^2 \setminus C^3$ quintic Hermite, and $C^{-1}$ masked `exp_sw` in `Switch.lean`), fixed-`sel` slot-limit continuity ($\mu_0 \neq 0$) vs `sel`-resizing annihilation ($\mu_0 = 0$) and the **$S_{\text{sel}}$ Distance-Sorting Dichotomy** (`EnvMat.lean`), `DescrptDPA1` dense $e^{-20}$ vs `call_graph` Softmax semantics (`Attention.lean`), $\mathbb{R}^3 \rtimes O(3) \times \prod_\alpha S_{N_\alpha}$ symmetry and $\mathfrak{so}(3)$ Noether derivation of virial stress symmetry $\Xi^T = \Xi$ (`SymmetryVirial.lean`), and eager-branch `NaN`-free AD (`safe_for_vector_norm`).
-2. **Layer 2 — `LeanDP-Cert`** (`LeanDP/Cert/`, Lean 4 + `Mathlib4` + `LeanCert`):
-   Dual-stride piecewise quintic Hermite spline $C^2$ preservation across $s_{\text{ext}}$ under `BaseTabulate` integer-divisibility invariants (with $C^1 \setminus C^2$ upper linear extrapolation and $C^{-1}$ misalignment obstruction in `Spline.lean`), sharp Peano kernel constants ($C_0 = \frac{1}{46080}$ energy, $C_1 = \frac{\sqrt{5}}{30000}$ force derivative), and $O(L M^2)$ 6th-order Riccati ODE Taylor-jet interval propagation ($y' = (1 - y^2)z'$) over `LeanCert`'s `IntervalDyadic` domain (`TaylorJet.lean`, compiled to `.lake/build/bin/leandp-cert`).
-3. **Layer 3 — `LeanDP-Bridge`** (`src/leandp/`, Python + `.dp` HDF5 parser + CLI):
-   Static `.dp` well-formedness pre-gate auditor (`davg`/`dstd` angular isotropy & within-species slot uniformity, $C^6$ activation gating, `exp_sw` jump check, `DPTabulate` `resnet_dt` guard, exact `Fraction` stride divisibility), operator-norm Jacobian center–radius + 3D Kissing-Number force bound certifier (`dp_audit.py`), and deterministic 6-manifold **Boundary Golden Suite** synthesizer (`boundary.py`) + RTX 5090 multi-backend parity & symplectic NVE driver (`gpu_multibackend.py`).
+| **TCB Axiom & Replay Audit** | `Tests/AxiomAudit.lean` (`collectAxioms`), `ReferenceCheck.lean`, `leanchecker` | `0 sorryAx`, `0 native_decide`, `≤ 1200` LOC/file | **20 modules**, **35 pinned claims**, **100% foundational axioms** | **PASS** |
+| **Native `leandp-cert` TCB** | Fail-closed JSON dyadic 6-Jet + Delsarte force bounds on frozen `.dp` models | `0` violations, tightness `≤ 25×` | **`0 / 96` violations**, **`17.06×`** min `float64` tightness | **PASS** |
+| **Gen-4 `DPA-4` / `DPA-4c` Spec** | `C3CutoffEnvelope` ($C^3 \setminus C^4$), `ContactClamp` ($C^4$), cascaded `RMSNorm` trichotomy | Exact jump match & cutoff-transit NVE | **`92,380×`** NVE drift suppression (`DPA-4c` vs `DPA-4 v1.0`) | **PASS** |
+| **Breakthroughs A & B** | `DPA4C-OMol25` low-rank Mega-Kernel unlock & `fp64->fp32` Horner L-curve | `3/3` adopted, `0` bound violations | **`3/3` (`100%`)**, **`47.2×`** smaller table, **`5,910.6×`** `fp32` gain | **PASS** |
+| **33-Model Community Census** | Cross-generational open-source `.pb`/`.pth`/`.pt`/`.dp` audit + upstream PRs | `≥ 30` checkpoints, constructive PRs | **`33` models** (incl. `LYC1_pure.pb` overflow); **PRs `#6226` & `#6227` LGTM** | **PASS** |
+| **6-Stack & `≥ 1.00 ns` LAMMPS** | 9-manifold × 6-stack parity + RTX 5090 native LAMMPS `≥ 1.00 ns` production MD | `9/9` manifolds, `≥ 1.00 ns` NVE/RDF/MSD | **`9/9` (`0/9` random)** across `dpmodel`/`pth`/`pt2`/`jax`/`pb`/`lmp` + 1 ns MD | **PASS** |
 
 ---
 
@@ -35,51 +42,58 @@ Formal mathematical specification (`LeanDP-Spec`), machine-checked quintic splin
 
 ```text
 leanDP/
-├── AGENTS.md                        # Engineering disciplines & formal invariants
-├── docs/
-│   ├── design-rfc.md                # Design RFC v1.0, source audit & milestones M0–M4
-│   ├── narrative-blueprint.md       # Four-Act scientific narrative & figure blueprint
-│   └── benchmark-report.md          # Complete M0–M4 verification ledger & 9 upstream findings
-├── paper/
-│   ├── manuscript_leandp_main.md    # Complete Four-Act publication manuscript
-│   ├── generate_figures.py          # Deterministic renderer for Figs. 1–4 from JSON manifests
-│   └── figures/                     # Multi-panel vector PDF + 300 DPI PNG figures (fig1..fig4)
-├── datasets/frozen/                 # 4 RTX 5090-trained [25, 50, 100] .dp benchmark models (2.3 MB)
-├── manifests/                       # Reproducible Act I–IV JSON numerical manifests
+├── AGENTS.md                        # Engineering disciplines, TCB soundness & formal invariants
+├── Main.lean                        # Fail-closed native `leandp-cert` JSON TCB executable
 ├── LeanDP.lean                      # Lean 4 root library umbrella
 ├── LeanDP/
-│   ├── Spec/                        # Basic, Splice, Switch, EnvMat, Attention, SymmetryVirial
-│   └── Cert/                        # Spline, TaylorJet, Main (`leandp-cert` native CLI)
-├── src/leandp/                      # Python bridge, .dp auditor, boundary synthesizer & GPU drivers
-├── scripts/                         # Slurm RTX 5090 batch entrypoint (`run_rtx5090_train_and_act4.sh`)
-├── tests/                           # 20 pytest suites covering invariants, Lean bridge & M1–M4 gates
-├── lakefile.toml                    # Lean 4 package manifest (Mathlib4 + LeanCert)
-├── lean-toolchain                   # Pinned Lean 4 toolchain (`leanprover/lean4:v4.36.0`)
-└── pyproject.toml
+│   ├── Spec/                        # 8 modules: Basic, Splice, Switch, EnvMat, Attention,
+│   │                                #   SymmetryVirial, C3CutoffClamp, DPA4Smoothness
+│   └── Cert/                        # 12 modules: Spline, SplinePerturbation, TaylorJet,
+│                                    #   LogisticSwiGLUJet, SiluRBFJet, DyadicRoots, MatrixNorms,
+│                                    #   SphericalPacking, EnvMatBounds, DPModelCertifier,
+│                                    #   TightForceBound, DPA4CSpline
+├── Tests/
+│   ├── AxiomAudit.lean              # Environment-wide `collectAxioms` & `#assert_trust kernel` audit
+│   └── ReferenceCheck.lean          # Compile-time `#check` pins for all 35 claims in REFERENCES.md
+├── docs/
+│   ├── REFERENCES.md                # Machine-checked Lean <-> deepmd-kit <-> pytest matrix
+│   ├── design-rfc.md                # Design RFC v2.0 & Fail-Closed TCB boundary specification
+│   ├── narrative-blueprint.md       # Controlled-approximation scientific narrative & 6-figure arc
+│   └── benchmark-report.md          # Complete quantitative verification & RTX 5090 MD ledger
+├── src/leandp/                      # Packaged Python bridge, .pb/.pt/.dp auditors, unlocks & LAMMPS driver
+├── tests/                           # Read-only side-effect-free pytest verification suite
+├── datasets/frozen/                 # Compact benchmark .dp models
+├── manifests/                       # Versioned Stage 1–4 JSON verification & MD manifests
+└── paper/
+    ├── generate_v2_figures.py       # Deterministic renderer for v2 Main Figures 1–6 (PDF + 300 DPI PNG)
+    ├── sync_latex_metrics.py        # Manifest-to-LaTeX macro synchronizer (`metrics_stage4.tex`)
+    ├── figures/                     # Publication vector PDFs & 300 DPI PNGs (`v2_fig1..6_*`)
+    └── latex/                       # Self-contained `main.tex`, `supplementary.tex`, `build.sh` & PDFs
 ```
 
 ---
 
-## Quick Start & Reproduction
+## Quick Start & Full Verification Gate
 
 ```bash
-# 1. Lean 4 zero-sorry proof verification & compiled LeanCert 6-Jet kernel check
+# 1. Lean 4 build, environment-level axiom audit, traceability check & sequential kernel replay
 export PATH="$HOME/.elan/bin:$PATH"
 lake exe cache get
-lake build
+lake build LeanDP leandp-cert && lake build FormalTests
+for mod in LeanDP Main Tests.AxiomAudit Tests.ReferenceCheck; do
+  lake env leanchecker "$mod"
+done
 .lake/build/bin/leandp-cert --self-test
 
-# 2. Python environment, static quality checks, and M1–M4 pytest verification
+# 2. Python lint, format & read-only pytest verification (zero working-tree side effects)
 uv sync --extra dev --extra dp
-uv run ruff check src tests paper
-uv run ruff format --check src tests paper
-uv run pytest -v
+uv run ruff check src tests paper/generate_v2_figures.py paper/sync_latex_metrics.py
+uv run ruff format --check src tests paper/generate_v2_figures.py paper/sync_latex_metrics.py
+uv run pytest
+git status --porcelain
 
-# 3. LeanDP CLI usage examples
-uv run leandp sorry-audit
-uv run leandp certify-dp datasets/frozen/water_spc_se_e2_a.dp --tol 1e-4 --min-nbor-dist 0.90 --use-lean-kernel
-uv run leandp synth-boundary --rcut 6.0 --rcut-smth 5.0 --sel 40 80 --output /tmp/golden.json
-
-# 4. Regenerate all 4 multi-panel publication figures from archived manifests
-uv run python paper/generate_figures.py --manifests-dir manifests --figures-dir paper/figures
+# 3. Regenerate all v2 publication figures & compile Main + Supplementary PDFs
+uv run python paper/generate_v2_figures.py --manifests-dir manifests --out-dir paper/figures
+uv run python paper/sync_latex_metrics.py
+./paper/latex/build.sh
 ```

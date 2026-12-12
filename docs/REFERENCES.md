@@ -38,6 +38,7 @@
 | `SPEC-13` | `LeanDP/Spec/C3CutoffClamp.lean` | `LeanDP.Spec.contactClamp_contDiff_four` | `pt_expt/utils/contact_clamp.py::ContactClamp` | `tests/test_dpa4_smoothness.py::test_dpa4_and_dpa4c_smoothness_trichotomy_and_nve_alignment` |
 | `SPEC-14` | `LeanDP/Spec/DPA4Smoothness.lean` | `LeanDP.Spec.rmsNorm_envelope_cancellation_trichotomy` | `pt_expt/descriptor/dpa4_nn/norm.py::RMSNorm` | `tests/test_dpa4_smoothness.py::test_dpa4_and_dpa4c_smoothness_trichotomy_and_nve_alignment` |
 | `SPEC-15` | `LeanDP/Spec/DPA4Smoothness.lean` | `LeanDP.Spec.regularizedDist_E3_and_virial_conservation` | `pt_expt/descriptor/dpa4.py::DescrptDPA4` | `tests/test_dpa4_smoothness.py::test_dpa4_and_dpa4c_smoothness_trichotomy_and_nve_alignment` |
+| `SPEC-16` | `LeanDP/Spec/SymmetryVirial.lean` | `LeanDP.Spec.sum_forces_eq_zero_of_translation_invariance` | `dpmodel/model/ener_model.py::EnergyModel` | `tests/test_v2_multibackend_and_lammps.py::test_li3ycl6_supercell_and_pure_numpy_observables` |
 
 ---
 
@@ -62,4 +63,5 @@
 | `CERT-15` | `LeanDP/Cert/DPA4CSpline.lean` | `LeanDP.Cert.quinticHermite_smoothSubspace_channel_bounds` | `pt_expt/kernels/dpa4c/graph_compress.py::build_low_rank_table` | `tests/test_dpa4c_and_fp32_unlock.py::test_native_lean_dpa4c_smooth_lowrank_bound_has_no_inv_h_blowup` |
 | `CERT-16` | `LeanDP/Cert/SplinePerturbation.lean` | `LeanDP.Cert.quinticHornerFp64ToFp32_error_bounds` | `pt_expt/kernels/dpa4c/graph_compress.py::_quintic_coefficients` | `tests/test_upstream_patches.py::test_patch_0002_and_0004a_fp32_horner_and_resnet_dt_mwe` |
 | `CERT-17` | `LeanDP/Cert/DPA4CSpline.lean` | `LeanDP.Cert.certifyDPA4CStridesDyadic` | `pt_expt/kernels/dpa4c/graph_compress.py::build_radial_table` | `tests/test_dpa4c_and_fp32_unlock.py::test_native_lean_dpa4c_smooth_lowrank_bound_has_no_inv_h_blowup` |
+| `CERT-18` | `LeanDP/Cert/SplinePerturbation.lean` | `LeanDP.Cert.quinticHermite_twoEndpoint_value_perturbation_sharp` | `dpmodel/utils/tabulate.py::tabulate_fusion` | `tests/test_dpa4c_and_fp32_unlock.py::test_fp64_to_fp32_horner_two_sided_se_e2_a` |
 | `EXE-01` | `Main.lean` | `LeanDP.Exe.handleCertifyJson` | `leandp-cert` Fail-Closed JSON TCB entry point | `tests/test_tcb_hardening_and_references.py::test_leandp_cert_fail_closed_on_malformed_inputs` |

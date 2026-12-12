@@ -48,12 +48,32 @@ Every formal specification in \texttt{LeanDP/Spec/*.lean}, every dyadic Taylor-j
   \item \textbf{Fail-closed JSON deserialization} (\texttt{Main.lean}, \texttt{EXE-01}): Rejects zero denominators, inverted intervals ($\mathrm{hi} < \mathrm{lo}$), positive dyadic precision ($\mathrm{prec} > 0$), non-finite floats, or ragged weight matrices with structured \texttt{Except.error} diagnostics.
 \end{itemize}
 
+Table~\ref{tab:tcb} defines the exact boundary between trusted formal/compiled components inside the TCB and untrusted diagnostic/simulation harnesses outside the TCB.
+
+\begin{table}[h!]
+\centering
+\caption{End-to-end Trusted Computing Base (TCB) boundary audit for \textsc{LeanDP} v2.0.}\label{tab:tcb}
+\footnotesize
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.3cm}p{1.6cm}>{\raggedright\arraybackslash}p{9.8cm}@{}}
+\toprule
+\textbf{Component} & \textbf{In TCB?} & \textbf{Formal / Soundness Responsibility \& Audit Mechanism} \\
+\midrule
+Lean 4.36.0 Kernel \& \texttt{leanchecker} & \textbf{Yes} & Type-checks all 20 \texttt{LeanDP/*} modules, \texttt{Main.lean}, and \texttt{Tests/AxiomAudit.lean}; whole-environment \texttt{collectAxioms} restricts axioms to $\{\texttt{propext}, \texttt{Classical.choice}, \texttt{Quot.sound}\}$ with fresh \texttt{.olean} replay. \\
+\texttt{Mathlib4} (\texttt{v4.36.0}) \& \texttt{LeanCert} (\texttt{fe6aa490}) & \textbf{Yes} & Pinned by immutable Git tag / 40-char SHA in \texttt{lakefile.toml}; provides machine-checked calculus and outward-rounded dyadic interval arithmetic (\texttt{IntervalDyadic}, $\mathrm{prec} \le 0$). \\
+Compiled Binary \texttt{.lake/build/bin/leandp-cert} & \textbf{Yes} & Executes 6-Jet ODE propagation, $p=4$ iterated Gram spectral bounds, Delsarte SOS shell capacities, hemisphere vector resultants, and \texttt{DPA-4c} smooth subspace certification in native compiled Lean 4 (\texttt{EXE-01}). \\
+Fail-Closed Dyadic JSON Glue (\texttt{lean\_backend.py}) & \textbf{Yes} & Converts IEEE-754 \texttt{binary64} weights losslessly via \texttt{Fraction.from\_float}, rejects \texttt{bool}/\texttt{NaN}/\texttt{Inf}/zero-denominator inputs, and rounds rational bounds toward $+\infty$ via \texttt{np.nextafter}. \\
+Python Diagnostic Mirror (\texttt{use\_lean\_kernel=False}) & \textbf{No} & Untrusted fast diagnostic mirror cross-checked against \texttt{leandp-cert} (\texttt{test\_tight\_force\_tcb.py}, relative agreement $< 10^{-3}$). \\
+Boundary Probes, LAMMPS MD Drivers \& Figure Scripts & \textbf{No} & Empirical error lower-bound probing, 6-stack parity testing, $\ge 1.00\ \mathrm{ns}$ RTX 5090 trajectories, and deterministic PDF/PNG rendering. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
 \section{Complete Formal-to-Upstream Traceability Matrix}
 
-Table~\ref{tab:traceability} lists all 33 flagship machine-checked declarations compiled in \texttt{LeanDP} and pinned at compile time by \texttt{Tests/ReferenceCheck.lean}.
+Table~\ref{tab:traceability} lists all 35 flagship machine-checked declarations compiled in \texttt{LeanDP} and pinned at compile time by \texttt{Tests/ReferenceCheck.lean}.
 
-\begin{small}
-\begin{longtable}{@{}p{1.5cm}p{3.9cm}p{5.5cm}p{5.0cm}@{}}
+\begin{footnotesize}
+\begin{longtable}{@{}p{1.4cm}>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}p{5.8cm}>{\raggedright\arraybackslash}p{4.9cm}@{}}
 \caption{Machine-checked \textsc{LeanDP} claims, Lean 4 declarations, and upstream \texttt{deepmd-kit v3.2.1} anchors.}\label{tab:traceability}\\
 \toprule
 \textbf{ID} & \textbf{Lean 4 Module} & \textbf{Declaration} & \textbf{Upstream Anchor} \\
@@ -79,7 +99,8 @@ Table~\ref{tab:traceability} lists all 33 flagship machine-checked declarations 
 \texttt{SPEC-12} & \texttt{Spec/C3CutoffClamp.lean} & \texttt{c3CutoffEnvelope\_contDiff\_three} & \texttt{dpa4\_nn/radial.py::C3CutoffEnvelope} \\
 \texttt{SPEC-13} & \texttt{Spec/C3CutoffClamp.lean} & \texttt{contactClamp\_contDiff\_four} & \texttt{contact\_clamp.py::ContactClamp} \\
 \texttt{SPEC-14} & \texttt{Spec/DPA4Smoothness.lean} & \texttt{rmsNorm\_envelope\_cancellation\_trichotomy} & \texttt{dpa4\_nn/norm.py::RMSNorm} \\
-\texttt{SPEC-15} & \texttt{Spec/DPA4Smoothness.lean} & \texttt{regularizedDist\_E3\_and\_virial\_conservation} & \texttt{dpa4.py::DescrptDPA4} \\
+\texttt{SPEC-15} & \texttt{Spec/DPA4Smoothness.lean} & \texttt{regularizedDist\_\allowbreak E3\_\allowbreak and\_\allowbreak virial\_\allowbreak conservation} & \texttt{dpa4.py::DescrptDPA4} \\
+\texttt{SPEC-16} & \texttt{Spec/SymmetryVirial.lean} & \texttt{sum\_\allowbreak forces\_\allowbreak eq\_\allowbreak zero\_\allowbreak of\_\allowbreak translation\_\allowbreak invariance} & \texttt{ener\_model.py::EnergyModel} \\
 \midrule
 \texttt{CERT-01} & \texttt{Cert/Spline.lean} & \texttt{dualStrideJunctionSpline\_contDiff\_two} & \texttt{tabulate.py::BaseTabulate.\_build\_lower} \\
 \texttt{CERT-02} & \texttt{Cert/Spline.lean} & \texttt{misalignedTabulate\_identity\_not\_continuousAt} & \texttt{tabulate.py::BaseTabulate.build} \\
@@ -94,13 +115,14 @@ Table~\ref{tab:traceability} lists all 33 flagship machine-checked declarations 
 \texttt{CERT-11} & \texttt{Cert/DPModelCertifier.lean} & \texttt{certifyDPModelStridesDyadic} & \texttt{tabulate.py::BaseTabulate} \\
 \texttt{CERT-12} & \texttt{Cert/LogisticSwiGLUJet.lean} & \texttt{swigluJet6\_mem\_dyadic} & \texttt{dpa4\_nn/radial.py::SwiGLUMLP} \\
 \texttt{CERT-13} & \texttt{Cert/SiluRBFJet.lean} & \texttt{mem\_besselRBFJet6TightDyadic} & \texttt{dpa4c.py} (\texttt{RadialBasis}) \\
-\texttt{CERT-14} & \texttt{Cert/SplinePerturbation.lean} & \texttt{quinticHermite\_twoEndpoint\_deriv\_perturbation\_sharp} & \texttt{tabulate.py::BaseTabulate} \\
-\texttt{CERT-15} & \texttt{Cert/DPA4CSpline.lean} & \texttt{quinticHermite\_smoothSubspace\_channel\_bounds} & \texttt{dpa4c/graph\_compress.py::build\_low\_rank\_table} \\
-\texttt{CERT-16} & \texttt{Cert/SplinePerturbation.lean} & \texttt{quinticHornerFp64ToFp32\_error\_bounds} & \texttt{dpa4c/graph\_compress.py::\_quintic\_coefficients} \\
-\texttt{CERT-17} & \texttt{Cert/DPA4CSpline.lean} & \texttt{certifyDPA4CStridesDyadic} & \texttt{dpa4c/graph\_compress.py::build\_radial\_table} \\
+\texttt{CERT-14} & \texttt{Cert/SplinePerturbation.lean} & \texttt{quinticHermite\_\allowbreak twoEndpoint\_\allowbreak deriv\_\allowbreak perturbation\_\allowbreak sharp} & \texttt{tabulate.py::BaseTabulate} \\
+\texttt{CERT-15} & \texttt{Cert/DPA4CSpline.lean} & \texttt{quinticHermite\_\allowbreak smoothSubspace\_\allowbreak channel\_\allowbreak bounds} & \texttt{dpa4c/graph\_\allowbreak compress.py::\allowbreak build\_\allowbreak low\_\allowbreak rank\_\allowbreak table} \\
+\texttt{CERT-16} & \texttt{Cert/SplinePerturbation.lean} & \texttt{quinticHornerFp64ToFp32\_\allowbreak error\_\allowbreak bounds} & \texttt{dpa4c/graph\_\allowbreak compress.py::\allowbreak \_quintic\_\allowbreak coefficients} \\
+\texttt{CERT-17} & \texttt{Cert/DPA4CSpline.lean} & \texttt{certifyDPA4CStridesDyadic} & \texttt{dpa4c/graph\_\allowbreak compress.py::\allowbreak build\_\allowbreak radial\_\allowbreak table} \\
+\texttt{CERT-18} & \texttt{Cert/SplinePerturbation.lean} & \texttt{quinticHermite\_\allowbreak twoEndpoint\_\allowbreak value\_\allowbreak perturbation\_\allowbreak sharp} & \texttt{dpmodel/utils/\allowbreak tabulate.py::\allowbreak tabulate\_\allowbreak fusion} \\
 \texttt{EXE-01}  & \texttt{Main.lean} & \texttt{LeanDP.Exe.handleCertifyJson} & \texttt{leandp-cert} CLI TCB entrypoint \\
 \end{longtable}
-\end{small}
+\end{footnotesize}
 
 \section{Mathematical Derivations of the Dual Constructive Unlocks}
 
@@ -150,6 +172,10 @@ All 33 real open-source checkpoints audited by \texttt{leandp audit-corpus} (arc
   \item \textbf{Generation 4a (\texttt{DPA-4}, 11 checkpoints)}: \texttt{DPA4-Beta.pt} (\texttt{v1.0}), \texttt{DPA4-OMat24} (5 scales), \texttt{DPA4-OMol25-100M} (4 scales), and \texttt{Water-SCAN-DPA4.pt}, confirming $C^3/C^4$ envelope upgrades alongside \texttt{RMSNorm} boundary-layer diagnostics (\texttt{SPEC-14}).
   \item \textbf{Generation 4b (\texttt{DPA-4c}, 5 checkpoints)}: Official \texttt{DPA4C-OMol25-100M} (\texttt{Nano}, \texttt{Mini}, \texttt{Neo}, \texttt{Air}, \texttt{Plus}), raising low-rank Mega-Kernel activation from $0/3$ ($0\%$) to $3/3$ ($100\%$) with $7.9\times$--$47.2\times$ GPU spline cache compression.
 \end{itemize}
+
+Table~\ref{tab:corpus33} provides the complete per-checkpoint SHA-256 digest, smoothness/\texttt{sel} classification, critical overflow safety margin, and constructive unlock ledger across all 33 models.
+
+\input{corpus_table_si.tex}
 
 \section{Constructive Upstream \texttt{deepmd-kit} Contributions}
 

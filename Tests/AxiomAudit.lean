@@ -61,6 +61,7 @@ assert_no_sorry LeanDP.Cert.quinticHermite_twoEndpoint_deriv_perturbation_sharp
 assert_no_sorry LeanDP.Cert.quinticHermite_smoothSubspace_channel_bounds
 assert_no_sorry LeanDP.Cert.quinticHornerFp64ToFp32_error_bounds
 assert_no_sorry LeanDP.Cert.certifyDPA4CStridesDyadic
+assert_no_sorry LeanDP.Cert.quinticHermite_twoEndpoint_value_perturbation_sharp
 assert_no_sorry LeanDP.Exe.handleCertifyJson
 
 #assert_trust kernel LeanDP.Spec.ExtReal.safeForVectorNormPullback_no_nan
@@ -96,6 +97,7 @@ assert_no_sorry LeanDP.Exe.handleCertifyJson
 #assert_trust kernel LeanDP.Cert.quinticHermite_smoothSubspace_channel_bounds
 #assert_trust kernel LeanDP.Cert.quinticHornerFp64ToFp32_error_bounds
 #assert_trust kernel LeanDP.Cert.certifyDPA4CStridesDyadic
+#assert_trust kernel LeanDP.Cert.quinticHermite_twoEndpoint_value_perturbation_sharp
 #assert_trust kernel LeanDP.Exe.handleCertifyJson
 
 /-! ## 2. Whole-Library Foundational-Axiom-Only Sweep (`collectAxioms`) -/

@@ -830,7 +830,7 @@ def plot_v2_fig5_9manifold_6stack_and_upstream_prs(manifests_dir: Path, out_dir:
     plot_specs = [
         (
             "dpa4_neo_v1_5_edge_norm_true",
-            "DPA-4 Neo (edge_norm=True, boundary cliff)",
+            "DPA-4 Neo (edge_norm=True, RMSNorm hump)",
             C_ORANGE,
             "-",
         ),
@@ -843,60 +843,88 @@ def plot_v2_fig5_9manifold_6stack_and_upstream_prs(manifests_dir: Path, out_dir:
         if sk in scans:
             rr = np.asarray(scans[sk]["r_ang"])
             ff = np.asarray(scans[sk]["radial_force_ev_ang"])
-            mask = rr >= 5.20
+            mask = rr >= 5.55
             ax.plot(rr[mask], ff[mask], color=scol, linestyle=sls, label=slbl)
-    ax.axvline(6.0, color=C_GRAY, linestyle=":", linewidth=1.0)
+    ax.axvline(6.0, color=C_GRAY, linestyle=":", linewidth=1.0, label="$r_c = 6.0$ Å")
     ax.set_title("(c) Ab Initio O–H Cutoff-Transit Force Profile ($r \\to r_c$)")
     ax.set_xlabel("O–H separation $r$ (Å)")
     ax.set_ylabel("Radial force $F_r(r)$ (eV/Å)")
     ax.grid(True, alpha=0.25)
-    ax.legend(loc="best", framealpha=0.92, fontsize=6.9)
+    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.7)
 
     # (d) DPA-4c CUDA Mega-Kernel LAMMPS alignment & Upstream PR / Patch impact summary
     ax = axes[1, 1]
-    mk_recs = par["dpa4c_cuda_megakernel_cross_stack_parity"]["records"]
+    red_f = float(par["dpa4c_cuda_megakernel_cross_stack_parity"]["active_table_reduction_factor"])
+    mk_all = par["dpa4c_cuda_megakernel_cross_stack_parity"]["records"]
+    mk_recs = [r for r in mk_all if r["manifold_id"] != "r_eq_contact_clamp_inner"]
+    mk_lbl_map = {
+        "r_eq_rs_inner_splice": "M1\n(r_s)",
+        "r_eq_rc_outer_cutoff": "M2\n(r_c)",
+        "equidistant_non_overflow_symmetric": "M3\n(tie)",
+        "s_eq_sext_dual_grid_junction": "M5\n(s_ext)",
+        "zero_padded_coincident_dummy_ad": "M6\n(0-pad)",
+        "r_near_rc_rmsnorm_eps_layer": "M7\n(RMS)",
+        "r_eq_contact_clamp_outer": "M8\n(0.8Å)",
+    }
     xmk = np.arange(len(mk_recs))
-    err_dp_vs_mk = [
-        max(float(r["lowrank_dpmodel_vs_cuda_megakernel_force_diff_ev_ang"]), 1e-8) for r in mk_recs
+    err_un_vs_lmp = [
+        max(float(r["uncomp_pt2_vs_lammps_force_diff_ev_ang"]), 1.0e-16) for r in mk_recs
     ]
     err_pt2_vs_lmp = [
-        max(float(r["lowrank_pt2_vs_lammps_force_diff_ev_ang"]), 1e-15) for r in mk_recs
+        max(float(r["lowrank_pt2_vs_lammps_force_diff_ev_ang"]), 1.0e-16) for r in mk_recs
     ]
     err_lr_vs_un = [
-        max(float(r["lowrank_vs_uncomp_lammps_force_err_ev_ang"]), 1e-8) for r in mk_recs
+        max(float(r["lowrank_vs_uncomp_lammps_force_err_ev_ang"]), 1.0e-16) for r in mk_recs
     ]
     wb = 0.26
-    ax.bar(xmk - wb, err_pt2_vs_lmp, width=wb, color=C_BLUE, label=".pt2 vs. native LAMMPS C++")
-    ax.bar(xmk, err_dp_vs_mk, width=wb, color=C_SKY, label="dpmodel vs. CUDA Mega-Kernel")
     ax.bar(
-        xmk + wb, err_lr_vs_un, width=wb, color=C_GREEN, label="Low-rank vs. uncomp (22x smaller)"
+        xmk - wb,
+        err_un_vs_lmp,
+        width=wb,
+        color=C_SKY,
+        label="Uncomp .pt2 vs. native LAMMPS C++",
     )
+    ax.bar(
+        xmk,
+        err_pt2_vs_lmp,
+        width=wb,
+        color=C_BLUE,
+        label="Low-rank .pt2 vs. LAMMPS Mega-Kernel",
+    )
+    ax.bar(
+        xmk + wb,
+        err_lr_vs_un,
+        width=wb,
+        color=C_GREEN,
+        label=f"Low-rank vs. uncomp ({red_f:.1f}x smaller table)",
+    )
+    ax.axhline(0.035, color=C_GRAY, linestyle="--", linewidth=0.9)
     ax.set_yscale("log")
     ax.set_xticks(xmk)
-    ax.set_xticklabels([f"M{i + 1}" for i in range(len(mk_recs))])
+    ax.set_xticklabels([mk_lbl_map.get(r["manifold_id"], r["manifold_id"]) for r in mk_recs])
     n_prs = sum(1 for e in up["entries"] if e.get("pr_number"))
     ax.text(
         0.03,
-        0.74,
+        0.81,
         (
             f"Upstream deepmd-kit impact:\n"
             f"{n_prs} LGTM PRs (#6226, #6227)\n"
             f"+ {len(up['entries']) - n_prs} constructive patches"
         ),
         transform=ax.transAxes,
-        fontsize=7.2,
+        fontsize=7.1,
         bbox={
-            "boxstyle": "round,pad=0.28",
+            "boxstyle": "round,pad=0.26",
             "facecolor": "#F4FBF7",
             "edgecolor": C_GREEN,
-            "alpha": 0.92,
+            "alpha": 0.93,
         },
     )
-    ax.set_ylim(1.0e-16, 1.0)
+    ax.set_ylim(3.0e-17, 15.0)
     ax.set_ylabel("Max 3D force difference (eV/Å)")
     ax.set_title("(d) DPA-4c Low-Rank Mega-Kernel LAMMPS Parity & PRs")
     ax.grid(True, axis="y", alpha=0.25)
-    ax.legend(loc="lower right", framealpha=0.92, fontsize=6.9)
+    ax.legend(loc="center right", bbox_to_anchor=(0.99, 0.43), framealpha=0.92, fontsize=6.7)
 
     _save_fig(fig, out_dir, "v2_fig5_9manifold_6stack_and_upstream_prs")
 

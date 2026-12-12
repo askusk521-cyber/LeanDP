@@ -1,49 +1,47 @@
-# `LeanDP` 课题叙事结构与深层科学意义蓝图（Narrative & Scientific Significance Blueprint）
+# `LeanDP` v2.0 课题叙事结构与深层科学意义蓝图（Controlled Approximation & Constructive Formalism Blueprint）
 
-> **核心定位**：`LeanDP` **不是**“把已知教科书微积分公式用 Lean 4 重新敲一遍”的语言翻译练习，而是揭示并弥合**“纸面理想连续势函数方程”与“生产级离散张量算子（排序截断、零填充偏置、急切分支自动微分、双尺度差商查表）”之间结构性鸿沟**的形式化物理与数值认证工作。
-
----
-
-## 一、必须规避的叙事陷阱与审稿人核心质询（The "So-What" Defense）
-
-在 *Nature Computational Science*、*PNAS* 或 *JCTC* 等顶刊审稿视角下，形式化科学计算工作最易遭遇两项致命质询：
-
-1. **质询 A（“纸面可证论”）**：“五次多项式 $1-10u^3+15u^4-6u^5 \in C^2$、旋转不变蕴含维里对称、Hermite 插值 $O(h^6)$ 在纸面上五行就能证完，放进 Lean 4 发现了什么新科学？”
-   - **正面击破**：纸面证明针对的是理想集合求和泛函 $E_{\text{paper}}(\{\mathbf{r}_i\}) = \sum_i \mathcal{F}(\sum_{j \in \mathcal{N}(i)} \dots)$；而真正运行亿原子动力学的多后端 GPU 算子 $E_{\text{dpmodel}}$ 引入了**有限容量距离排序截断、空槽位统计标准化、急切双分支 `where` 反向传播、双步长整数索引查表与有限精度五次差商**五重离散变换。一旦强迫 Lean 4 对真实生产算子而非理想公式做类型检查，纸面推导中隐含的未声明假设立即暴露为**不可证分支与真实数值相变**（如 `BaseTabulate` 非整除步长在 $s_{\text{ext}}$ 处破坏 $C^0$ 连续性、`exp_sw` 在 $r_c/r_s < 1.18$ 时的宏观截断跳变、DPA-1 稠密与图路径的 $e^{-20}$ Softmax 幽灵分母分歧）。
-2. **质询 B（“训练集误差掩盖论”）**：“MLIP 相对 DFT 的静态力拟合 RMSE 高达 $20\text{--}50\ \mathrm{meV/\AA}$，比样条压缩或截断边界误差（$10^{-4}\ \mathrm{eV/\AA}$）大两个数量级，认证这么小的误差有何物理意义？”
-   - **正面击破（统计拟合误差与结构守恒误差的正交性原理）**：
-     - $30\ \mathrm{meV/\AA}$ 的静态拟合误差仍严格停留在**保守、$E(3)$ 不变、$C^2$ 光滑的哈密顿函数类内部**——辛积分器（Velocity Verlet）存在精确影子哈密顿量（Shadow Hamiltonian），百万步 NVE 能量有界振荡无单向漂移，自由能热力学循环严格闭合；
-     - 反之，哪怕 $10^{-4}\ \mathrm{eV/\AA}$ 的**非保守结构缺陷**（$r_c$ 处 $C^{-1}$ 跳变、`sel` 溢出跳变、$s_{\text{ext}}$ 错位或 `float32` 差商噪声）都会**脱离 $C^2$ 保守哈密顿类**：在十万原子纳秒级模拟中，每秒数亿次跨边界事件会不断注入非保守功 $\delta W \neq 0$，直接摧毁影子哈密顿量存在性，诱发 NVE 能量长期单向漂移、NPT 剪切应力非对称自旋、过渡态 P-RFO 虚频污染与 Green–Kubo 热导率自相关尾发散——**这类结构性缺陷永远无法通过增加 DFT 训练数据消除**。
+> **核心哲学定位**：分子模拟本质上是一条**受控近似链（Chain of Controlled Approximations）**——从 DFT 交换关联泛函、MLIP 统计泛化误差（$20\text{--}50\ \mathrm{meV/\AA}$）、有限步长辛积分、空间截断到 IEEE-754 浮点、五次样条查表与低秩子空间分解。模拟软件并不需要处处满足纯数学 $\mathbb{R}$-精确恒等（残差 $= 0$），而是需要**严格保持 $C^2$ 保守哈密顿几何结构，并对跨算子耦合近似误差给出紧致可预算的上界**。  
+> 因此，`LeanDP` 中 Lean 4 + `LeanCert` 的真实使命**绝不是**充当到处追加 `RuntimeError` 的“布尔数学警察”，而是构建一张**定量的多算子耦合误差总账（Formal Multi-Operator Error Ledger）**——既揪出摧毁影子哈密顿量的隐蔽非保守算子奇点，更**在不修改一行 C++/CUDA 内核代码的前提下，释放出原版 `DeePMD-kit` 因软件设计短板而长期自我封锁的两项高性能计算能力**。
 
 ---
 
-## 二、深层科学意义：三重不可替代的方法学贡献
+## 一、两大审稿人核心质询的正面击破（The "So-What" Defense）
 
-### 1. 确立机器学习势函数的“认识论误差 vs. 结构算子缺陷”严格分离公理
-长期以来，分子模拟出现 NVE 漂移、控温器异常抽运或自由能微扰（FEP）迟滞时，计算化学家往往将其归咎于“训练数据采样不足（认识论泛化误差）”并盲目追加主动学习算力。`LeanDP` 首次在连续构型空间 $\mathbb{R}^{3N}$ 与离散张量实现的交界处给出机器核验担保：对任意通过静态良构门禁的训练权重 $\Theta$，底层算子严格构成无奇点、对称维里、$C^2$ 保守哈密顿系统，从而将“物理架构数值精确性”从“统计拟合优度”中彻底剥离。
+1. **质询 A（“纯数学苛求 vs. 模拟近似本质”）**：“分子模拟本身就是近似艺术，MLIP 静态拟合 RMSE 高达 $20\text{--}50\ \mathrm{meV/\AA}$，用形式化定理去抠 $10^{-4}\ \mathrm{eV/\AA}$ 算子细节到底有什么用？”
+   - **正面击破（认识论误差与结构非保守缺陷的正交性 + 形式化释放算力）**：
+     - **结构层面**：$35\ \mathrm{meV/\AA}$ 的静态拟合偏差只要落在 $E(3)$ 不变、$C^2(\mathbb{R}^{3N})$ 光滑的保守势能类内部，Velocity–Verlet 辛积分就拥有精确影子哈密顿量 $\tilde{H} = H + O(\Delta t^2)$，纳秒级 NVE 能量有界无漂移；反之，哪怕亚毫电子伏级的非 $C^2$ 算子破缺（`sel` 排序溢出、非整除双步长拼接、`exp_sw` 窄窗口截断、`DPA-4` 级联 `RMSNorm` 边界层或单精度差商噪声）都会在每秒数亿次跨边界事件中持续做非保守功 $\delta W \neq 0$。
+     - **构造层面（最具说服力的实证）**：过去工业级模拟软件正是因为**缺乏跨算子误差传播定理**，才不得不采取两种极端保守的自我设限——要么硬编码 `if resnet_dt: raise RuntimeError` 一刀切封杀残差时间步网络压缩，要么在 `DPA-4c` 低秩 GPU 核前硬设双精度纯数学洁癖阈值 `_LOW_RANK_TOLERANCE = 1e-8`，导致官方发布的 `DPA4C-OMol25-100M` 全系模型低秩折叠 CUDA Mega-Kernel **激活率为 `0%`（`0/3`）**！`LeanDP` 用形式化误差总账精准拆解真假风险，直接唤醒被埋没的硬件算力与单精度哈密顿保真度。
 
-### 2. 揭示离散化生产算子中的“拓扑容量相变”与“截断—舍入 U 型标度律”
-通过形式化拆解 `dpmodel` 与 `dp compress`，提炼出两项普适于现代局域 MLIP 的数学物理规律：
-- **有限邻居容量（`sel`）的正则性二分相变**：证明距离排序的非光滑折点在 $n_{\text{real},\beta} \le \text{sel}_\beta$ 时被分种 Young 子群 $\prod_\beta S_{\text{sel}_\beta}$ 逐点代数精确抵消（高对称简并构型保持严格 $C^2$）；但当高压冲击或团簇聚并使 $n_{\text{real},\beta} > \text{sel}_\beta$ 时，等距面 $\{r_{i,\text{sel}} = r_{i,\text{sel}+1} < r_c\}$ 上必然发生向 $C^{-1}$ 能量跳变（角向势）或 $C^0 \setminus C^1$ 力折点（纯径向势）的奇点相变。
-- **样条加速的阶数退化与浮点差商 U 型权衡定律**：精确量化能量 $O(\Delta s^6)$（$C_0 = 1/46080$）向原子受力 $O(\Delta s^5)$（$C_1 = \sqrt{5}/30000$）的阶数退化，并导出与 IEEE-754 五次差商取消误差 $O(\epsilon_{\text{mach}} M_0 / \Delta s)$ 耦合的最优步长解析标度律 $\Delta s^* \propto (\epsilon_{\text{mach}} M_0 / M_6)^{1/6}$——如同量子化学双电子积分的 Schwarz 筛除上界，首次赋予 MLIP 模型压缩严格的先验“速度—精度—缓存体积”数学契约。
-
-### 3. 开创“形式化证明分支反演 $\to$ 勒贝格零测度奇异测试集”的科学软件验证新范式
-传统随机采样 CI 测试命中 6 类临界几何超曲面（$\{r=r_s\}$、$\{r=r_c\}$、$\{r_{ij}=r_{ik}\}$、$\{r_{i,\text{sel}}=r_{i,\text{sel}+1}<r_c\}$、$\{s=s_{\text{ext}}\}$、重合零填充虚拟坐标）的**先验概率严格为零（勒贝格测度 $= 0$）**，而长时间 MD 轨迹却必然反复穿越余维 1 奇异超曲面。`LeanDP` 利用定理证明中穷尽的全部分支条件反向合成确定性 **Boundary Golden Suite**，以数学完备性替代概率抽样，解决多深度学习后端（PyTorch/JAX/TF/Paddle/C++）对齐中的“谁来校验参考实现本身”元问题。
+2. **质询 B（“纸面微积分可证论”）**：“五次多项式光滑性、Hermite 插值余项在纸面上几行就能推完，为什么非要用 Lean 4 + `LeanCert`？”
+   - **正面击破**：纸面推导面对的是无截断排序、无零填充偏置、无有限精度差商的理想集合求和；而生产级 `DeePMD-kit v3.2.1` 包含四代描述符（`se_e2_a`/`se_r`、`DPA-1`/`2`、`DPA-3`、`DPA-4`/`DPA-4c`）的复杂张量图、6 阶嵌套激活函数（`tanh`、`silu`、`swiglu`、Bessel RBF）与 3D 球壳几何堆积。`LeanDP` 将 20 个零 `sorry` 模块编译为 Fail-Closed 原生二进制 `.lake/build/bin/leandp-cert`（通过 `Tests/AxiomAudit.lean` 全环境 `collectAxioms` 核验与 `leanchecker` 逐模块内核重放），把纸面无法手工闭合的二进区间 6-Jet Riccati ODE、4 步迭代 Gram 谱范数与 5 阶 Delsarte 球谐平方和容量直接变成自动化先验认证引擎（`float64` 最紧保守比达 **`17.06×`**，违规率 **`0/96`**）。
 
 ---
 
-## 三、四幕式顶刊论文叙事结构（Four-Act Manuscript Arc）
+## 二、两项“原版程序做不到、零内核改动即刻生效”的标志性突破
+
+| 突破维度 | 原版 `DeePMD-kit v3.2.1` 的设计短板与后果 | `LeanDP` 形式化洞察与无损构造 | 实测提升（RTX 5090 & 真实模型） |
+| --- | --- | --- | --- |
+| **突破 A：唤醒 `DPA-4c` 沉睡的低秩折叠 CUDA Mega-Kernel** | `build_low_rank_table` 在全区间 $[0, r_c]$ 上做无权重列归一化 SVD 并硬卡 `1e-8` 相对节点误差：低秩路径在官方 `DPA4C-OMol25`（`Neo`/`Air`/`Plus`）上 **`0/3`（`0%`）激活**；若强行放宽阈值，$r < 0.9\ \text{\AA}$ 核重叠区振荡耗尽秩空间，3D 力误差暴涨至 **`1.29–2.65 eV/Å`**。 | 形式化证明光滑线性子空间投影残差经 $\mathcal{I}_5$ 插值**无 $1/h$ 导数放大**（`CERT-15`），改在物理域 $[r_{\min}, r_c]$ 上对 `C3CutoffEnvelope(p=5)` 加权函数值与一阶导联合做欧氏-$\ell_2$ Sobolev-$H^1$ SVD，输出完全二进制兼容的 `(basis_table, basis_matrix)`。 | 低秩折叠 `sm_120` Mega-Kernel 激活率 **`0% -> 100%`（`3/3`）**；3D 力误差降低 **`40.1×–224.5×`**（`0/40` 证书违规）；GPU 活跃查表体积缩小 **`19.4×–47.2×`**（`Plus` 从 `9.28 MB` 压至 `196.8 KB` 驻留 L1/L2 缓存），LAMMPS 吞吐达 **`42.7 ns/day`**（较未压缩提速 **`2.75×`**）。 |
+| **突破 B：消除十年 `float32` 查表 U 型底噪并解除 8 年 `resnet_dt=True` 禁令** | `BaseTabulate` 在除以 $h^3, h^4, h^5$ **之前**将节点值截断为 `float32`，导致细步长下力误差按 $\frac{15}{4}\frac{\epsilon_{32} M_0}{h}$ 反比爆炸（十年来被误认为单精度硬件极限）；同时漏传 `NativeLayer.idt` 导数导致 `resnet_dt=True` 被硬编码禁止压缩。 | 并列证明端点量化锐界（`CERT-14`）与运行时 Horner 局部坐标求值无 $1/h$ 放大定理（`CERT-16`）：离线用 `float64` 合成含 `idt` 传播（上游 **PR #6227 LGTM**）的精确五次系数，仅在落盘瞬间转为 `float32` 供原版 C++/CUDA `tabulate_fusion` 执行。 | U 型曲线坍缩为平坦 L 型曲线（`0/28` 违规）；纯 `float32` 运行时力精度提升 **`288×–5,910.6×`**（192 原子 SCAN 液态水 `31.39 meV/Å -> 5.31e-6 eV/Å`），丙二醛过渡态简正模误差降低 **`217×`**（`45.02 -> 0.207 cm⁻¹`）。 |
+
+---
+
+## 三、*Nature Computational Science* 六图叙事弧线（Six-Figure Arc）
 
 ```mermaid
 flowchart LR
-    Act1["第一幕：纸面方程与生产算子的鸿沟<br/>展示零测度流形与浮点压缩下的真实 MD 失效"] --> Act2["第二幕：离散张量算子的连续物理公理<br/>LeanDP-Spec：开关/偏置/排序二分/维里与无NaN微分"]
-    Act2 --> Act3["第三幕：模型压缩的先验力场契约<br/>LeanDP-Cert：Peano退化 + 6-Jet区间传播 + 截断舍入U型律"]
-    Act3 --> Act4["第四幕：从机器定理到多后端生态闭环<br/>LeanDP-Bridge：.dp最优步长认证 + 6类零测度黄金测试集 + 1ns NVE验证"]
+    F1["Fig. 1 受控近似总纲<br/>误差谱 vs 算子破缺与排序二分"] --> F2["Fig. 2 四代光滑阶梯<br/>C³包络与DPA-4级联RMSNorm边界层"]
+    F2 --> F3["Fig. 3 原生TCB与双突破<br/>DPA-4c低秩唤醒 + fp32 U曲线消除"]
+    F3 --> F4["Fig. 4 33模型开源普查<br/>跨四代生态健康度与电池溢出实证"]
+    F4 --> F5["Fig. 5 9流形×6执行栈<br/>零测度对齐 + O-H解离 + 上游PR闭环"]
+    F5 --> F6["Fig. 6 RTX 5090 1ns LAMMPS<br/>NVE守恒/控温器热功/RDF/超离子扩散"]
 ```
 
-| 叙事幕次 | 核心科学问题 | 关键图表与定量证据设计 |
+| 主图编号与文件 | 核心科学命题 | 关键实证面板（Panels a–d） |
 | --- | --- | --- |
-| **第一幕（破题：失效诊断）**<br>*The Continuum–Implementation Gap* | 为什么纸面“光滑保守”的 MLIP 在真实部署中仍会出现 NVE 漂移、力尖峰或 `NaN` 梯度？ | **Fig. 1**：同一训练权重下，对比合规配置与 4 类隐蔽算子边界失效（`exp_sw` 窄过渡区跳变、高压 `sel` 溢出、`BaseTabulate` 非整除步长错位、`float32` 过密步长舍入爆炸）的势能切面与 NVE 漂移轨迹。 |
-| **第二幕（立基：形式化物理规约）**<br>*`LeanDP-Spec`: Axioms on Tensor Kernels* | 如何在含排序、填充与标准化偏置的真实张量图上严格确立光滑性与守恒律？ | **Fig. 2 / Table 1**：开关函数精确正则性分级表；固定 `sel` 槽位极限交接（$\mu_0 \neq 0$）vs 双线性零化（$\mu_0 = 0$）及 DPA-1 稠密/图分母对比；Young 子群排序折点消去与溢出奇点二分相图；$\mathfrak{so}(3) \Rightarrow \Xi=\Xi^T$ 与 `ExtReal` 双 `where` 无奇点证明树。 |
-| **第三幕（攻坚：压缩误差先验认证）**<br>*`LeanDP-Cert`: A Priori Spline Contracts* | 如何不跑任何事后轨迹，仅从 `.dp` 权重给出紧致且计及浮点舍入的力误差上界？ | **Fig. 3**：(a) 6 阶 Riccati 区间泰勒喷流相比全局谱范数界收紧数个数量级的包络对比；(b) `float64` 与 `float32` 下真实力误差随 $\Delta s_1$ 变化的 **U 型曲线** vs `LeanDP-Cert` 解析上界包络及预测最优步长 $\Delta s^*$（同时对比 GPU 查表体积与推理吞吐量）。 |
-| **第四幕（闭环：零测度基准与动力学实证）**<br>*`LeanDP-Bridge`: Ecosystem Verification* | 形式化定理如何直接转化为生产级多后端基建与大规模 MD 可靠性提升？ | **Fig. 4 / Table 2**：(a) 6 类勒贝格零测度 `Boundary Golden Suite` 在 `dpmodel`/PyTorch/JAX/TF/Paddle 五后端上的对齐矩阵与缺陷捕获率；(b) 液态水、高压铜与有机反应体系上认证步长模型的 1 ns NVE 能量守恒与声子/过渡态 Hessian 保真度。 |
+| **Fig. 1** [`v2_fig1_controlled_approx_overview.pdf`](../paper/figures/v2_fig1_controlled_approx_overview.pdf) | 受控物理近似 vs. 失控离散算子缺陷 | (a) 认识论 DFT/MLIP 误差与算子缺陷及双解锁态量级谱；(b) $r \to r_c$ 开关交接与 $s_{\mathrm{ext}}$ 非整除跳变；(c) 有限 `sel` 排序相变；(d) 静态 RMSE 与辛守恒正交性。 |
+| **Fig. 2** [`v2_fig2_smoothness_and_dpa4_rmsnorm.pdf`](../paper/figures/v2_fig2_smoothness_and_dpa4_rmsnorm.pdf) | 四代描述符光滑阶梯与 `DPA-4` `RMSNorm` 三分相图 | (a) $C^2 \setminus C^3$ 五次开关升级至 $C^3 \setminus C^4$ `C3CutoffEnvelope(p=5)`；(b) 级联深度 $H=1..3$ 下 $\Theta(\varepsilon^{-H/2})$ 曲率放大；(c) `DPA-4 v1.0/v1.5` vs `DPA-4c` 截断区曲率；(d) `92,380×` 跨截断球 NVE 漂移抑制。 |
+| **Fig. 3** [`v2_fig3_tcb_and_dual_unlocks.pdf`](../paper/figures/v2_fig3_tcb_and_dual_unlocks.pdf) | 编译态 Lean 4 TCB 紧致包络与两大构造性突破 | (a) `leandp-cert` 对比朴素谱界与真实力误差（`17.06×` 最紧比，`0/96` 违规）；(b) `fp64->fp32` Horner L 型坍缩与过渡态虚频保真；(c) `DPA-4c` Sobolev-$H^1$ 低秩力误差降低 `40–225×`；(d) `0/3 -> 3/3` 低秩激活与 `47.2×` 缓存瘦身。 |
+| **Fig. 4** [`v2_fig4_community_corpus_33models.pdf`](../paper/figures/v2_fig4_community_corpus_33models.pdf) | 33 个真实开源模型跨四代健康度与解锁普查 | (a) Gen-1 至 Gen-4 语料分布；(b) 临界溢出密度比 $\rho_{\mathrm{crit}}/\rho_{\mathrm{ref}}$ 揪出已发表固态电解质 `LYC1_pure.pb` 100% 帧溢出；(c) 11 个 `DPA-4` 预训练模型边界放大审计；(d) 社区模型单精度力精度普适增益。 |
+| **Fig. 5** [`v2_fig5_9manifold_6stack_and_upstream_prs.pdf`](../paper/figures/v2_fig5_9manifold_6stack_and_upstream_prs.pdf) | 9 零测度流形 × 6 执行栈对齐、从头算解离与上游 PR | (a) 10,000 随机热帧（`0/9`）vs 确定性 `Golden Suite v2`（`9/9`）；(b) `dpmodel`/`pth`/`pt2`/`jax`/`pb`/原生 `lmp` 对齐热图；(c) O–H 键跨 $r_c$ 解离力曲线；(d) `DPA-4c` Mega-Kernel 跨栈一致性与上游 **PR #6226 / #6227（LGTM）**。 |
+| **Fig. 6** [`v2_fig6_rtx5090_1ns_lammps_observables.pdf`](../paper/figures/v2_fig6_rtx5090_1ns_lammps_observables.pdf) | RTX 5090 原生 LAMMPS C++/CUDA $\ge 1.00\ \mathrm{ns}$ 生产动力学 | (a) 300 K SCAN 液态水 1.00 ns NVE 能量守恒与 Nosé–Hoover 控温器寄生热功；(b) 1.00 ns $g_{\mathrm{OO}}(r)$ 径向分布函数与自扩散系数 $D_{\mathrm{H_2O}}$；(c) 192 / 1,536 原子 RTX 5090 吞吐率（`ns/day`）；(d) 700 K 超离子 $\mathrm{Li_3YCl_6}$ 1.00 ns $\mathrm{Li}^+$ MSD、$D_{\mathrm{Li}}$ 与溢出修复对比。 |

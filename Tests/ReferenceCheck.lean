@@ -32,6 +32,7 @@ public section
 #guard_msgs (drop info) in #check LeanDP.Spec.contactClamp_contDiff_four
 #guard_msgs (drop info) in #check LeanDP.Spec.rmsNorm_envelope_cancellation_trichotomy
 #guard_msgs (drop info) in #check LeanDP.Spec.regularizedDist_E3_and_virial_conservation
+#guard_msgs (drop info) in #check LeanDP.Spec.sum_forces_eq_zero_of_translation_invariance
 
 #guard_msgs (drop info) in #check LeanDP.Cert.dualStrideJunctionSpline_contDiff_two
 #guard_msgs (drop info) in #check LeanDP.Cert.misalignedTabulate_identity_not_continuousAt
@@ -50,6 +51,7 @@ public section
 #guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_smoothSubspace_channel_bounds
 #guard_msgs (drop info) in #check LeanDP.Cert.quinticHornerFp64ToFp32_error_bounds
 #guard_msgs (drop info) in #check LeanDP.Cert.certifyDPA4CStridesDyadic
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_twoEndpoint_value_perturbation_sharp
 #guard_msgs (drop info) in #check LeanDP.Exe.handleCertifyJson
 
 end
