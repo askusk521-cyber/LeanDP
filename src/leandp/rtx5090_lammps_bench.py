@@ -1032,8 +1032,6 @@ def run_task_6stack_parity_and_dissociation(
 
         # System 3A: Ab Initio O-H Bond Dissociation Cutoff Transit (`r in [4.80, 6.05] A`)
         import torch
-        from deepmd.pt_expt.model.model import BaseModel as PTExptBaseModel
-        from deepmd.pt_expt.utils.serialization import serialize_from_file
 
         r_grid = np.concatenate(
             [
@@ -1042,73 +1040,43 @@ def run_task_6stack_parity_and_dissociation(
             ]
         )
         big_box = np.diag([24.0, 24.0, 24.0]).astype(np.float64)
+        edge_norm_drop_suffixes = (
+            "focus_compete_norm.adam_scale",
+            "film_scale_norm.adam_scale",
+            "film_shift_norm.adam_scale",
+            "radial_embedding.net.1.adam_scale",
+        )
 
         def _scan_pt_checkpoint(
             ckpt_path: Path, *, toggle_edge_norm: bool | None = None
         ) -> dict[str, Any]:
             sd = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
             msd = sd.get("model", sd)
-            mp = deepcopy(msd["_extra_state"]["model_params"])
-            if toggle_edge_norm is not None:
-                mp["descriptor"]["edge_norm"] = bool(toggle_edge_norm)
-            tmp_pt2 = td / f"scan_{ckpt_path.stem}_{toggle_edge_norm}.pt2"
-            if toggle_edge_norm is None:
-                subprocess.run(
-                    [
-                        _find_dp_binary(),
-                        "--pt-expt",
-                        "freeze",
-                        "-c",
-                        str(ckpt_path),
-                        "-o",
-                        str(tmp_pt2),
-                    ],
-                    check=True,
-                    capture_output=True,
-                )
-                cands = sorted(td.glob(f"{tmp_pt2.stem}*.pt2"))
-                pot_s = DeepPot(str(cands[0]))
-            else:
-                # Re-export modified edge_norm model through pt_expt BaseModel on CUDA
-                base_pt2 = sorted(td.glob(f"scan_{ckpt_path.stem}_None*.pt2"))[0]
-                ser_d = serialize_from_file(str(base_pt2))
-                m_root = ser_d["model"].get("atomic_model", ser_d["model"])
-                m_root["descriptor"]["edge_norm"] = bool(toggle_edge_norm)
-                if "model_def_script" in ser_d and "descriptor" in ser_d["model_def_script"]:
-                    ser_d["model_def_script"]["descriptor"]["edge_norm"] = bool(toggle_edge_norm)
-                m_ex = PTExptBaseModel.deserialize(ser_d["model"]).to("cuda").eval()
-                tmap_s = list(mp["type_map"])
-                io_s, ih_s = tmap_s.index("O"), tmap_s.index("H")
-                es, frs = [], []
-                for r_val in r_grid:
-                    c_t = torch.tensor(
-                        [[[0.0, 0.0, 0.0], [float(r_val), 0.0, 0.0]]],
-                        dtype=torch.float64,
-                        device="cuda",
-                        requires_grad=True,
-                    )
-                    a_t = torch.tensor([[io_s, ih_s]], dtype=torch.int64, device="cuda")
-                    b_t = torch.tensor(big_box.reshape(1, 3, 3), dtype=torch.float64, device="cuda")
-                    out_d = m_ex(c_t, a_t, box=b_t)
-                    ek = "energy_redu" if "energy_redu" in out_d else "energy"
-                    e_t = out_d[ek].sum()
-                    (g_t,) = torch.autograd.grad(e_t, c_t)
-                    es.append(float(e_t.item()))
-                    frs.append(float(-g_t[0, 1, 0].item()))
-                es_a = np.asarray(es)
-                frs_a = np.asarray(frs)
-                curv = np.gradient(frs_a, r_grid)
-                return {
-                    "r_ang": r_grid.tolist(),
-                    "energy_shift_mev": ((es_a - es_a[-1]) * 1000.0).tolist(),
-                    "radial_force_ev_ang": frs_a.tolist(),
-                    "max_abs_curvature_ev_ang2": float(np.max(np.abs(curv[r_grid >= 5.50]))),
-                    "cutoff_force_jump_ev_ang": float(
-                        np.max(np.abs(np.diff(frs_a[r_grid >= 5.95])))
-                    ),
-                }
+            mp = msd["_extra_state"]["model_params"]
+            is_multitask = "model_dict" in mp
+            head = "OMol25" if is_multitask else None
 
-            tmap_s = list(mp["type_map"])
+            if toggle_edge_norm is False and not is_multitask:
+                sd_mod = deepcopy(sd)
+                msd_mod = sd_mod["model"]
+                msd_mod["_extra_state"]["model_params"]["descriptor"]["edge_norm"] = False
+                new_msd: dict[str, Any] = {"_extra_state": msd_mod["_extra_state"]}
+                for k, v in msd_mod.items():
+                    if k == "_extra_state" or k.endswith(edge_norm_drop_suffixes):
+                        continue
+                    if k.endswith("radial_embedding.net.3.matrix"):
+                        k = k.replace(
+                            "radial_embedding.net.3.matrix", "radial_embedding.net.2.matrix"
+                        )
+                    new_msd[k] = v
+                sd_mod["model"] = new_msd
+                tmp_pt = td / f"scan_{ckpt_path.stem}_edge_norm_false.pt"
+                torch.save(sd_mod, tmp_pt)
+                pot_s = DeepPot(str(tmp_pt))
+            else:
+                pot_s = DeepPot(str(ckpt_path), head=head)
+
+            tmap_s = list(pot_s.get_type_map())
             io_s, ih_s = tmap_s.index("O"), tmap_s.index("H")
             es, frs = [], []
             for r_val in r_grid:
@@ -1151,7 +1119,9 @@ def run_task_6stack_parity_and_dissociation(
 
         dissociation_scans = {
             "dpa4_beta_v1_0": _scan_pt_checkpoint(dpa4_beta_pt),
-            "dpa4_neo_v1_5_edge_norm_false": _scan_pt_checkpoint(dpa4_neo_pt),
+            "dpa4_neo_v1_5_edge_norm_false": _scan_pt_checkpoint(
+                dpa4_neo_pt, toggle_edge_norm=False
+            ),
             "dpa4_neo_v1_5_edge_norm_true": _scan_pt_checkpoint(dpa4_neo_pt, toggle_edge_norm=True),
             "dpa4c_neo_uncomp_pt2": _scan_dpa4c_pot(pot_neo_uncomp),
             "dpa4c_neo_stock_0p002_pt2": _scan_dpa4c_pot(pot_neo_stock),

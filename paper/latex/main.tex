@@ -1,0 +1,177 @@
+\documentclass[10pt,twocolumn,a4paper]{article}
+\usepackage[top=1.7cm,bottom=1.8cm,left=1.55cm,right=1.55cm,columnsep=0.65cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs,array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!65!black,citecolor=blue!65!black,urlcolor=blue!65!black]{hyperref}
+
+\newcommand{\Ang}{\text{\normalfont\AA}}
+\input{metrics_stage4.tex}
+
+\newcommand{\IncludeLeanDPFig}[2]{%
+  \IfFileExists{#1}{%
+    \includegraphics[width=#2]{#1}%
+  }{%
+    \fbox{\parbox{#2}{\centering\vspace{1.2cm}\small Figure pending Stage 4 completion: \texttt{\detokenize{#1}}\vspace{1.2cm}}}%
+  }%
+}
+
+\title{\textbf{\Large Formal Error Ledgers for Controlled Atomistic Simulation:\\
+Unlocking Cache-Resident Low-Rank Mega-Kernels and Single-Precision Hamiltonian Fidelity in Deep Learning Potentials}}
+
+\author{\textbf{LeanDP Contributors}\\
+\small Formal Verification Target: \texttt{deepmodeling/deepmd-kit v3.2.1} $\cdot$ Toolchain: \texttt{Lean 4.36.0} + \texttt{Mathlib4} + \texttt{LeanCert}\\
+\small Code, Proofs \& Manifests: \url{https://github.com/askusk521-cyber/LeanDP}}
+\date{}
+
+\makeatletter
+\newcommand{\BeginFullWidth}{\begin{@twocolumnfalse}}
+\newcommand{\EndFullWidth}{\end{@twocolumnfalse}}
+\makeatother
+
+\begin{document}
+
+\twocolumn[{
+\BeginFullWidth
+\maketitle
+\begin{abstract}
+\noindent
+Molecular simulation is inherently a chain of controlled approximations---density functional theory (DFT) exchange--correlation functionals, machine-learning interatomic potential (MLIP) statistical generalization error ($20\text{--}50\ \mathrm{meV/\Ang}$), finite-step symplectic integration, spatial cutoffs, floating-point arithmetic, spline tabulation, and low-rank basis factorizations. Production atomistic engines therefore do \emph{not} require pure-mathematical $\mathbb{R}$-exactness ($=0$ residual) everywhere; rather, they require that discrete tensor accelerations preserve conservative $C^2$ Hamiltonian structure while bounding cross-operator perturbations well within macroscopic thermodynamic tolerances. Here we introduce \textbf{\textsc{LeanDP}}, an end-to-end Lean~4 (\texttt{Mathlib4} + \texttt{LeanCert}) formal specification, native dyadic Taylor-jet error certifier (\texttt{leandp-cert}), and cross-stack verification engine for \texttt{DeePMD-kit v3.2.1}. Instead of acting as punitive ``boolean math police'' adding runtime rejection gates, \textsc{LeanDP}'s machine-checked multi-operator error ledger exposes hidden singular amplifications \emph{and unlocks two high-throughput simulation regimes unattainable in stock software---with zero C++/CUDA kernel modifications}:
+(1)~\textbf{Awakening \texttt{DPA-4c}'s dormant low-rank folded CUDA Mega-Kernel}: proving that smooth linear-subspace quintic Hermite residuals suffer zero $1/h$ derivative blowup (\texttt{CERT-15}) and replacing stock unweighted $[0, r_c]$ $10^{-8}$-gated SVD ($0\%$ activation across official \texttt{DPA4C-OMol25-100M} models; $1.29\text{--}2.65\ \mathrm{eV/\Ang}$ force explosion if forced) with physical-domain $C^3$-envelope Euclidean-$\ell_2$ Sobolev-$H^1$ SVD activates the precompiled rank-32 folded Mega-Kernel on $3/3$ ($100\%$) models, lowers 3D force error by $40.1\times\text{--}224.5\times$, and shrinks active GPU spline tables by up to $\MetricDPAFourCMaxCacheRed$ ($9.28\ \mathrm{MB} \to 196.8\ \mathrm{KB}$) into L1/L2 cache; and
+(2)~\textbf{Eliminating \texttt{BaseTabulate}'s decade-old \texttt{float32} U-curve floor and lifting the 8-year \texttt{resnet\_dt=True} compression ban}: decoupling offline \texttt{float64} divided-difference synthesis (with \texttt{idt} derivative propagation, upstream \texttt{PR~\#6227}) from runtime \texttt{float32} Horner evaluation (\texttt{CERT-14} vs.\ \texttt{CERT-16}) improves pure-\texttt{float32} runtime force accuracy by up to $\MetricFpThirtyTwoMaxGain$ ($\MetricScanWaterFpGain$ on condensed SCAN-DFT water) and transition-state normal modes by $217\times$ ($\MetricTSStockDev \to \MetricTSLeanDev\ \mathrm{cm^{-1}}$). Across $\MetricCorpusTotal$ open-source checkpoints spanning four MLIP generations, 9 measure-zero singular manifolds $\times$ 6 execution stacks, and $\ge 1.00\ \mathrm{ns}$ native LAMMPS C++/CUDA dynamics on NVIDIA RTX~5090 GPUs, \textsc{LeanDP} achieves $0\%$ bound violations ($\MetricTCBTightness$ tightest \texttt{fp64} ratio) while restoring reference-grade NVE conservation, radial structure, and ionic diffusivity at full single-precision and Mega-Kernel throughput.
+\end{abstract}
+\vspace{0.45cm}
+\EndFullWidth
+}]
+
+\section{Introduction: Controlled Approximation and the True Role of Formal Verification}
+
+A persistent paradox pervades modern machine-learning molecular dynamics (MD). On one hand, static quantum-chemical force root-mean-square errors (RMSEs) of contemporary MLIPs~\cite{zhang2018deepmd,zeng2023deepmdv2,zhang2024dpa2,zhang2025dpa3,zeng2025deepmdv3} typically lie between $20$ and $50\ \mathrm{meV/\Ang}$, leading practitioners to dismiss sub-$\mathrm{meV/\Ang}$ numerical operator discrepancies as physically inconsequential. On the other hand, legacy simulation codebases frequently guard against unquantified numerical amplification by hardcoding ultra-conservative software restrictions---such as banning \texttt{resnet\_dt=True} descriptor compression via \texttt{RuntimeError}, demanding double-precision $10^{-8}$ relative knot reproduction before adopting low-rank GPU kernels, or defaulting to $0.002\ \mathrm{\Ang}$ uniform spline grids whose multi-megabyte tables thrash GPU L1/shared memory.
+
+\begin{figure*}[t!]
+  \centering
+  \IncludeLeanDPFig{../figures/v2_fig1_controlled_approx_overview.pdf}{0.96\textwidth}
+  \caption{\textbf{Controlled simulation approximations versus uncontrolled discrete operator defects.}
+  \textbf{(a)}~Characteristic force perturbation spectrum across epistemic DFT/MLIP fitting error ($35\ \mathrm{meV/\Ang}$, conservative $C^2$ Hamiltonian) versus discrete operator defects and \textsc{LeanDP}'s two unlocked regimes.
+  \textbf{(b)}~Outer cutoff handover ($r \to r_c = 6.0\ \mathrm{\Ang}$) comparing $C^2$ quintic switching against narrow \texttt{exp\_sw} $C^{-1}$ truncation; inset shows the $C^{-1}$ force jump at the dual-stride junction $s(r^*) = s_{\mathrm{ext}}$ under non-divisible stride selection (\texttt{CERT-02}).
+  \textbf{(c)}~Finite-capacity \texttt{sel} neighbor-sorting phase transition (\texttt{SPEC-06}, \texttt{SPEC-08}): Young-subgroup invariance cancels sorting kinks when $n_{\mathrm{real}} \le \mathrm{sel}$ ($C^2$), whereas overflow ($n_{\mathrm{real}} > \mathrm{sel}$) induces $C^{-1}$ energy jumps in angular \texttt{se\_e2\_a} and $C^0 \setminus C^1$ force kinks in radial \texttt{se\_r}.
+  \textbf{(d)}~Orthogonality of static RMSE and symplectic NVE conservation.}
+  \label{fig:overview}
+\end{figure*}
+
+Both failure modes stem from conflating \emph{epistemic approximation magnitude} with \emph{structural Hamiltonian regularity} (\textbf{Fig.~\ref{fig:overview}}). By Backward Error Analysis~\cite{hairer2006geometric}, Velocity--Verlet integration of a conservative force field $\mathbf{F}_i = -\nabla_{\mathbf{r}_i} E(\mathbf{r})$ preserves a shadow Hamiltonian $\tilde{H} = H + O(\Delta t^2)$ over exponentially long horizons \emph{if and only if} $E \in C^2(\mathbb{R}^{3N})$ and respects Euclidean $E(3)$ and permutation symmetries---regardless of whether $\|E - E_{\mathrm{DFT}}\|_{L^2}$ is $5$ or $50\ \mathrm{meV/atom}$. Conversely, even a sub-$\mathrm{meV}$ non-$C^2$ discontinuity across a cutoff sphere ($r = r_c$), a truncated neighbor-sorting tie ($r_{i,\mathrm{sel}} = r_{i,\mathrm{sel}+1} < r_c$), a misaligned dual-stride spline junction ($s = s_{\mathrm{ext}}$), or non-smooth \texttt{float32} divided-difference quantization injects systematic non-conservative work $\delta W \neq 0$ at billions of crossings per nanosecond~\cite{bigi2025dark}, destroying shadow-Hamiltonian conservation and driving secular NVE drift or parasitic thermostat heat pumping (\textbf{Fig.~\ref{fig:overview}b--d}).
+
+This distinction defines the true scientific role of formal theorem proving (\texttt{Lean~4}~\cite{moura2021lean4}, \texttt{Mathlib4}~\cite{mathlib2020}, and verified dyadic interval arithmetic \texttt{LeanCert}~\cite{leancert2025}) in computational physics. Formal verification should \emph{not} be used merely to re-prove textbook identities on idealized set-sum equations, nor to police simulation software into rigid $\mathbb{R}$-exactness. Instead, \textbf{\textsc{LeanDP}} treats the production tensor implementation of \texttt{DeePMD-kit v3.2.1} (\texttt{deepmd.dpmodel}, \texttt{BaseTabulate}, and \texttt{deepmd.pt\_expt.descriptor.dpa4*}) as its formal object, constructing a machine-checked multi-operator error ledger across 20 modular Lean~4 files (zero \texttt{sorry}, verified strictly on foundational axioms $\{\texttt{propext}, \texttt{Classical.choice}, \texttt{Quot.sound}\}$ via \texttt{Tests/AxiomAudit.lean} and sequential \texttt{leanchecker} kernel replay). Crucially, this quantitative ledger reveals that two major performance bottlenecks in production MLIP deployment were artifacts of missing error-propagation bounds rather than physical or hardware limits---allowing \textsc{LeanDP} to unlock both cache-resident low-rank \texttt{DPA-4c} CUDA Mega-Kernels and double-precision-grade Hamiltonian fidelity in pure \texttt{float32} runtime without changing a single line of C++/CUDA kernel code.
+
+\section{Results}
+
+\subsection{\texttt{LeanDP-Spec}: Four-Generation Smoothness Hierarchy, Sorting Dichotomy, and \texttt{DPA-4} \texttt{RMSNorm} Trichotomy}
+
+Layer~1 (\texttt{LeanDP/Spec/*.lean}, claims \texttt{SPEC-01}--\texttt{SPEC-15} in Supplementary Table~S1) formalizes the exact regularity, symmetry, and reverse-mode automatic differentiation (AD) semantics of discrete MLIP operators across four architectural generations (\textbf{Fig.~\ref{fig:smoothness}}):
+
+\begin{figure*}[t!]
+  \centering
+  \IncludeLeanDPFig{../figures/v2_fig2_smoothness_and_dpa4_rmsnorm.pdf}{0.96\textwidth}
+  \caption{\textbf{Four-generation smoothness hierarchy and \texttt{DPA-4} cascaded \texttt{RMSNorm} boundary-layer trichotomy.}
+  \textbf{(a)}~Regularity upgrade from Gen-1/2 quintic switching ($C^2 \setminus C^3$, non-vanishing $w'''(1^-)$) to Gen-4 \texttt{C3CutoffEnvelope(p=5)} ($C^3 \setminus C^4$, vanishing third derivative at $r_c$).
+  \textbf{(b)}~Cascaded \texttt{RMSNorm} radial curvature amplification $\Theta(\varepsilon^{-H/2})$ across network depth $H \in \{1,2,3\}$ (\texttt{SPEC-14}).
+  \textbf{(c)}~Near-cutoff dimer curvature $|d^2 E / dr^2|$ across \texttt{DPA-4 v1.0}, \texttt{DPA-4 v1.5} (\texttt{edge\_norm=True/False}), and \texttt{DPA-4c}.
+  \textbf{(d)}~$\MetricDPAFourNVESuppress$ reduction in cutoff-transit NVE total-energy non-conservation.}
+  \label{fig:smoothness}
+\end{figure*}
+
+\textbf{Cutoff and short-range regularity ladder (\texttt{SPEC-02}--\texttt{SPEC-05}, \texttt{SPEC-12}, \texttt{SPEC-13}).}
+In \texttt{Switch.lean}, we prove that $P_5(u) = 1 - 10u^3 + 15u^4 - 6u^5$ is the unique minimal-degree polynomial achieving $C^2(\mathbb{R}) \setminus C^3(\mathbb{R})$ cutoff splicing, whereas legacy cosine switching lies in $C^1 \setminus C^2$ and hard-masked exponential switching (\texttt{compute\_exp\_sw}) is discontinuous ($C^{-1}$) at $r_c$, requiring static pre-gate $\exp(-\exp(20(r_c/r_s - 1))) \le \tau_{\mathrm{prec}}$. Extending to fourth-generation foundation models (\texttt{C3CutoffClamp.lean}), we prove that \texttt{DPA-4}/\texttt{DPA-4c}'s octic polynomial $E_5(u) = (1-u)^4(1 + 4u + 10u^2 + 20u^3 + 35u^4)$ achieves global $C^3(\mathbb{R}) \setminus C^4(\mathbb{R})$ smoothness (\texttt{c3CutoffEnvelope\_contDiff\_three}, \textbf{Fig.~\ref{fig:smoothness}a}), while short-range \texttt{ContactClamp} achieves $C^4(\mathbb{R})$ continuity with an identically frozen core gradient below $r_{\mathrm{inner}}$ (\texttt{contactClamp\_contDiff\_four}).
+
+\textbf{Padding-bias handover vs.\ \texttt{sel}-invariance and the $S_{\mathrm{sel}}$ sorting dichotomy (\texttt{SPEC-06}--\texttt{SPEC-11}).}
+In \texttt{EnvMat.lean}, we separate fixed-\texttt{sel} $C^2$ slot-limit matching ($\mu_0 = \texttt{davg}[0] \neq 0$, where virtual slots contribute a constant rank-1 matrix $(-\mu_0/\sigma_0) G(-\mu_0/\sigma_0) e_0^T$ that locks trained weights against post-hoc \texttt{sel} widening) from strict \texttt{sel}-resizing invariance ($\mu_0 = 0$, \texttt{set\_davg\_zero=True}). Under within-species slot uniformity, $\prod_\beta S_{\mathrm{sel}_\beta}$ permutation symmetry cancels piecewise-smooth distance-sorting kinks whenever $n_{\mathrm{real},\beta} \le \mathrm{sel}_\beta$, whereas $n_{\mathrm{real},\beta} > \mathrm{sel}_\beta$ breaks symmetry to $S_{\mathrm{sel}_\beta} \times S_{n_{\mathrm{real},\beta} - \mathrm{sel}_\beta}$ and creates $C^{-1}$ energy jumps (\textbf{Fig.~\ref{fig:overview}c}). In \texttt{SymmetryVirial.lean} and \texttt{Basic.lean}, we further prove $O(3)$ descriptor invariance, $\mathfrak{so}(3)$ Noether virial symmetry ($\Xi^T = \Xi$), and eager both-branch \texttt{NaN}-free reverse AD over $\mathbb{R} \sqcup \{\bot_{\mathrm{NaN}}\}$ ($0 \cdot \bot_{\mathrm{NaN}} = \bot_{\mathrm{NaN}}$) for nested double-\texttt{where} norms (\texttt{safe\_for\_vector\_norm}) as well as \texttt{DPA-4c}'s graph-native regularized distance $r_\varepsilon = \sqrt{\|\Delta\mathbf{r}\|^2 + \varepsilon^2}$ ($\varepsilon = 10^{-8}\ \mathrm{\Ang}$, radial bias $\le \varepsilon^2 / (2 r_{\min}) \approx 5.6 \times 10^{-17}\ \mathrm{\Ang}$, \texttt{SPEC-15}).
+
+\textbf{Cascaded \texttt{RMSNorm} envelope-cancellation trichotomy (\texttt{SPEC-14}).}
+Analyzing \texttt{DPA-4}'s radial MLP and equivariant message blocks (\texttt{DPA4Smoothness.lean}) uncovered a subtle non-asymptotic boundary layer: applying zero-bias \texttt{RMSNorm} $\mathbf{x} / \sqrt{\|\mathbf{x}\|_2^2/d + \varepsilon}$ \emph{after} multiplying by $(1 - r/r_c)^4$ cancels the fourth-order envelope down to $O(1)$ outside the tiny knee $(1 - r/r_c)^4 \sim \sqrt{\varepsilon}$, creating an $O(\varepsilon^{-H/2})$ derivative boundary layer across $H$ cascaded stages (\textbf{Fig.~\ref{fig:smoothness}b,c}). Eliminating post-envelope \texttt{edge\_norm} and externalizing $E_5(r/r_c)$ in \texttt{DPA-4c} suppresses near-cutoff curvature by six orders of magnitude and reduces cutoff-transit NVE energy drift by $\MetricDPAFourNVESuppress$ (\textbf{Fig.~\ref{fig:smoothness}c,d}).
+
+\subsection{\texttt{LeanDP-Cert}: Native Lean~4 TCB Force Enclosures and Dual Constructive Unlocks}
+
+Layer~2 (\texttt{LeanDP/Cert/*.lean} and compiled executable \texttt{leandp-cert}, claims \texttt{CERT-01}--\texttt{CERT-17} and \texttt{EXE-01}) establishes rigorous a priori force-error bounds for tabulated quintic Hermite splines and unlocks two suppressed simulation regimes (\textbf{Fig.~\ref{fig:unlocks}}).
+
+\begin{figure*}[t!]
+  \centering
+  \IncludeLeanDPFig{../figures/v2_fig3_tcb_and_dual_unlocks.pdf}{0.96\textwidth}
+  \caption{\textbf{Native Lean~4 TCB force certification and two constructive breakthroughs unattainable in stock \texttt{DeePMD-kit}.}
+  \textbf{(a)}~Compiled \texttt{leandp-cert} tight force bounds (\texttt{CERT-05}--\texttt{CERT-11}) versus naive spectral bounds and empirical worst-case force error ($\MetricTCBTightness$ minimum tightness ratio, $0/96$ violations).
+  \textbf{(b)}~\textbf{Breakthrough~B}: offline \texttt{fp64->fp32} Horner synthesis (\texttt{CERT-16}) eliminates stock \texttt{BaseTabulate}'s 10-year $O(\epsilon_{32} M_0 / \Delta s_1)$ U-curve (\texttt{CERT-14}), cutting pure-\texttt{float32} runtime force error by up to $\MetricFpThirtyTwoMaxGain$ and transition-state frequency error from $\MetricTSStockDev$ to $\MetricTSLeanDev\ \mathrm{cm^{-1}}$.
+  \textbf{(c)}~\textbf{Breakthrough~A}: smooth subspace projection (\texttt{CERT-15}) and physical $C^3$-envelope Sobolev-$H^1$ SVD reduce \texttt{DPA-4c} low-rank 3D force error by $40.1\times\text{--}224.5\times$ below forced stock $[0, r_c]$ SVD ($0/40$ \texttt{leandp-cert} violations).
+  \textbf{(d)}~Active GPU spline table reduction across official \texttt{DPA4C-OMol25-100M} checkpoints ($0/3 \to 3/3$ low-rank Mega-Kernel activation, up to $\MetricDPAFourCMaxCacheRed$ smaller cache-resident tables).}
+  \label{fig:unlocks}
+\end{figure*}
+
+\textbf{Tight native TCB force enclosures (\texttt{CERT-01}--\texttt{CERT-13}).}
+In \texttt{Spline.lean}, we prove global $C^2$ continuity across arbitrary dual-stride ratios subject to \texttt{BaseTabulate}'s integer-divisibility invariant $(s_{\mathrm{ext}} - s_{\min})/\Delta s_1, (s_{\max} - s_{\mathrm{ext}})/\Delta s_2 \in \mathbb{N}^+$, alongside sharp Peano error constants $C_0 = 1/46080$ ($O(h^6)$ energy) and $C_1 = \sqrt{5}/30000$ ($O(h^5)$ force derivative order degradation). To prevent the $10^5\text{--}10^{12}\times$ overestimation of naive spectral bounds (\textbf{Fig.~\ref{fig:unlocks}a}), \texttt{TaylorJet.lean}, \texttt{LogisticSwiGLUJet.lean}, and \texttt{SiluRBFJet.lean} propagate degree-6 univariate Taylor jets over \texttt{LeanCert}'s bounded-precision \texttt{IntervalDyadic} domain via Riccati ODE recurrences for \texttt{tanh}, \texttt{silu}, \texttt{swiglu}, and Bessel/Gaussian radial bases, coupled in \texttt{MatrixNorms.lean} and \texttt{SphericalPacking.lean} with iterated-Gram spectral bounds ($k=4$), directional fitting-Jacobian commutation, fifth-degree Delsarte sum-of-squares spherical shell capacities~\cite{delsarte1977spherical}, and multi-shell vector resultant bounds. Across 96 stride evaluations on four frozen \texttt{.dp} models, \texttt{leandp-cert} achieves \textbf{zero bound violations ($0/96$)} and a $\MetricTCBTightness$ minimum \texttt{float64} tightness ratio ($\le 25\times$ gate, \textbf{Fig.~\ref{fig:unlocks}a}).
+
+\textbf{Breakthrough~A: Awakening \texttt{DPA-4c}'s $0\%$-activated low-rank folded CUDA Mega-Kernel (\texttt{CERT-15}, \texttt{CERT-17}).}
+Upstream \texttt{deepmd-kit v3.2.1} ships a precompiled rank-32 folded CUDA Mega-Kernel (\texttt{dpa4c\_canonical\_compress\_energy\_force}) that accumulates scalar moments over $K=32$ shared basis functions per neighbor edge before expanding once per node. Yet when we audited all official \texttt{DPA4C-OMol25-100M} foundation checkpoints (\texttt{Neo} $C=64$, \texttt{Air} $C=64$, \texttt{Plus} $C=128$), stock \texttt{build\_low\_rank\_table} returned \texttt{empty()} on \textbf{$0/3$ ($0\%$) models}! Formalizing the error path in \texttt{DPA4CSpline.lean} revealed a dual software design flaw: (i)~lacking a channel-to-force error bound, upstream imposed a \texttt{float64}-purist gate \texttt{\_LOW\_RANK\_TOLERANCE = 1e-8}; and (ii)~fitting unweighted column-normalized SVD over $[0, r_c]$ wastes rank-32 capacity on unphysical $r < 0.90\ \mathrm{\Ang}$ nuclear-overlap Bessel oscillations while inflating inactive channels via $1/\|g_c\|_\infty$, causing 3D atomic forces to explode to $1.29\text{--}2.65\ \mathrm{eV/\Ang}$ if $10^{-8}$ is simply relaxed (\textbf{Fig.~\ref{fig:unlocks}c}, orange band).
+
+In \texttt{quinticHermite\_\allowbreak smoothSubspace\_\allowbreak channel\_\allowbreak bounds} (\texttt{CERT-15}), we prove that because $\mathcal{I}_5$ is linear on $C^2$ functions, smooth subspace projection residuals $e(r) = g(r)(I - P)$ satisfy $\|g' - \mathcal{I}_5[\hat{g}]'\|_\infty \le C_1 h^5 \|g^{(6)}\|_\infty + \|e'\|_\infty + C_1 h^5 \|e^{(6)}\|_\infty$ with \emph{zero $1/h$ amplification}. Minimizing the envelope-gated 3D force bound via physical-domain $[r_{\min}, r_c]$ \texttt{C3CutoffEnvelope} Euclidean-$\ell_2$ Sobolev-$H^1$ SVD emits binary-compatible \texttt{(basis\_table, basis\_matrix)} tensors that activate the precompiled low-rank CUDA Mega-Kernel on \textbf{$3/3$ ($100\%$) models}, cut 3D force error by $40.1\times\text{--}224.5\times$ ($11.8\ \mathrm{meV/\Ang}$ on \texttt{Air}, $16.5\ \mathrm{meV/\Ang}$ on \texttt{Neo}, $41.3\ \mathrm{meV/\Ang}$ on \texttt{Plus}; $0/40$ \texttt{leandp-cert} violations), and compress active GPU tables by $29.6\times\text{--}\MetricDPAFourCMaxCacheRed$ ($4.78\ \mathrm{MB} \to 161.7\ \mathrm{KB}$ on \texttt{Air}; $9.28\ \mathrm{MB} \to 196.8\ \mathrm{KB}$ on \texttt{Plus}, \textbf{Fig.~\ref{fig:unlocks}c,d}).
+
+\textbf{Breakthrough~B: Eliminating \texttt{BaseTabulate}'s 10-year \texttt{float32} U-curve and lifting the \texttt{resnet\_dt=True} ban (\texttt{CERT-14}, \texttt{CERT-16}).}
+For a decade, fine-stride \texttt{float32} model compression~\cite{lu2022dpcompress} exhibited a U-curve error floor ($\sim 1\text{--}30\ \mathrm{meV/\Ang}$) widely assumed to be an unavoidable single-precision hardware limit. Side-by-side formalization of \texttt{CERT-14} (\texttt{quinticHermite\_\allowbreak twoEndpoint\_\allowbreak deriv\_\allowbreak perturbation\_\allowbreak sharp}, proving sharp $\frac{15}{4}\frac{\epsilon_{32} M_0}{h}$ blowup when knot values are quantized \emph{before} dividing by $h^5$) against \texttt{CERT-16} (\texttt{quinticHorner\allowbreak Fp64ToFp32\_\allowbreak error\_\allowbreak bounds}, proving $1/h$-free $O(\epsilon_{32} M_1)$ error for C++/CUDA runtime Horner evaluation on $0 \le \Delta s < h$) proved that the U-curve was $100\%$ self-inflicted by premature offline casting in \texttt{BaseTabulate}. Synthesizing $[a_0,\dots,a_5]$ offline in \texttt{float64}---while propagating \texttt{NativeLayer.idt} derivatives to lift the 8-year \texttt{resnet\_dt=True} ban (\texttt{PR~\#6227})---and casting only finished Horner coefficients to \texttt{float32} collapses the U-curve onto a flat L-curve (\textbf{Fig.~\ref{fig:unlocks}b}, $0/28$ bound violations), lowering pure-\texttt{float32} force error by up to $\MetricFpThirtyTwoMaxGain$ ($\MetricScanWaterFpGain$ on 192-atom SCAN-DFT water) and malonaldehyde transition-state normal-mode error by $217\times$ ($\MetricTSStockDev \to \MetricTSLeanDev\ \mathrm{cm^{-1}}$).
+
+\subsection{33-Model Cross-Generational Open-Source Community Census}
+
+To assess real-world ecosystem impact, \texttt{leandp audit-corpus} audited $\MetricCorpusTotal$ public checkpoints across \texttt{.pb} (zero-dependency Protobuf \texttt{GraphDef} \& \texttt{TabulateFusionSeA} rehydration), \texttt{.pth}, \texttt{.pt}, and \texttt{.dp} formats spanning Generations 1--4 (\textbf{Fig.~\ref{fig:corpus}}, Supplementary Section~S5). While all $33/33$ models pass $O(3)$ angular isotropy, $17/33$ finite-\texttt{sel} models exhibit $\rho_{\mathrm{crit}}/\rho_{\mathrm{ref}} < 1.35$ high-$T$/$P$ \texttt{sel}-overflow risk (\textbf{Fig.~\ref{fig:corpus}b}). Strikingly, a published halide solid-state electrolyte potential (\texttt{Selvauma/LYC1\_pure.pb}, $\mathrm{Li_3YCl_6}$~\cite{asano2018li3ycl6}) was trained at $r_c = 6.0\ \mathrm{\Ang}$ with \texttt{sel=[25, 25, 25]} and \texttt{set\_davg\_zero=False} ($\mu_0 \approx 0.095 \neq 0$): at 700~K superionic conduction, $\mathrm{Cl}^-$ coordination reaches $33 > 25$ across $100\%$ of frames, continuously triggering $C^{-1}$ sorting-overflow discontinuities (\texttt{SPEC-08}) while \texttt{set\_davg\_zero=False} (\texttt{SPEC-07}) algebraically blocks post-hoc \texttt{sel} widening! Across all $\MetricCorpusCompressible$ compressible community models, \textsc{LeanDP}'s offline \texttt{fp64->fp32} synthesis improves single-precision force fidelity by up to $\MetricCorpusMaxFpGain$ (\textbf{Fig.~\ref{fig:corpus}d}).
+
+\begin{figure*}[t!]
+  \centering
+  \IncludeLeanDPFig{../figures/v2_fig4_community_corpus_33models.pdf}{0.96\textwidth}
+  \caption{\textbf{Cross-generational health and constructive unlock census across $\MetricCorpusTotal$ real open-source MLIP checkpoints.}
+  \textbf{(a)}~Corpus distribution across Gen-1 (\texttt{se\_e2\_a}/\texttt{se\_r}), Gen-2 (\texttt{DPA-2}), Gen-3 (\texttt{DPA-3}), and Gen-4 (\texttt{DPA-4} \& \texttt{DPA-4c}).
+  \textbf{(b)}~Critical \texttt{sel}-overflow density ratio $\rho_{\mathrm{crit}}/\rho_{\mathrm{ref}}$ exposing published solid-state battery checkpoints operating inside the overflow regime.
+  \textbf{(c)}~Dimer \texttt{RMSNorm} boundary amplification across 11 \texttt{DPA-4} foundation checkpoints.
+  \textbf{(d)}~Single-precision \texttt{fp64->fp32} Horner force accuracy gains across compressible community checkpoints.}
+  \label{fig:corpus}
+\end{figure*}
+
+\subsection{9-Manifold $\times$ 6-Stack Alignment, Upstream Fixes, and $\ge 1.00\ \mathrm{ns}$ RTX~5090 LAMMPS Dynamics}
+
+Inverting every branch condition of \texttt{LeanDP-Spec} and \texttt{LeanDP-Cert} yields the 9-manifold \textbf{Boundary Golden Suite v2} ($r=r_s$, $r=r_c$, non-overflow tie, overflow tie, $s=s_{\mathrm{ext}}$, coincident zero-padded AD, \texttt{RMSNorm} $\varepsilon$-knee $r^* = r_c(1 - \varepsilon^{1/8})$, and \texttt{ContactClamp} outer/inner splices). Whereas $10,000$ random thermal configurations hit $0/9$ measure-zero manifolds, deterministic synthesis achieves $9/9$ coverage across all six production \texttt{DeePMD-kit v3.2.1} execution stacks (\texttt{dpmodel}, PyTorch \texttt{.pth}, \texttt{pt\_expt .pt2}, JAX XLA, TensorFlow \texttt{.pb}, and native C++/CUDA LAMMPS~\cite{thompson2022lammps}, \textbf{Fig.~\ref{fig:parity}a,b}), confirming $\MetricSixStackVThreeDiff\ \mathrm{eV/\Ang}$ v3 cross-backend parity and $\MetricSixStackLammpsDiff\ \mathrm{eV/\Ang}$ native LAMMPS single-point parity while verifying smooth O--H cutoff dissociation on \texttt{LeanDP}'s $\MetricDPAFourCNeoCacheRed$-smaller low-rank \texttt{DPA4C-Neo} Mega-Kernel (\textbf{Fig.~\ref{fig:parity}c,d}). Four constructive upstream patches---including \textbf{PR~\#6226} (\texttt{se\_e3} \texttt{start\_index} \& stride alignment) and \textbf{PR~\#6227} (\texttt{idt} derivative propagation lifting the \texttt{resnet\_dt=True} ban), both approved with upstream \texttt{LGTM}---translate these theorems directly into ecosystem-wide improvements (Supplementary Table~S2).
+
+\begin{figure*}[t!]
+  \centering
+  \IncludeLeanDPFig{../figures/v2_fig5_9manifold_6stack_and_upstream_prs.pdf}{0.96\textwidth}
+  \caption{\textbf{9-Manifold $\times$ 6-Stack parity, \emph{ab initio} O--H cutoff dissociation, and constructive upstream \texttt{deepmd-kit} impact.}
+  \textbf{(a)}~10,000 random thermal frames ($0/9$) versus deterministic \texttt{Boundary Golden Suite v2} ($9/9$).
+  \textbf{(b)}~Log$_{10}$ force parity matrix across \texttt{dpmodel}, PyTorch \texttt{.pth}, \texttt{pt\_expt .pt2}, JAX XLA, TensorFlow \texttt{.pb}, and native LAMMPS C++/CUDA.
+  \textbf{(c)}~O--H bond dissociation radial force $F_r(r)$ across $r \to r_c = 6.0\ \mathrm{\Ang}$ comparing \texttt{DPA-4} (\texttt{edge\_norm=True/False}) and \texttt{DPA-4c} low-rank \texttt{.pt2}.
+  \textbf{(d)}~\texttt{DPA-4c} low-rank CUDA Mega-Kernel parity in native LAMMPS alongside upstream PRs \texttt{\#6226} and \texttt{\#6227}.}
+  \label{fig:parity}
+\end{figure*}
+
+Finally, we executed $\ge 1.00\ \mathrm{ns}$ production MD trajectories ($2 \times 10^6$ steps at $\Delta t = 0.5\ \mathrm{fs}$ for 300~K condensed liquid water~\cite{sun2015scan}; $10^6$ steps at $\Delta t = 1.0\ \mathrm{fs}$ for 700~K superionic $\mathrm{Li_3YCl_6}$) in native C++/CUDA LAMMPS on NVIDIA GeForce RTX~5090 GPUs (\textbf{Fig.~\ref{fig:lammps}}):
+\begin{enumerate}
+  \item \textbf{300~K SCAN-DFT Liquid Water (\texttt{float64} fidelity at pure \texttt{float32} speed, Fig.~\ref{fig:lammps}a--c)}: On identical 192-atom phase-space initial conditions at fine stride $\Delta s_1 = 0.001$, \textsc{LeanDP}'s offline \texttt{fp64->fp32} Horner table reduces single-frame force error by $\MetricScanWaterFpGain$ ($31.39\ \mathrm{meV/\Ang} \to 5.31\times 10^{-6}\ \mathrm{eV/\Ang}$), yielding 1.00~ns NVE drift of $\MetricWaterDriftLeanFpThirtyTwo\ \mathrm{meV/(atom\cdot ns)}$ (matching uncompressed \texttt{float64} at $\MetricWaterDriftFpSixtyFour\ \mathrm{meV/(atom\cdot ns)}$ versus $\MetricWaterDriftStockFpThirtyTwo\ \mathrm{meV/(atom\cdot ns)}$ on stock \texttt{float32}), Nos\'e--Hoover reservoir heat rate $\MetricWaterHeatLean$ vs.\ $\MetricWaterHeatStock\ \mathrm{meV/(atom\cdot ns)}$, indistinguishable $g_{\mathrm{OO}}(r)$ structure and self-diffusion $D_{\mathrm{H_2O}}$ ($\MetricWaterDiffLeanFpThirtyTwo$ vs.\ $\MetricWaterDiffFpSixtyFour \times 10^{-5}\ \mathrm{cm^2/s}$), and $\MetricWaterNsDayLeanFpThirtyTwo\ \mathrm{ns/day}$ throughput (vs.\ $\MetricWaterNsDayFpSixtyFour\ \mathrm{ns/day}$ uncompressed \texttt{float64}).
+  \item \textbf{300~K Liquid Water on Official \texttt{DPA4C-OMol25} Low-Rank Mega-Kernel (\textbf{Fig.~\ref{fig:lammps}b,c})}: Activating the rank-32 folded \texttt{sm\_120} CUDA Mega-Kernel at $h^* = 0.025\ \mathrm{\Ang}$ ($\MetricDPAFourCNeoCacheRed$ smaller active table) accelerates native LAMMPS throughput from $\MetricDPAFourCNsDayUncomp\ \mathrm{ns/day}$ (uncompressed \texttt{.pt2}) and $\MetricDPAFourCNsDayStock\ \mathrm{ns/day}$ (stock $0.002\ \mathrm{\Ang}$, low-rank \texttt{empty()}) to $\MetricDPAFourCNsDayLowRank\ \mathrm{ns/day}$ ($\MetricDPAFourCSpeedupBig$ speedup on 1,536 atoms) while preserving 1.00~ns $g_{\mathrm{OO}}(r)$ and NVE conservation.
+  \item \textbf{700~K Superionic $\mathrm{Li_3YCl_6}$ Solid Electrolyte (\textbf{Fig.~\ref{fig:lammps}d})}: Published \texttt{LYC1\_pure.pb} (\texttt{sel=25}) suffers $\MetricLYCPubOvfPct$ frame overflow ($n_{\mathrm{Cl}}$ up to $33$). On controlled \texttt{set\_davg\_zero=True} twins, \texttt{sel=22} overflow exhibits $\MetricLYCDriftOvf\ \mathrm{meV/(atom\cdot ns)}$ NVE drift and $D_{\mathrm{Li}} = \MetricLYCDiffOvf \times 10^{-5}\ \mathrm{cm^2/s}$, whereas \textsc{LeanDP}'s overflow-safe \texttt{sel=50} + certified \texttt{fp64->fp32} Horner table eliminates overflow ($0\%$) with $\MetricLYCDriftSafe\ \mathrm{meV/(atom\cdot ns)}$ NVE conservation and $D_{\mathrm{Li}} = \MetricLYCDiffSafe \times 10^{-5}\ \mathrm{cm^2/s}$.
+\end{enumerate}
+
+\begin{figure*}[t!]
+  \centering
+  \IncludeLeanDPFig{../figures/v2_fig6_rtx5090_1ns_lammps_observables.pdf}{0.96\textwidth}
+  \caption{\textbf{RTX~5090 native LAMMPS C++/CUDA $\ge 1.00\ \mathrm{ns}$ production dynamics observables and throughput.}
+  \textbf{(a)}~1.00~ns ($2 \times 10^6$ steps) 300~K SCAN-DFT 192-atom liquid water NVE energy conservation comparing uncompressed \texttt{float64}, stock \texttt{float32 dp compress}, and \textsc{LeanDP} \texttt{fp64->fp32} Horner tables.
+  \textbf{(b)}~1.00~ns O--O radial distribution functions $g_{\mathrm{OO}}(r)$ and self-diffusion $D_{\mathrm{H_2O}}$ across SCAN \texttt{se\_e2\_a} and \texttt{DPA4C-Neo} low-rank \texttt{.pt2}.
+  \textbf{(c)}~RTX~5090 native LAMMPS throughput (\texttt{ns/day}) on 192 and 1,536 atoms.
+  \textbf{(d)}~1.00~ns ($10^6$ steps) 700~K superionic $\mathrm{Li_3YCl_6}$ unwrapped $\mathrm{Li}^+$ MSD, diffusivity $D_{\mathrm{Li}}$, and \texttt{sel}-overflow audit.}
+  \label{fig:lammps}
+\end{figure*}
+
+\section{Discussion}
+
+By framing formal verification around \emph{controlled physical approximation} rather than idealized symbolic identities, \textsc{LeanDP} demonstrates that machine-checked mathematics can directly expand---rather than restrict---the performance envelope of scientific computing software. Separating offline \texttt{float64}/dyadic spline synthesis from single-precision Horner execution and replacing fragile unweighted SVD tolerances with envelope-gated Sobolev-$H^1$ projections offer general design principles applicable across modern equivariant and tabulated MLIP engines.
+
+\section*{Methods Summary}
+All Lean~4 proofs compile under \texttt{leanprover/lean4:v4.36.0} against immutable \texttt{Mathlib4} (\texttt{v4.36.0}) and \texttt{LeanCert} (\texttt{fe6aa49}) commits, audited by \texttt{Tests/AxiomAudit.lean} (\texttt{collectAxioms} whole-environment sweep), \texttt{Tests/ReferenceCheck.lean} (33 compile-time \texttt{\#check} pins), and sequential \texttt{leanchecker} replay. All RTX~5090 multi-backend and $\ge 1.00\ \mathrm{ns}$ LAMMPS (\texttt{22Jul2025\_update2}) trajectories were dispatched via Slurm on \texttt{node1} with full job provenance archived in \texttt{manifests/v2\_*.json}.
+
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+\end{document}
