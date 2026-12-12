@@ -1404,67 +1404,69 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
 
     water_data_root = stage4_dir / "water_data"
     systems = sorted(str(p) for p in water_data_root.glob("data_*") if p.is_dir())
-    train_dir = work_dir / "train_scan_water"
-    train_dir.mkdir(parents=True, exist_ok=True)
-    input_json = {
-        "model": {
-            "type_map": ["O", "H"],
-            "descriptor": {
-                "type": "se_e2_a",
-                "sel": [46, 92],
-                "rcut_smth": 5.0,
-                "rcut": 6.0,
-                "neuron": [25, 50, 100],
-                "resnet_dt": False,
-                "axis_neuron": 16,
-                "set_davg_zero": True,
-                "seed": 2026,
-            },
-            "fitting_net": {
-                "neuron": [120, 120, 120],
-                "resnet_dt": True,
-                "seed": 2026,
-            },
-        },
-        "learning_rate": {
-            "type": "exp",
-            "decay_steps": 500,
-            "start_lr": 1.0e-3,
-            "stop_lr": 1.0e-6,
-        },
-        "loss": {
-            "type": "ener",
-            "start_pref_e": 0.02,
-            "limit_pref_e": 1.0,
-            "start_pref_f": 1000.0,
-            "limit_pref_f": 1.0,
-            "start_pref_v": 0.0,
-            "limit_pref_v": 0.0,
-        },
-        "training": {
-            "training_data": {"systems": systems, "batch_size": 2},
-            "numb_steps": 5000,
-            "seed": 2026,
-            "disp_file": "lcurve.out",
-            "disp_freq": 500,
-            "save_freq": 5000,
-        },
-    }
-    in_cfg_path = train_dir / "input.json"
-    in_cfg_path.write_text(json.dumps(input_json, indent=2), encoding="utf-8")
-    subprocess.run(
-        [_find_dp_binary(), "--pt", "train", "input.json"],
-        cwd=str(train_dir),
-        check=True,
-    )
-    frozen_pth = train_dir / "water_scan_raw.pth"
-    subprocess.run(
-        [_find_dp_binary(), "--pt", "freeze", "-o", str(frozen_pth)],
-        cwd=str(train_dir),
-        check=True,
-    )
     raw_dp_path = work_dir / "water_scan_raw.dp"
-    convert_backend(INPUT=str(frozen_pth), OUTPUT=str(raw_dp_path))
+    if not raw_dp_path.is_file():
+        train_dir = work_dir / "train_scan_water"
+        train_dir.mkdir(parents=True, exist_ok=True)
+        input_json = {
+            "model": {
+                "type_map": ["O", "H"],
+                "descriptor": {
+                    "type": "se_e2_a",
+                    "sel": [46, 92],
+                    "rcut_smth": 5.0,
+                    "rcut": 6.0,
+                    "neuron": [25, 50, 100],
+                    "resnet_dt": False,
+                    "type_one_side": True,
+                    "axis_neuron": 16,
+                    "set_davg_zero": True,
+                    "seed": 2026,
+                },
+                "fitting_net": {
+                    "neuron": [120, 120, 120],
+                    "resnet_dt": True,
+                    "seed": 2026,
+                },
+            },
+            "learning_rate": {
+                "type": "exp",
+                "decay_steps": 500,
+                "start_lr": 1.0e-3,
+                "stop_lr": 1.0e-6,
+            },
+            "loss": {
+                "type": "ener",
+                "start_pref_e": 0.02,
+                "limit_pref_e": 1.0,
+                "start_pref_f": 1000.0,
+                "limit_pref_f": 1.0,
+                "start_pref_v": 0.0,
+                "limit_pref_v": 0.0,
+            },
+            "training": {
+                "training_data": {"systems": systems, "batch_size": 2},
+                "numb_steps": 5000,
+                "seed": 2026,
+                "disp_file": "lcurve.out",
+                "disp_freq": 500,
+                "save_freq": 5000,
+            },
+        }
+        in_cfg_path = train_dir / "input.json"
+        in_cfg_path.write_text(json.dumps(input_json, indent=2), encoding="utf-8")
+        subprocess.run(
+            [_find_dp_binary(), "--pt", "train", "input.json"],
+            cwd=str(train_dir),
+            check=True,
+        )
+        frozen_pth = train_dir / "water_scan_raw.pth"
+        subprocess.run(
+            [_find_dp_binary(), "--pt", "freeze", "-o", str(frozen_pth)],
+            cwd=str(train_dir),
+            check=True,
+        )
+        convert_backend(INPUT=str(frozen_pth), OUTPUT=str(raw_dp_path))
 
     raw64 = _rebuild_compat_energy_model_from_dp_file(raw_dp_path)
     raw32 = convert_dpmodel_to_native_float32(raw64)

@@ -339,18 +339,17 @@ def synthesize_exact_compressed_dpmodel(
                 )
         else:
             for ii in range(ntypes * ntypes):
-                ti, tj = ii // ntypes, ii % ntypes
-                if (ti, tj) in exclude_types:
+                nbor_t, center_t = ii // ntypes, ii % ntypes
+                if (center_t, nbor_t) in exclude_types:
                     compress_data.append(np.zeros((0, 0), dtype=runtime_dtype))
                     compress_info.append(
                         np.asarray([0.0, 0.0, 0.0, stride0, stride1, -1.0], dtype=runtime_dtype)
                     )
                     continue
-                ll = float(lower[ti])
-                uu = float(upper[ti])
-                node_idx = tj * ntypes + ti
+                ll = float(lower[center_t])
+                uu = float(upper[center_t])
                 tbl64 = _build_quintic_table_fp64(
-                    net_nodes[node_idx]["layers"], act, ll, uu, extrapolate, stride0, stride1
+                    net_nodes[ii]["layers"], act, ll, uu, extrapolate, stride0, stride1
                 )
                 compress_data.append(np.asarray(tbl64, dtype=runtime_dtype))
                 compress_info.append(

@@ -142,3 +142,49 @@ def test_stage1_dpa4c_and_fp32_manifests_gates() -> None:
     assert idt["dpa1_stock_enable_compression_blocked"] is True
     assert idt["dpa1_leandp_unlocked_force_err_ev_a"] < 1.0e-4
     assert idt["se_e2_a_corruption_reduction_factor"] > 1.0e5
+
+
+def test_fp64_to_fp32_horner_two_sided_se_e2_a() -> None:
+    """Verify exact two-sided (`type_one_side=False`) indexing in fp32 spline synthesis."""
+    from copy import deepcopy
+
+    from deepmd.dpmodel.descriptor import DescrptSeA
+    from deepmd.dpmodel.fitting import EnergyFittingNet
+    from deepmd.dpmodel.model.ener_model import EnergyModel
+
+    from leandp.dp_audit import eval_dpmodel_conservative
+    from leandp.fp32_tabulate import (
+        convert_dpmodel_to_native_float32,
+        synthesize_exact_compressed_dpmodel,
+    )
+
+    desc = DescrptSeA(
+        6.0,
+        5.0,
+        [10, 20],
+        neuron=[8, 16],
+        axis_neuron=4,
+        type_one_side=False,
+        set_davg_zero=True,
+        seed=7,
+    )
+    desc["dstd"] = np.stack([np.full((30, 4), 0.10), np.full((30, 4), 0.25)], axis=0)
+    fit = EnergyFittingNet(2, desc.get_dim_out(), neuron=[16, 16], seed=7)
+    m32 = convert_dpmodel_to_native_float32(EnergyModel(desc, fit, type_map=["O", "H"]))
+
+    stock32 = deepcopy(m32)
+    stock32.atomic_model.descriptor.enable_compression(0.9, 5, 0.001, 0.01)
+    lean32 = synthesize_exact_compressed_dpmodel(
+        m32, min_nbor_dist=0.9, stride0=0.001, stride1=0.01, target_table_dtype=np.float32
+    )
+
+    coords = np.array([[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]], dtype=np.float64)
+    cell = np.diag([12.0, 12.0, 12.0]).astype(np.float64)
+    atypes = np.array([0, 1, 1], dtype=np.int32)
+    _, f_ref, _ = eval_dpmodel_conservative(m32, coords, atypes, cell)
+    _, f_st, _ = eval_dpmodel_conservative(stock32, coords, atypes, cell)
+    _, f_ln, _ = eval_dpmodel_conservative(lean32, coords, atypes, cell)
+    err_st = float(np.max(np.linalg.norm(f_st - f_ref, axis=-1)))
+    err_ln = float(np.max(np.linalg.norm(f_ln - f_ref, axis=-1)))
+    assert err_ln < 1.0e-6
+    assert err_st / max(err_ln, 1.0e-30) > 100.0
