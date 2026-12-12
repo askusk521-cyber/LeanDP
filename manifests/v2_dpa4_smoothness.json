@@ -1,0 +1,169 @@
+{
+  "issue": "Issue #2 - DPA-4 & DPA-4c Smoothness Hierarchy & Cascaded RMSNorm Cancellation",
+  "lean_spec_module": "LeanDP/Spec/DPA4Smoothness.lean",
+  "c3_cutoff_envelope": {
+    "p=1": {
+      "exponent": 1,
+      "val_at_zero": 1.0,
+      "val_at_rcut": 0.0,
+      "empirical_fourth_deriv_jump": 0.018518518517907638,
+      "formal_fourth_deriv_jump": 0.018518518518518517,
+      "relative_error": 3.2987487741387156e-11,
+      "monotone_nonincreasing": true
+    },
+    "p=5": {
+      "exponent": 5,
+      "val_at_zero": 1.0,
+      "val_at_rcut": 0.0,
+      "empirical_fourth_deriv_jump": 1.2961718547127623,
+      "formal_fourth_deriv_jump": 1.2962962962962963,
+      "relative_error": 9.599779301192285e-05,
+      "monotone_nonincreasing": true
+    },
+    "p=7": {
+      "exponent": 7,
+      "val_at_zero": 1.0,
+      "val_at_rcut": 0.0,
+      "empirical_fourth_deriv_jump": 3.8883289105379997,
+      "formal_fourth_deriv_jump": 3.888888888888889,
+      "relative_error": 0.00014399443308578595,
+      "monotone_nonincreasing": true
+    }
+  },
+  "contact_clamp": {
+    "inner_a": 0.75,
+    "edge_eab_angstrom": 2.24,
+    "width_angstrom": 0.56,
+    "frozen_floor_value": 1.9600000000000002,
+    "expected_floor_value": 1.9600000000000002,
+    "identity_above_edge_error": 0.0,
+    "min_first_deriv": 0.0,
+    "max_first_deriv": 1.0000000002666605,
+    "empirical_fifth_deriv_lower_right": 8520.492741999946,
+    "empirical_fifth_deriv_upper_left": -8507.750230421681,
+    "formal_fifth_deriv_magnitude": 8541.36297376093,
+    "lower_jump_rel_error": 0.0024434310806246565,
+    "upper_jump_rel_error": 0.003935290356176976
+  },
+  "radial_mlp_rmsnorm_scaling": {
+    "H=1": {
+      "hidden_layers_H": 1,
+      "max_abs_d2_radial_norm_true": 16.85380230437911,
+      "peak_r_radial_norm_true": 5.649852135328463,
+      "peak_u_radial_norm_true": 0.05835797744525621,
+      "max_abs_d2_post_u4_compensated": 3.415477777145446,
+      "peak_u_post_u4_compensated": 0.3582732224705442,
+      "max_abs_d2_radial_norm_false": 0.6418476861114185,
+      "amplification_vs_norm_false": 26.258258258258255
+    },
+    "H=2": {
+      "hidden_layers_H": 2,
+      "max_abs_d2_radial_norm_true": 1773.951356180229,
+      "peak_r_radial_norm_true": 5.937817724902509,
+      "peak_u_radial_norm_true": 0.01036371251624857,
+      "max_abs_d2_post_u4_compensated": 3.546545773108138,
+      "peak_u_post_u4_compensated": 0.49692328102909183,
+      "max_abs_d2_radial_norm_false": 0.08384496800554565,
+      "amplification_vs_norm_false": 21157.51724137931
+    },
+    "H=3": {
+      "hidden_layers_H": 3,
+      "max_abs_d2_radial_norm_true": 21147.296876596512,
+      "peak_r_radial_norm_true": 5.9912118531879015,
+      "peak_u_radial_norm_true": 0.0014646911353498036,
+      "max_abs_d2_post_u4_compensated": 4.679898444079652,
+      "peak_u_post_u4_compensated": 0.3089431025364428,
+      "max_abs_d2_radial_norm_false": 0.10793834961633464,
+      "amplification_vs_norm_false": 195920.14285714284
+    }
+  },
+  "dpa4_vs_dpa4c_dimer_and_nve": {
+    "DPA4_v1.0_edge_norm_True_H1": {
+      "dim_out": 8,
+      "max_abs_d2E_dr2": 840.6123019888412,
+      "near_cutoff_max_abs_d2E_dr2": 840.6123019888412,
+      "peak_r_angstrom": 5.928867472889669,
+      "peak_u": 0.011855421185055144,
+      "nve_cutoff_transit": {
+        "n_steps": 320,
+        "dt": 0.015,
+        "cutoff_crossings": 3,
+        "r_min_angstrom": 5.85999999853753,
+        "r_max_angstrom": 6.389943231358608,
+        "max_abs_total_energy_drift": 0.0009828704698334884
+      }
+    },
+    "DPA4_v1.0_edge_norm_True_H2": {
+      "dim_out": 8,
+      "max_abs_d2E_dr2": 14973.275203056246,
+      "near_cutoff_max_abs_d2E_dr2": 14973.275203056246,
+      "peak_r_angstrom": 5.982582705710676,
+      "peak_u": 0.0029028823815538977,
+      "nve_cutoff_transit": {
+        "n_steps": 320,
+        "dt": 0.015,
+        "cutoff_crossings": 2,
+        "r_min_angstrom": 5.849135819185399,
+        "r_max_angstrom": 6.404552520030593,
+        "max_abs_total_energy_drift": 0.025604122601594587
+      }
+    },
+    "DPA4_v1.5_edge_norm_True_H1": {
+      "dim_out": 8,
+      "max_abs_d2E_dr2": 8.17068634972884,
+      "near_cutoff_max_abs_d2E_dr2": 0.0034416913763379853,
+      "peak_r_angstrom": 4.612790830557319,
+      "peak_u": 0.23120152824044674,
+      "nve_cutoff_transit": {
+        "n_steps": 320,
+        "dt": 0.015,
+        "cutoff_crossings": 2,
+        "r_min_angstrom": 5.86,
+        "r_max_angstrom": 6.1399997077467106,
+        "max_abs_total_energy_drift": 2.20494410052563e-06
+      }
+    },
+    "DPA4_v1.5_edge_norm_False_H1": {
+      "dim_out": 8,
+      "max_abs_d2E_dr2": 0.025146551507759796,
+      "near_cutoff_max_abs_d2E_dr2": 0.0006106226635438361,
+      "peak_r_angstrom": 4.5,
+      "peak_u": 0.25,
+      "nve_cutoff_transit": {
+        "n_steps": 320,
+        "dt": 0.015,
+        "cutoff_crossings": 2,
+        "r_min_angstrom": 5.86,
+        "r_max_angstrom": 6.139999725606376,
+        "max_abs_total_energy_drift": 2.2049427110260034e-06
+      }
+    },
+    "DPA4C_external_C3_envelope": {
+      "dim_out": 144,
+      "max_abs_d2E_dr2": 0.1553202011450594,
+      "near_cutoff_max_abs_d2E_dr2": 0.024147350785597155,
+      "peak_r_angstrom": 4.5,
+      "peak_u": 0.25,
+      "nve_cutoff_transit": {
+        "n_steps": 320,
+        "dt": 0.015,
+        "cutoff_crossings": 2,
+        "r_min_angstrom": 5.86,
+        "r_max_angstrom": 6.140009676339266,
+        "max_abs_total_energy_drift": 2.2055597818648742e-06
+      }
+    }
+  },
+  "dpa4c_regularized_geometry": {
+    "dpa4c_eps": 1e-07,
+    "finite_on_coincident_zero_pad": true,
+    "origin_gradient_max_abs": 0.0,
+    "min_nbor_dist": 0.85,
+    "max_empirical_dist_bias": 5.882352941176449e-15,
+    "min_empirical_dist_bias": 8.333333333333332e-16,
+    "max_float64_subtracted_bias": 5.88418203051333e-15,
+    "formal_dist_bias_upper_bound": 5.88235294117647e-15,
+    "bias_bound_satisfied": true,
+    "max_o3_invariance_abs_diff": 5.551115123125783e-17
+  }
+}
