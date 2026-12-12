@@ -1075,16 +1075,18 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
             linestyle=ls,
             label=(
                 f"{lbl}\n($D_{{\\mathrm{{Li}}}}={d_li:.2f}$, "
-                f"drift {dr:+.1f} meV/ns, ovf {ovf:.0f}%)"
+                f"drift {dr:+.2f} meV/ns, ovf {ovf:.0f}%)"
             ),
         )
+    ax.set_yscale("symlog", linthresh=10.0)
+    ax.set_ylim(0.0, 4.0e4)
     ax.set_title(
         "(d) 1.00 ns 700 K Superionic $\\mathrm{Li_3YCl_6}$ $\\mathrm{Li}^+$ MSD & Overflow"
     )
     ax.set_xlabel("LAMMPS simulation time $t$ (ns)")
     ax.set_ylabel("Unwrapped $\\mathrm{Li}^+$ MSD $\\langle |\\Delta \\mathbf{r}|^2 \\rangle$ (Å²)")
-    ax.grid(True, alpha=0.25)
-    ax.legend(loc="upper left", framealpha=0.92, fontsize=6.7)
+    ax.grid(True, which="both", alpha=0.25)
+    ax.legend(loc="upper left", framealpha=0.92, fontsize=6.6)
 
     _save_fig(fig, out_dir, "v2_fig6_rtx5090_1ns_lammps_observables")
 
