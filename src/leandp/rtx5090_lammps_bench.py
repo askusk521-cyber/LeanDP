@@ -646,7 +646,7 @@ def _export_dpa4c_pt2_variants(
         subprocess.run(
             [
                 _find_dp_binary(),
-                "--pt",
+                "--pt-expt",
                 "freeze",
                 "-c",
                 str(pt_checkpoint),
@@ -1045,7 +1045,15 @@ def run_task_6stack_parity_and_dissociation(
             tmp_pt2 = td / f"scan_{ckpt_path.stem}_{toggle_edge_norm}.pt2"
             if toggle_edge_norm is None:
                 subprocess.run(
-                    [_find_dp_binary(), "--pt", "freeze", "-c", str(ckpt_path), "-o", str(tmp_pt2)],
+                    [
+                        _find_dp_binary(),
+                        "--pt-expt",
+                        "freeze",
+                        "-c",
+                        str(ckpt_path),
+                        "-o",
+                        str(tmp_pt2),
+                    ],
                     check=True,
                     capture_output=True,
                 )
