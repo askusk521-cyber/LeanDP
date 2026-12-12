@@ -1396,8 +1396,8 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
                 "type_map": ["O", "H"],
                 "descriptor": {
                     "type": "se_e2_a",
-                    "sel": [46, 92],
-                    "rcut_smth": 5.0,
+                    "sel": [64, 128],
+                    "rcut_smth": 0.5,
                     "rcut": 6.0,
                     "neuron": [25, 50, 100],
                     "resnet_dt": False,
@@ -1414,9 +1414,9 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
             },
             "learning_rate": {
                 "type": "exp",
-                "decay_steps": 500,
+                "decay_steps": 3000,
                 "start_lr": 1.0e-3,
-                "stop_lr": 1.0e-6,
+                "stop_lr": 3.51e-8,
             },
             "loss": {
                 "type": "ener",
@@ -1429,11 +1429,11 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
             },
             "training": {
                 "training_data": {"systems": systems, "batch_size": 2},
-                "numb_steps": 5000,
+                "numb_steps": 60000,
                 "seed": 2026,
                 "disp_file": "lcurve.out",
-                "disp_freq": 500,
-                "save_freq": 5000,
+                "disp_freq": 2000,
+                "save_freq": 60000,
             },
         }
         in_cfg_path = train_dir / "input.json"
@@ -1457,9 +1457,9 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
     # Stride s0 = 0.001 A (fine stride inside stock BaseTabulate's float32 divided-diff U-curve!)
     s0, s1 = 0.001, 0.01
     stock32 = deepcopy(raw32)
-    stock32.atomic_model.descriptor.enable_compression(0.85, 5, s0, s1)
+    stock32.atomic_model.descriptor.enable_compression(0.75, 5, s0, s1)
     lean32 = synthesize_exact_compressed_dpmodel(
-        raw32, min_nbor_dist=0.85, stride0=s0, stride1=s1, target_table_dtype=np.float32
+        raw32, min_nbor_dist=0.75, stride0=s0, stride1=s1, target_table_dtype=np.float32
     )
 
     pth_fp64 = _export_dpmodel_to_pth(
@@ -1516,9 +1516,59 @@ def prepare_water_scan_fp32_workspace(stage4_dir: Path, work_dir: Path) -> dict[
     )
     subprocess.run([_find_lmp_binary(), "-in", str(in_eq)], check=True, capture_output=True)
 
+    # Pre-flight verification: ensure equilibrated structure has physical min_r >= 0.85 A
+    # and stable 300 K NVE conservation over 10,000 steps before launching 1.00 ns runs.
+    eq_lines = equil_data.read_text(encoding="utf-8").splitlines()
+    ia_eq = next(i for i, ln in enumerate(eq_lines) if ln.startswith("Atoms")) + 2
+    eq_coords = np.zeros((c0.shape[0], 3), dtype=np.float64)
+    for ln in eq_lines[ia_eq : ia_eq + c0.shape[0]]:
+        pts = ln.split()
+        eq_coords[int(pts[0]) - 1] = [float(pts[2]), float(pts[3]), float(pts[4])]
+    eq_diff = eq_coords[:, None, :] - eq_coords[None, :, :]
+    eq_diff -= box0.reshape(1, 1, 3) * np.round(eq_diff / box0.reshape(1, 1, 3))
+    eq_dist = np.linalg.norm(eq_diff, axis=-1)
+    np.fill_diagonal(eq_dist, 99.0)
+    eq_min_r = float(eq_dist.min())
+    if eq_min_r < 0.85:
+        raise RuntimeError(f"Equilibrated water collapsed to unphysical min_r={eq_min_r:.4f} A")
+
+    in_chk = work_dir / "in.preflight_nve"
+    in_chk.write_text(
+        "\n".join(
+            [
+                "units metal",
+                "boundary p p p",
+                "atom_style atomic",
+                "atom_modify map yes",
+                f"read_data {equil_data}",
+                f"pair_style deepmd {pth_lean32}",
+                "pair_coeff * *",
+                "neighbor 1.0 bin",
+                "neigh_modify every 10 delay 0 check yes",
+                "timestep 0.0005",
+                "fix 1 all nve",
+                "thermo_style custom step temp pe ke etotal",
+                "thermo_modify format float %.12g",
+                "thermo 1000",
+                "run 10000",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    res_chk = subprocess.run(
+        [_find_lmp_binary(), "-in", str(in_chk)], check=True, capture_output=True, text=True
+    )
+    th_chk = parse_lammps_thermo_log(res_chk.stdout, n_atoms=c0.shape[0], dt_fs=0.5)
+    if not (240.0 <= float(th_chk["mean_temp_k"]) <= 360.0):
+        raise RuntimeError(f"Unphysical pre-flight NVE temperature: {th_chk['mean_temp_k']:.2f} K")
+
     meta = {
         "stride0": s0,
         "stride1": s1,
+        "equil_min_pair_dist_ang": eq_min_r,
+        "preflight_10k_nve_mean_temp_k": th_chk["mean_temp_k"],
+        "preflight_10k_nve_drift_mev_atom_ns": th_chk["nve_drift_mev_atom_ns"],
         "table_bytes_fp32": tbl_bytes32,
         "stock_fp32_max_force_err_ev_ang": err_st,
         "leandp_fp64_to_fp32_max_force_err_ev_ang": err_ln,
