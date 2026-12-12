@@ -944,8 +944,10 @@ def run_task_6stack_parity_and_dissociation(
 
         # DPA-4c 9-manifold & Mega-Kernel cross-stack verification (`dpmodel`, `pt_expt`, `lmp`)
         dpa4c_neo_pt = stage4_dir / "models" / "DPA4C-Neo-OMol25-100M-v20260820.pt"
+        cached_neo_dir = stage4_dir / "work" / "water_dpa4c" / "neo"
+        neo_export_dir = cached_neo_dir if cached_neo_dir.is_dir() else (td / "dpa4c_neo")
         neo_pt2_info = _export_dpa4c_pt2_variants(
-            dpa4c_neo_pt, td / "dpa4c_neo", "dpa4c_neo", leandp_stride=0.025
+            dpa4c_neo_pt, neo_export_dir, "dpa4c_neo", leandp_stride=0.025
         )
         dpa4c_dp, dpa4c_params = load_dpa4c_dpmodel(dpa4c_neo_pt)
         dpa4c_tmap = list(dpa4c_params["type_map"])
@@ -1729,30 +1731,41 @@ def run_task_water_dpa4c_variant(
 # ---------------------------------------------------------------------------
 
 
-def run_task_lyc_superionic_1ns(
-    stage4_dir: Path,
-    work_dir: Path,
-    output_json: Path,
-    *,
-    nve_steps: int = 1000000,
-) -> dict[str, Any]:
-    """Run 700 K superionic `Li3YCl6` (`1.00 ns = 1,000,000` steps at `dt=1.0 fs`) LAMMPS audit."""
+def prepare_lyc_superionic_workspace(stage4_dir: Path, work_dir: Path) -> dict[str, Any]:
+    """Prepare 700 K superionic `Li3YCl6` models (published, overflow sel=22, safe sel=50)."""
     from deepmd.entrypoints.convert_backend import convert_backend
+    from deepmd.infer import DeepPot
 
-    hw = _detect_hardware_provenance()
     work_dir.mkdir(parents=True, exist_ok=True)
+    meta_path = work_dir / "lyc_prep_meta.json"
+    if meta_path.is_file():
+        return json.loads(meta_path.read_text(encoding="utf-8"))
+
     lyc_pb = stage4_dir / "models" / "LYC1_pure.pb"
-    lyc_m64, lyc_cfg, _ = rehydrate_tf_pb_to_dpmodel(lyc_pb)
+    lyc_m64, _lyc_cfg, _ = rehydrate_tf_pb_to_dpmodel(lyc_pb)
     tmap = ["Cl", "Li", "Y"]
 
-    # 1. Static SPEC-07 audit: what happens if a user naively widens `sel=[25,25,25] -> [50,50,50]`
-    # on `LYC1_pure.pb` where `set_davg_zero=False` (`davg[:, :, 0] != 0`)?
     c_lyc, t_lyc, cell_lyc = make_li3ycl6_orthorhombic_supercell(2, 1, 2)
     box_lyc = np.diag(cell_lyc)
-    e_lyc_ref, f_lyc_ref, v_lyc_ref = eval_dpmodel_conservative(lyc_m64, c_lyc, t_lyc, cell_lyc)
+    _e_lyc_ref, f_lyc_ref, v_lyc_ref = eval_dpmodel_conservative(lyc_m64, c_lyc, t_lyc, cell_lyc)
     virial_asym_fro = float(np.linalg.norm(v_lyc_ref - v_lyc_ref.T))
 
-    # Build stock fp32 divided-difference vs LeanDP fp64->fp32 Horner `.pth` from `lyc_m64`
+    # Export lossless CUDA `.pth` rehydration of published `LYC1_pure.pb` (`sel=[25,25,25]`,
+    # `set_davg_zero=False`, exact published `TabulateFusionSeA` spline tables) and verify
+    # exact single-point LAMMPS parity against `LYC1_pure.pb`!
+    pth_pub25 = work_dir / "lyc_published_rehydrated_sel25.pth"
+    if not pth_pub25.is_file():
+        _export_dpmodel_to_pth(lyc_m64, pth_pub25, precision="float64")
+    e_pb_lmp, f_pb_lmp, _ = eval_lammps_single_point(
+        lyc_pb, c_lyc, t_lyc, cell_lyc, tmap, work_dir=work_dir
+    )
+    e_pth_lmp, f_pth_lmp, _ = eval_lammps_single_point(
+        pth_pub25, c_lyc, t_lyc, cell_lyc, tmap, work_dir=work_dir
+    )
+    pb_vs_pth_e_diff = float(abs(e_pb_lmp - e_pth_lmp))
+    pb_vs_pth_f_diff = float(np.max(np.linalg.norm(f_pb_lmp - f_pth_lmp, axis=-1)))
+
+    # Build stock fp32 divided-difference vs LeanDP fp64->fp32 Horner from `lyc_m64`
     lyc_lean32 = convert_dpmodel_to_native_float32(lyc_m64)
     lyc_lean32.atomic_model.descriptor.compress = True
     lyc_lean32.atomic_model.descriptor.compress_data = [
@@ -1783,13 +1796,13 @@ def run_task_lyc_superionic_1ns(
     lyc_st32_err = float(np.max(np.linalg.norm(f_lyc_st32 - f_lyc_ref, axis=-1)))
     lyc_ln32_err = float(np.max(np.linalg.norm(f_lyc_ln32 - f_lyc_ref, axis=-1)))
 
-    # Export `LYC1_pure.pb` & 700 K equilibration in native LAMMPS
     init_data = work_dir / "lyc_init.data"
     equil_700k = work_dir / "lyc_equil_700k.data"
     harvest_dump = work_dir / "lyc_700k_harvest.lammpstrj"
-    write_lammps_atomic_data(init_data, c_lyc, t_lyc, box_lyc, tmap)
+    if not init_data.is_file():
+        write_lammps_atomic_data(init_data, c_lyc, t_lyc, box_lyc, tmap)
 
-    if not equil_700k.is_file():
+    if not equil_700k.is_file() or not harvest_dump.is_file():
         in_eq = work_dir / "in.lyc_equil"
         in_eq.write_text(
             "\n".join(
@@ -1799,7 +1812,7 @@ def run_task_lyc_superionic_1ns(
                     "atom_style atomic",
                     "atom_modify map yes",
                     f"read_data {init_data}",
-                    f"pair_style deepmd {lyc_pb}",
+                    f"pair_style deepmd {pth_pub25}",
                     "pair_coeff * *",
                     "neighbor 1.0 bin",
                     "minimize 1.0e-5 1.0e-7 300 3000",
@@ -1821,146 +1834,192 @@ def run_task_lyc_superionic_1ns(
         )
         subprocess.run([_find_lmp_binary(), "-in", str(in_eq)], check=True, capture_output=True)
 
-    # Train a controlled `set_davg_zero=True` `Li3YCl6` potential on `LYC1_pure.pb`-labeled 700 K
-    # frames so we can isolate pure `sel=[22,22,22]` sorting overflow vs `sel=[50,50,50]` safe cap!
-    from deepmd.infer import DeepPot
-
-    pot_lyc_pb = DeepPot(str(lyc_pb))
-    _, box_h, at_h, ucoords_h = parse_lammps_custom_dump(harvest_dump)
-    n_frames_h = ucoords_h.shape[0]
-    ds_dir = work_dir / "lyc_train_data" / "sys_0"
-    set_dir = ds_dir / "set.000"
-    set_dir.mkdir(parents=True, exist_ok=True)
-    (ds_dir / "type_map.raw").write_text("Cl\nLi\nY\n", encoding="utf-8")
-    np.savetxt(ds_dir / "type.raw", at_h, fmt="%d")
-    coords_ds = np.empty((n_frames_h, 240 * 3), dtype=np.float64)
-    forces_ds = np.empty((n_frames_h, 240 * 3), dtype=np.float64)
-    ener_ds = np.empty((n_frames_h,), dtype=np.float64)
-    boxes_ds = np.tile(np.diag(box_h).reshape(1, 9), (n_frames_h, 1))
-    for fi in range(n_frames_h):
-        w_c = np.mod(ucoords_h[fi], box_h)
-        eb, fb, _ = pot_lyc_pb.eval(w_c.reshape(1, -1), boxes_ds[fi : fi + 1], at_h.tolist())
-        coords_ds[fi] = w_c.reshape(-1)
-        forces_ds[fi] = np.asarray(fb, dtype=np.float64).reshape(-1)
-        ener_ds[fi] = float(np.asarray(eb).reshape(-1)[0])
-    np.save(set_dir / "coord.npy", coords_ds)
-    np.save(set_dir / "force.npy", forces_ds)
-    np.save(set_dir / "energy.npy", ener_ds)
-    np.save(set_dir / "box.npy", boxes_ds)
-
-    tr_lyc_dir = work_dir / "train_lyc_davg0"
-    tr_lyc_dir.mkdir(parents=True, exist_ok=True)
-    lyc_in_json = {
-        "model": {
-            "type_map": tmap,
-            "descriptor": {
-                "type": "se_e2_a",
-                "sel": [50, 50, 50],
-                "rcut_smth": 5.5,
-                "rcut": 6.0,
-                "neuron": [25, 50, 100],
-                "resnet_dt": False,
-                "axis_neuron": 16,
-                "set_davg_zero": True,
-                "seed": 2026,
-            },
-            "fitting_net": {"neuron": [120, 120, 120], "resnet_dt": True, "seed": 2026},
-        },
-        "learning_rate": {
-            "type": "exp",
-            "decay_steps": 400,
-            "start_lr": 1.0e-3,
-            "stop_lr": 2.0e-6,
-        },
-        "loss": {
-            "type": "ener",
-            "start_pref_e": 0.02,
-            "limit_pref_e": 1.0,
-            "start_pref_f": 1000.0,
-            "limit_pref_f": 1.0,
-            "start_pref_v": 0.0,
-            "limit_pref_v": 0.0,
-        },
-        "training": {
-            "training_data": {"systems": [str(ds_dir)], "batch_size": 2},
-            "numb_steps": 3000,
-            "seed": 2026,
-            "disp_file": "lcurve.out",
-            "disp_freq": 500,
-            "save_freq": 3000,
-        },
-    }
-    (tr_lyc_dir / "input.json").write_text(json.dumps(lyc_in_json, indent=2), encoding="utf-8")
-    subprocess.run(
-        [_find_dp_binary(), "--pt", "train", "input.json"], cwd=str(tr_lyc_dir), check=True
-    )
-    lyc_davg0_pth = tr_lyc_dir / "lyc_davg0_raw.pth"
-    subprocess.run(
-        [_find_dp_binary(), "--pt", "freeze", "-o", str(lyc_davg0_pth)],
-        cwd=str(tr_lyc_dir),
-        check=True,
-    )
     lyc_davg0_dp = work_dir / "lyc_davg0.dp"
-    convert_backend(INPUT=str(lyc_davg0_pth), OUTPUT=str(lyc_davg0_dp))
+    if not lyc_davg0_dp.is_file():
+        pot_lyc_pb = DeepPot(str(lyc_pb))
+        _, box_h, at_h, ucoords_h = parse_lammps_custom_dump(harvest_dump)
+        n_frames_h = ucoords_h.shape[0]
+        ds_dir = work_dir / "lyc_train_data" / "sys_0"
+        set_dir = ds_dir / "set.000"
+        set_dir.mkdir(parents=True, exist_ok=True)
+        (ds_dir / "type_map.raw").write_text("Cl\nLi\nY\n", encoding="utf-8")
+        np.savetxt(ds_dir / "type.raw", at_h, fmt="%d")
+        coords_ds = np.empty((n_frames_h, 240 * 3), dtype=np.float64)
+        forces_ds = np.empty((n_frames_h, 240 * 3), dtype=np.float64)
+        ener_ds = np.empty((n_frames_h,), dtype=np.float64)
+        boxes_ds = np.tile(np.diag(box_h).reshape(1, 9), (n_frames_h, 1))
+        for fi in range(n_frames_h):
+            w_c = np.mod(ucoords_h[fi], box_h)
+            eb, fb, _ = pot_lyc_pb.eval(w_c.reshape(1, -1), boxes_ds[fi : fi + 1], at_h.tolist())
+            coords_ds[fi] = w_c.reshape(-1)
+            forces_ds[fi] = np.asarray(fb, dtype=np.float64).reshape(-1)
+            ener_ds[fi] = float(np.asarray(eb).reshape(-1)[0])
+        np.save(set_dir / "coord.npy", coords_ds)
+        np.save(set_dir / "force.npy", forces_ds)
+        np.save(set_dir / "energy.npy", ener_ds)
+        np.save(set_dir / "box.npy", boxes_ds)
+
+        tr_lyc_dir = work_dir / "train_lyc_davg0"
+        tr_lyc_dir.mkdir(parents=True, exist_ok=True)
+        lyc_in_json = {
+            "model": {
+                "type_map": tmap,
+                "descriptor": {
+                    "type": "se_e2_a",
+                    "sel": [50, 50, 50],
+                    "rcut_smth": 5.5,
+                    "rcut": 6.0,
+                    "neuron": [25, 50, 100],
+                    "resnet_dt": False,
+                    "axis_neuron": 16,
+                    "set_davg_zero": True,
+                    "seed": 2026,
+                },
+                "fitting_net": {"neuron": [120, 120, 120], "resnet_dt": True, "seed": 2026},
+            },
+            "learning_rate": {
+                "type": "exp",
+                "decay_steps": 400,
+                "start_lr": 1.0e-3,
+                "stop_lr": 2.0e-6,
+            },
+            "loss": {
+                "type": "ener",
+                "start_pref_e": 0.02,
+                "limit_pref_e": 1.0,
+                "start_pref_f": 1000.0,
+                "limit_pref_f": 1.0,
+                "start_pref_v": 0.0,
+                "limit_pref_v": 0.0,
+            },
+            "training": {
+                "training_data": {"systems": [str(ds_dir)], "batch_size": 2},
+                "numb_steps": 3000,
+                "seed": 2026,
+                "disp_file": "lcurve.out",
+                "disp_freq": 500,
+                "save_freq": 3000,
+            },
+        }
+        (tr_lyc_dir / "input.json").write_text(json.dumps(lyc_in_json, indent=2), encoding="utf-8")
+        subprocess.run(
+            [_find_dp_binary(), "--pt", "train", "input.json"], cwd=str(tr_lyc_dir), check=True
+        )
+        lyc_davg0_pth = tr_lyc_dir / "lyc_davg0_raw.pth"
+        subprocess.run(
+            [_find_dp_binary(), "--pt", "freeze", "-o", str(lyc_davg0_pth)],
+            cwd=str(tr_lyc_dir),
+            check=True,
+        )
+        convert_backend(INPUT=str(lyc_davg0_pth), OUTPUT=str(lyc_davg0_dp))
+
     m_safe50 = _rebuild_compat_energy_model_from_dp_file(lyc_davg0_dp)
-
-    # Create identical-weight `sel=[22, 22, 22]` overflowing twin vs `sel=[50, 50, 50]` safe model!
-    # Because `set_davg_zero=True` (`SPEC-07`), below overflow the two models agree to 1e-14 eV/A!
-    ser_ovf = deepcopy(m_safe50.serialize())
-    old_sel = [50, 50, 50]
-    new_sel = [22, 22, 22]
-    ser_ovf["descriptor"]["sel"] = new_sel
-    old_dstd = np.asarray(ser_ovf["descriptor"]["@variables"]["dstd"], dtype=np.float64)
-    old_davg = np.asarray(ser_ovf["descriptor"]["@variables"]["davg"], dtype=np.float64)
-    new_dstd = np.concatenate(
-        [
-            old_dstd[:, 0:22, :],
-            old_dstd[:, 50:72, :],
-            old_dstd[:, 100:122, :],
-        ],
-        axis=1,
-    )
-    new_davg = np.concatenate(
-        [
-            old_davg[:, 0:22, :],
-            old_davg[:, 50:72, :],
-            old_davg[:, 100:122, :],
-        ],
-        axis=1,
-    )
-    ser_ovf["descriptor"]["@variables"]["dstd"] = new_dstd
-    ser_ovf["descriptor"]["@variables"]["davg"] = new_davg
-    m_ovf22 = load_energy_dpmodel(ser_ovf)
-    _ = old_sel
-
-    # Compress both with LeanDP certified fp64->fp32 Horner (`stride0=0.004` certified <= 1e-4 eV/A)
     cert_lyc = recommend_dp_model_stride(m_safe50, target_force_tol=1.0e-4, min_nbor_dist="1.80")
     s0_lyc = float(cert_lyc.stride0)
-    m_safe50_comp = synthesize_exact_compressed_dpmodel(
-        convert_dpmodel_to_native_float32(m_safe50),
-        min_nbor_dist=1.80,
-        stride0=s0_lyc,
-        stride1=s0_lyc * 10.0,
-        target_table_dtype=np.float32,
-    )
-    m_ovf22_comp = synthesize_exact_compressed_dpmodel(
-        convert_dpmodel_to_native_float32(m_ovf22),
-        min_nbor_dist=1.80,
-        stride0=s0_lyc,
-        stride1=s0_lyc * 10.0,
-        target_table_dtype=np.float32,
-    )
-    pth_safe50 = _export_dpmodel_to_pth(
-        m_safe50_comp, work_dir / "lyc_leandp_safe_sel50.pth", precision="float32"
-    )
-    pth_ovf22 = _export_dpmodel_to_pth(
-        m_ovf22_comp, work_dir / "lyc_overflow_sel22.pth", precision="float32"
-    )
 
-    def _run_lyc_nve(model_f: Path, tag: str, sel_caps: list[int]) -> dict[str, Any]:
-        trj_f = work_dir / f"{tag}.lammpstrj"
+    pth_safe50 = work_dir / "lyc_leandp_safe_sel50.pth"
+    pth_ovf22 = work_dir / "lyc_overflow_sel22.pth"
+    if not pth_safe50.is_file() or not pth_ovf22.is_file():
+        ser_ovf = deepcopy(m_safe50.serialize())
+        ser_ovf["descriptor"]["sel"] = [22, 22, 22]
+        old_dstd = np.asarray(ser_ovf["descriptor"]["@variables"]["dstd"], dtype=np.float64)
+        old_davg = np.asarray(ser_ovf["descriptor"]["@variables"]["davg"], dtype=np.float64)
+        ser_ovf["descriptor"]["@variables"]["dstd"] = np.concatenate(
+            [old_dstd[:, 0:22, :], old_dstd[:, 50:72, :], old_dstd[:, 100:122, :]], axis=1
+        )
+        ser_ovf["descriptor"]["@variables"]["davg"] = np.concatenate(
+            [old_davg[:, 0:22, :], old_davg[:, 50:72, :], old_davg[:, 100:122, :]], axis=1
+        )
+        m_ovf22 = load_energy_dpmodel(ser_ovf)
+        m_safe50_comp = synthesize_exact_compressed_dpmodel(
+            convert_dpmodel_to_native_float32(m_safe50),
+            min_nbor_dist=1.80,
+            stride0=s0_lyc,
+            stride1=s0_lyc * 10.0,
+            target_table_dtype=np.float32,
+        )
+        m_ovf22_comp = synthesize_exact_compressed_dpmodel(
+            convert_dpmodel_to_native_float32(m_ovf22),
+            min_nbor_dist=1.80,
+            stride0=s0_lyc,
+            stride1=s0_lyc * 10.0,
+            target_table_dtype=np.float32,
+        )
+        _export_dpmodel_to_pth(m_safe50_comp, pth_safe50, precision="float32")
+        _export_dpmodel_to_pth(m_ovf22_comp, pth_ovf22, precision="float32")
+
+    meta = {
+        "system": "Superionic Halide Solid Electrolyte Li3YCl6 (240 atoms, T=700 K, dt=1.0 fs)",
+        "equil_700k_data": str(equil_700k),
+        "published_lyc1_pure_pb_static_audit": {
+            "type_map": tmap,
+            "trained_sel": [25, 25, 25],
+            "set_davg_zero": False,
+            "virial_antisymmetry_frobenius_ev": virial_asym_fro,
+            "pb_vs_rehydrated_pth_lammps_energy_abs_diff_ev": pb_vs_pth_e_diff,
+            "pb_vs_rehydrated_pth_lammps_max_force_diff_ev_ang": pb_vs_pth_f_diff,
+            "stock_fp32_table_max_force_err_ev_ang": lyc_st32_err,
+            "leandp_fp64_to_fp32_horner_max_force_err_ev_ang": lyc_ln32_err,
+            "fp32_force_precision_gain_factor": lyc_st32_err / max(lyc_ln32_err, 1.0e-30),
+        },
+        "certified_stride0_rational": (
+            f"{cert_lyc.stride0.numerator}/{cert_lyc.stride0.denominator}"
+        ),
+        "certified_force_bound_ev_ang": cert_lyc.certified_force_bound,
+        "models": {
+            "published_sel25": str(pth_pub25),
+            "overflow_sel22": str(pth_ovf22),
+            "leandp_safe_sel50": str(pth_safe50),
+        },
+    }
+    meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    return meta
+
+
+def run_task_lyc_superionic_1ns(
+    stage4_dir: Path,
+    work_dir: Path,
+    output_json: Path,
+    *,
+    variant: str = "all",
+    nve_steps: int = 1000000,
+) -> dict[str, Any]:
+    """Run 700 K superionic `Li3YCl6` (`1.00 ns = 1,000,000` steps at `dt=1.0 fs`) LAMMPS audit."""
+    hw = _detect_hardware_provenance()
+    meta = prepare_lyc_superionic_workspace(stage4_dir, work_dir)
+    if variant == "prep":
+        output_json.parent.mkdir(parents=True, exist_ok=True)
+        output_json.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        return meta
+
+    equil_700k = Path(meta["equil_700k_data"])
+    variant_specs: dict[str, tuple[str, Path, str, list[int]]] = {
+        "published_sel25": (
+            "published_lyc1_pure_pb_sel25",
+            Path(meta["models"]["published_sel25"]),
+            "run_published_sel25",
+            [25, 25, 25],
+        ),
+        "overflow_sel22": (
+            "overflow_corrupted_sel22",
+            Path(meta["models"]["overflow_sel22"]),
+            "run_overflow_sel22",
+            [22, 22, 22],
+        ),
+        "leandp_safe_sel50": (
+            "leandp_safe_sel50_fp32_horner",
+            Path(meta["models"]["leandp_safe_sel50"]),
+            "run_leandp_safe_sel50",
+            [50, 50, 50],
+        ),
+    }
+
+    def _run_lyc_nve(model_f: Path, run_sub: str, sel_caps: list[int]) -> dict[str, Any]:
+        sub_d = work_dir / run_sub
+        sub_d.mkdir(parents=True, exist_ok=True)
+        trj_f = sub_d / f"{run_sub}.lammpstrj"
         trj_f.unlink(missing_ok=True)
-        in_f = work_dir / f"in.{tag}"
+        in_f = sub_d / f"in.{run_sub}"
         thermo_ev = max(10, nve_steps // 2000)
         dump_ev = max(50, nve_steps // 250)
         in_f.write_text(
@@ -1992,7 +2051,9 @@ def run_task_lyc_superionic_1ns(
             [_find_lmp_binary(), "-in", str(in_f)], capture_output=True, text=True
         )
         if r_run.returncode != 0:
-            raise RuntimeError(f"LYC LAMMPS run failed ({tag}):\n{r_run.stderr}\n{r_run.stdout}")
+            raise RuntimeError(
+                f"LYC LAMMPS run failed ({run_sub}):\n{r_run.stderr}\n{r_run.stdout}"
+            )
         th = parse_lammps_thermo_log(r_run.stdout, n_atoms=240, dt_fs=1.0)
         st_d, bx_d, at_d, uc_d = parse_lammps_custom_dump(trj_f)
         msd_li = compute_einstein_msd_diffusivity(st_d, uc_d, at_d, 1, dt_fs=1.0)
@@ -2002,31 +2063,38 @@ def run_task_lyc_superionic_1ns(
         trj_f.unlink(missing_ok=True)
         return {"nve": th, "li_self_diffusion": msd_li, "neighbor_overflow_audit": ovf_stats}
 
-    res_published_pb = _run_lyc_nve(lyc_pb, "published_lyc1_pure_pb_sel25", [25, 25, 25])
-    res_ovf22 = _run_lyc_nve(pth_ovf22, "davg0_overflow_sel22", [22, 22, 22])
-    res_safe50 = _run_lyc_nve(pth_safe50, "davg0_leandp_safe_sel50", [50, 50, 50])
+    if variant in variant_specs:
+        canonical_key, mf, rsub, scaps = variant_specs[variant]
+        res_single = _run_lyc_nve(mf, rsub, scaps)
+        single_out = {
+            "variant": variant,
+            "canonical_key": canonical_key,
+            "hardware": hw,
+            "prep_metadata": meta,
+            "results": res_single,
+        }
+        output_json.parent.mkdir(parents=True, exist_ok=True)
+        output_json.write_text(json.dumps(single_out, indent=2) + "\n", encoding="utf-8")
+        return single_out
+
+    if variant == "merge_lyc":
+        out_dir = output_json.parent
+        trajs: dict[str, Any] = {}
+        for v_short, (canonical_key, _, _, _) in variant_specs.items():
+            part = json.loads((out_dir / f"lyc_{v_short}.json").read_text(encoding="utf-8"))
+            trajs[canonical_key] = part["results"]
+    else:
+        trajs = {
+            ck: _run_lyc_nve(mf, rsub, scaps) for ck, mf, rsub, scaps in variant_specs.values()
+        }
 
     payload = {
-        "system": "Superionic Halide Solid Electrolyte Li3YCl6 (240 atoms, T=700 K, dt=1.0 fs)",
+        "system": meta["system"],
         "hardware": hw,
-        "published_lyc1_pure_pb_static_audit": {
-            "type_map": tmap,
-            "trained_sel": [25, 25, 25],
-            "set_davg_zero": False,
-            "virial_antisymmetry_frobenius_ev": virial_asym_fro,
-            "stock_fp32_table_max_force_err_ev_ang": lyc_st32_err,
-            "leandp_fp64_to_fp32_horner_max_force_err_ev_ang": lyc_ln32_err,
-            "fp32_force_precision_gain_factor": lyc_st32_err / max(lyc_ln32_err, 1.0e-30),
-        },
-        "certified_stride0_rational": (
-            f"{cert_lyc.stride0.numerator}/{cert_lyc.stride0.denominator}"
-        ),
-        "certified_force_bound_ev_ang": cert_lyc.certified_force_bound,
-        "trajectories_1ns_700k": {
-            "published_lyc1_pure_pb_sel25": res_published_pb,
-            "overflow_corrupted_sel22": res_ovf22,
-            "leandp_safe_sel50_fp32_horner": res_safe50,
-        },
+        "published_lyc1_pure_pb_static_audit": meta["published_lyc1_pure_pb_static_audit"],
+        "certified_stride0_rational": meta["certified_stride0_rational"],
+        "certified_force_bound_ev_ang": meta["certified_force_bound_ev_ang"],
+        "trajectories_1ns_700k": trajs,
     }
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -2159,15 +2227,28 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.task == "lyc-1ns":
+        lyc_var = (
+            "all" if args.variant == "prep" and "--variant" not in os.sys.argv else args.variant
+        )
         run_task_lyc_superionic_1ns(
             args.stage4_dir,
             args.work_dir / "lyc_1ns",
             args.output,
+            variant=lyc_var,
             nve_steps=args.nve_steps,
         )
         return 0
     if args.task == "merge":
         mdir = args.merge_dir or args.work_dir
+        lyc_merged = mdir / "lyc_1ns.json"
+        if not lyc_merged.is_file() and (mdir / "lyc_published_sel25.json").is_file():
+            run_task_lyc_superionic_1ns(
+                args.stage4_dir,
+                args.work_dir / "lyc_1ns",
+                lyc_merged,
+                variant="merge_lyc",
+                nve_steps=args.nve_steps,
+            )
         merge_stage4_lammps_manifests(
             mdir / "water_fp64_uncomp.json",
             mdir / "water_stock_fp32.json",
@@ -2175,7 +2256,7 @@ def main(argv: list[str] | None = None) -> int:
             mdir / "dpa4c_uncomp.json",
             mdir / "dpa4c_stock_0p002.json",
             mdir / "dpa4c_leandp_lowrank_0p025.json",
-            mdir / "lyc_1ns.json",
+            lyc_merged,
             args.output,
         )
         return 0
