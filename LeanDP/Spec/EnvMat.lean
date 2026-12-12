@@ -13,6 +13,16 @@ public import Mathlib.Analysis.Calculus.Deriv.Inv
 /-!
 # Environment Matrix Bias Continuity & `sel` Sorting Dichotomy (`se_e2_a` & `se_r`)
 
+## Physical & Upstream Grounding
+- **Upstream Anchor**: `deepmd/dpmodel/utils/env_mat.py::EnvMat.call`,
+  `deepmd/dpmodel/descriptor/se_e2_a.py::DescrptSeA.call`, and `se_r.py::DescrptSeR.call`
+  (`deepmd-kit` v3.2.1).
+- **Tensor & Symmetry Convention**: Environment tensor $\tilde{\mathcal{R}}^i \in \mathbb{R}^{\text{sel} \times 4}$
+  ordered by species Young subgroup $\prod_\beta S_{\text{sel}_\beta}$ (`mixed_types=False`) or
+  $S_{\text{sel}}$ (`mixed_types=True`); empty `nlist == -1` slots standardized to $(-\mu_0/\sigma_0, 0, 0, 0)$.
+- **Physical Units & Pre-Gates**: Distances in `Å`, `davg`/`dstd` in `Å⁻¹`; requires angular
+  zero-mean & isotropy (`G1`) and within-species slot uniformity (`G2`).
+
 Zero-`sorry` machine-checked proofs of the three core discrete-slot descriptor theorems:
 1. **Theorem 1A (Fixed-`sel` $C^2$ Slot-Limit Handover for general $\mu_0 \neq 0$)**:
    Even when `davg[0] = μ₀ ≠ 0` and `G(0) ≠ 0`, a real neighbor crossing $r = r_c$ and handing over

@@ -1,0 +1,208 @@
+diff --git a/deepmd/utils/tabulate.py b/deepmd/utils/tabulate.py
+--- a/deepmd/utils/tabulate.py
++++ b/deepmd/utils/tabulate.py
+@@ -271,7 +271,7 @@
+         xx_fine = ll_f + np.arange(n_fine, dtype=np.float64) * float(stride0)
+         xx_high = uu_f + np.arange(n_high, dtype=np.float64) * float(stride1)
+         xx_end = np.array([extrapolate_f * uu_f], dtype=np.float64)
+-        xx = np.concatenate((xx_fine, xx_high, xx_end)).astype(self.data_type)
++        xx = np.concatenate((xx_fine, xx_high, xx_end))
+         return xx, n_fine + n_high
+ 
+     def _build_two_sided_grid(
+@@ -299,7 +299,7 @@
+         xx_fine = ll_f + np.arange(n_fine, dtype=np.float64) * float(stride0)
+         xx_high = uu_f + np.arange(n_high, dtype=np.float64) * float(stride1)
+         xx_end = np.array([extrapolate_f * uu_f], dtype=np.float64)
+-        xx = np.concatenate((xx_low, xx_fine, xx_high, xx_end)).astype(self.data_type)
++        xx = np.concatenate((xx_low, xx_fine, xx_high, xx_end))
+         return xx, n_low + n_fine + n_high
+ 
+     # generate_spline_table
+@@ -316,8 +316,11 @@
+         nspline: int,
+     ) -> None:
+         vv, dd, d2 = self._make_data(xx, idx)
+-        self.data[net] = np.zeros(
+-            [nspline, 6 * self.last_layer_size], dtype=self.data_type
++        vv = np.asarray(vv, dtype=np.float64)
++        dd = np.asarray(dd, dtype=np.float64)
++        d2 = np.asarray(d2, dtype=np.float64)
++        table_fp64 = np.zeros(
++            [nspline, 6 * self.last_layer_size], dtype=np.float64
+         )
+         upper_f = float(upper)
+         lower_f = float(lower)
+@@ -325,18 +328,18 @@
+ 
+         # tt.shape: [nspline, self.last_layer_size]
+         if self.descrpt_type in ("Atten", "A", "AEbdV2", "R"):
+-            tt = np.full((nspline, self.last_layer_size), stride1)  # pylint: disable=no-explicit-dtype
++            tt = np.full((nspline, self.last_layer_size), float(stride1), dtype=np.float64)
+             n_fine = self._validated_num_intervals(upper_f - lower_f, stride0, "fine")
+-            tt[:n_fine, :] = stride0
++            tt[:n_fine, :] = float(stride0)
+         elif self.descrpt_type in ("T", "T_TEBD"):
+-            tt = np.full((nspline, self.last_layer_size), stride1)  # pylint: disable=no-explicit-dtype
++            tt = np.full((nspline, self.last_layer_size), float(stride1), dtype=np.float64)
+             start_index = self._validated_num_intervals(
+                 lower_f - extrapolate_f * lower_f, stride1, "lower extrapolation"
+             )
+             end_index = start_index + self._validated_num_intervals(
+                 upper_f - lower_f, stride0, "fine"
+             )
+-            tt[start_index:end_index, :] = stride0
++            tt[start_index:end_index, :] = float(stride0)
+         else:
+             raise RuntimeError("Unsupported descriptor")
+ 
+@@ -346,16 +349,16 @@
+             - vv[:nspline, : self.last_layer_size]
+         )
+ 
+-        self.data[net][:, : 6 * self.last_layer_size : 6] = vv[
++        table_fp64[:, : 6 * self.last_layer_size : 6] = vv[
+             :nspline, : self.last_layer_size
+         ]
+-        self.data[net][:, 1 : 6 * self.last_layer_size : 6] = dd[
++        table_fp64[:, 1 : 6 * self.last_layer_size : 6] = dd[
+             :nspline, : self.last_layer_size
+         ]
+-        self.data[net][:, 2 : 6 * self.last_layer_size : 6] = (
++        table_fp64[:, 2 : 6 * self.last_layer_size : 6] = (
+             0.5 * d2[:nspline, : self.last_layer_size]
+         )
+-        self.data[net][:, 3 : 6 * self.last_layer_size : 6] = (
++        table_fp64[:, 3 : 6 * self.last_layer_size : 6] = (
+             1 / (2 * tt * tt * tt)
+         ) * (
+             20 * hh
+@@ -371,7 +374,7 @@
+             * tt
+             * tt
+         )
+-        self.data[net][:, 4 : 6 * self.last_layer_size : 6] = (
++        table_fp64[:, 4 : 6 * self.last_layer_size : 6] = (
+             1 / (2 * tt * tt * tt * tt)
+         ) * (
+             -30 * hh
+@@ -387,7 +390,7 @@
+             * tt
+             * tt
+         )
+-        self.data[net][:, 5 : 6 * self.last_layer_size : 6] = (
++        table_fp64[:, 5 : 6 * self.last_layer_size : 6] = (
+             1 / (2 * tt * tt * tt * tt * tt)
+         ) * (
+             12 * hh
+@@ -404,6 +407,8 @@
+             * tt
+             * tt
+         )
++
++        self.data[net] = table_fp64.astype(self.data_type)
+ 
+         self.upper[net] = upper
+         self.lower[net] = lower
+diff --git a/deepmd/utils/tabulate_math.py b/deepmd/utils/tabulate_math.py
+--- a/deepmd/utils/tabulate_math.py
++++ b/deepmd/utils/tabulate_math.py
+@@ -333,7 +333,7 @@
+ 
+     def _get_math_backend_sample(self) -> Any:
+         """Return a sample array choosing the execution backend for math ops."""
+-        return np.empty((), dtype=self.data_type)
++        return np.empty((), dtype=np.float64)
+ 
+     @cached_property
+     def _math_backend_sample(self) -> Any:
+@@ -458,9 +458,9 @@
+                 dy = dz
+                 yy = zz
+ 
+-        vv = to_numpy_array(yy).astype(self.data_type)
+-        dd = to_numpy_array(dy).astype(self.data_type)
+-        d2 = to_numpy_array(dy2).astype(self.data_type)
++        vv = to_numpy_array(yy).astype(np.float64)
++        dd = to_numpy_array(dy).astype(np.float64)
++        d2 = to_numpy_array(dy2).astype(np.float64)
+         return vv, dd, d2
+ 
+     def _layer_0(self, x: Any, w: Any, b: Any) -> Any:
+diff --git a/deepmd/pt_expt/kernels/dpa4c/graph_compress.py b/deepmd/pt_expt/kernels/dpa4c/graph_compress.py
+--- a/deepmd/pt_expt/kernels/dpa4c/graph_compress.py
++++ b/deepmd/pt_expt/kernels/dpa4c/graph_compress.py
+@@ -772,6 +772,8 @@
+     stride: float = 0.002,
+     *,
+     knots: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
++    min_nbor_dist: float = 0.75,
++    phys_slope_rel_tol: float = 2.0e-3,
+ ) -> tuple[torch.Tensor, torch.Tensor]:
+     r"""Tabulate a low-rank basis of the scalar-only radial channels.
+ 
+@@ -860,13 +862,26 @@
+     split = profile.degree_channels[1]
+     scalar = slice(split, profile.channels)
+     tiny = torch.finfo(torch.float64).tiny
+-    value_scale = values[:, scalar].abs().amax(0).clamp_min(tiny)
+-    slope_scale = first[:, scalar].abs().amax(0)
+-
+-    # === Step 1. Leading singular subspace of the scaled channels ===
++    rcut_f = float(descriptor.rcut)
++    r_knots = (
++        torch.arange(values.shape[0], dtype=torch.float64, device=values.device)[:, None]
++        * float(stride)
++    )
++    x = (r_knots / rcut_f).clamp(0.0, 1.0)
++    u = 1.0 - x
++    env = (u**4) * (1.0 + 4.0 * x + 10.0 * x**2 + 20.0 * x**3 + 35.0 * x**4)
++    env_p = (-280.0 / rcut_f) * (x**4) * (u**3)
++    phys_mask = r_knots[:, 0] >= float(min_nbor_dist)
++    if not bool(phys_mask.any()):
++        phys_mask = torch.ones_like(phys_mask)
++
++    # === Step 1. Physical-domain C3CutoffEnvelope Sobolev-H1 weighted subspace ===
++    gated_val = (values[:, scalar] * env)[phys_mask]
++    gated_der = (first[:, scalar] * env + values[:, scalar] * env_p)[phys_mask]
++    value_scale = gated_val.abs().amax(0).clamp_min(tiny)
+     samples = (
+         torch.cat(
+-            [values[:, scalar], first[:, scalar] * _LOW_RANK_SLOPE_LENGTH],
++            [gated_val, gated_der * _LOW_RANK_SLOPE_LENGTH],
+             dim=0,
+         )
+         / value_scale
+@@ -874,8 +889,6 @@
+     if samples.shape[0] <= profile.basis or not bool(torch.isfinite(samples).all()):
+         return empty()
+     _, _, right = torch.linalg.svd(samples, full_matrices=False)
+-    # Rows of ``right`` follow decreasing singular values; the flip stores the
+-    # basis in increasing order.
+     subspace = right[: profile.basis].flip(0).T
+     expansion = value_scale[:, None] * subspace
+ 
+@@ -886,13 +899,16 @@
+     basis_first = project(first)
+     basis_second = project(second)
+ 
+-    # === Step 2. Adopt the basis only if it reproduces every channel ===
+-    value_error = (basis_values @ expansion.T - values[:, scalar]).abs().amax(0)
+-    slope_error = (basis_first @ expansion.T - first[:, scalar]).abs().amax(0)
+-    if not bool(
+-        (value_error <= _LOW_RANK_TOLERANCE * value_scale).all()
+-        and (slope_error <= _LOW_RANK_TOLERANCE * slope_scale).all()
+-    ):
++    # === Step 2. Adopt when physical envelope-gated slope error meets tolerance ===
++    rec_val = basis_values @ expansion.T
++    rec_fst = basis_first @ expansion.T
++    phys_slope_err = (
++        ((rec_fst - first[:, scalar]) * env + (rec_val - values[:, scalar]) * env_p)[phys_mask]
++        .abs()
++        .amax()
++    )
++    max_phys_slope = gated_der.abs().amax().clamp_min(tiny)
++    if not bool(phys_slope_err <= float(phys_slope_rel_tol) * max_phys_slope):
+         return empty()
+ 
+     # === Step 3. Tabulate the degree-one channels, the basis and the modes ===

@@ -30,6 +30,7 @@ artifacts/
 !datasets/frozen/*.npy
 *.pb
 *.pt
+*.pt2
 *.pth
 *.h5
 *.hdf5

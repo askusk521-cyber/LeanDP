@@ -10,13 +10,22 @@ rev = "v4.36.0"
 [[require]]
 name = "LeanCert"
 git = "https://github.com/alerad/leancert.git"
-rev = "main"
+rev = "fe6aa4903b16e9b27209deac8a64302abd62e030"
 
 [[lean_lib]]
 name = "LeanDP"
 roots = ["LeanDP"]
 precompileModules = false
 
+# Formal soundness & traceability verification targets (`Tests/`).
+# Build explicitly with: `lake build FormalTests`
+[[lean_lib]]
+name = "FormalTests"
+roots = [
+  "Tests.AxiomAudit",
+  "Tests.ReferenceCheck",
+]
+precompileModules = false
 
 [[lean_exe]]
 name = "leandp-cert"

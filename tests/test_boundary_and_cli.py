@@ -7,7 +7,10 @@ from pathlib import Path
 
 import numpy as np
 
-from leandp.boundary import synthesize_boundary_golden_suite
+from leandp.boundary import (
+    synthesize_boundary_golden_suite,
+    synthesize_boundary_golden_suite_v2,
+)
 from leandp.cli import main
 from leandp.spec import DescriptorSpec
 
@@ -62,5 +65,17 @@ def test_cli_subcommands_run_cleanly(tmp_path: Path, capsys: object) -> None:
     assert main(["synth-boundary", "--output", str(out_json)]) == 0
     payload = json.loads(out_json.read_text(encoding="utf-8"))
     assert payload["count"] == 6
+
+    suite_v2 = synthesize_boundary_golden_suite_v2(
+        DescriptorSpec.from_exact(
+            "v2-test", descriptor_type="se_e2_a", rcut="6.0", rcut_smth="5.0", sel=(6,)
+        )
+    )
+    assert len(suite_v2) == 9
+    assert [c.manifold_id for c in suite_v2[6:]] == [
+        "r_near_rc_rmsnorm_eps_layer",
+        "r_eq_contact_clamp_outer",
+        "r_eq_contact_clamp_inner",
+    ]
 
     assert main(["certify-demo", "--tol", "1e-4"]) == 0

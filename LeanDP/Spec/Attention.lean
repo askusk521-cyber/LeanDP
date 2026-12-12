@@ -11,6 +11,14 @@ public import Mathlib.Analysis.SpecialFunctions.ExpDeriv
 /-!
 # Smooth Gated Attention Cutoff & Dense-vs-Graph Softmax Semantics (`dpa1.py`)
 
+## Physical & Upstream Grounding
+- **Upstream Anchor**: `deepmd/dpmodel/descriptor/dpa1.py::DescrptDPA1` &
+  `NeighborGatedAttention` (`call` dense route vs `call_graph` sparse route, `deepmd-kit` v3.2.1).
+- **Tensor & Scaling Convention**: Smooth logit shift `attnw_shift = β = 20` places masked slots at
+  $e^{-20} \approx 2.06 \times 10^{-9}$ in dense Softmax denominators; radial gate $w_m(r) w_n(r)$
+  vanishes to 3rd polynomial order $(r_c - r)^3$ as $r \to r_c^-$.
+- **Physical Units**: Distance $r, r_c$ in `Å`; attention logits and weights $\alpha(r)$ dimensionless.
+
 Zero-`sorry` formalization of two critical attention mechanisms in DeePMD-kit v3 (`DescrptDPA1` /
 `NeighborGatedAttention`):
 1. **Necessary & Sufficient 2nd-Order Derivative Vanishing Condition**:

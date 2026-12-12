@@ -8,7 +8,7 @@
    "rev": "fe6aa4903b16e9b27209deac8a64302abd62e030",
    "name": "LeanCert",
    "manifestFile": "lake-manifest.json",
-   "inputRev": "main",
+   "inputRev": "fe6aa4903b16e9b27209deac8a64302abd62e030",
    "inherited": false,
    "configFile": "lakefile.toml"},
   {"url": "https://github.com/leanprover-community/mathlib4.git",

@@ -14,6 +14,14 @@ public import Mathlib.Data.Fin.VecNotation
 /-!
 # Complete Physical Group Invariances ($E(3)$ & $\prod_\alpha S_{N_\alpha}$) & Conservation Laws
 
+## Physical & Upstream Grounding
+- **Upstream Anchor**: `deepmd/dpmodel/model/make_model.py` & `ener_model.py` (`deepmd-kit` v3.2.1).
+- **Coordinate, Force & Virial Convention**: Active orthogonal action $Q \in O(3)$ on row-vector
+  displacements; conservative atomic force $\mathbf{F}_i = -\nabla_{\mathbf{r}_i} E$ (`eV/Å`);
+  virial tensor $\Xi \in \mathbb{R}^{3 \times 3}$ (`eV`) defined via infinitesimal strain generator
+  satisfying $\Xi^T = \Xi$ under $\mathfrak{so}(3)$ rotational invariance.
+- **Pre-Gates**: Angular zero-mean `davg[..., 1:4] == 0` and isotropy `dstd[..., 1] == dstd[..., 2] == dstd[..., 3] > 0` (`G1`).
+
 Zero-`sorry` machine-checked proofs for `dpmodel` (`se_e2_a`):
 1. **3D Translation Group $\mathbb{R}^3$ Invariance** of periodic lattice-tiled relative vectors;
 2. **Full Orthogonal Group $O(3)$ (Rotations & Reflections) Invariance** of the 4D normalized

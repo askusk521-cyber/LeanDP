@@ -5,12 +5,73 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
-  lint-and-test:
+  lean-formal-and-soundness:
+    name: Lean 4 Proofs, Axiom Audit & Kernel Replay
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Guard - no user axioms, sorry, synthetic holes, or unsafe overrides
+        run: |
+          if find LeanDP Main.lean -name '*.lean' -print0 | xargs -0 grep -nE \
+            '^[[:space:]]*((@\[[^]]*\]|private|protected|noncomputable|unsafe)[[:space:]]+)*axiom[[:space:]]+'; then
+            echo "Found forbidden axiom declaration(s) in LeanDP/ or Main.lean"
+            exit 1
+          fi
+          hits="$(find LeanDP Main.lean -name '*.lean' -print0 | \
+            xargs -0 grep -nE '\bmkSorry\b|\bsorryAx\b|\badmit\b|\bimplemented_by\b|\bcsimp\b|\bnative_decide\b' || true)"
+          if [ -n "$hits" ]; then
+            echo "Found forbidden proof-hole or compiler-trust override(s):"
+            echo "$hits"
+            exit 1
+          fi
+
+      - name: Build LeanDP library and leandp-cert executable
+        uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          use-mathlib-cache: true
+          test: false
+          lint: false
+
+      - name: Run FormalTests (AxiomAudit + ReferenceCheck) and sequential kernel replay
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          lake build FormalTests
+          for mod in LeanDP Main Tests.AxiomAudit Tests.ReferenceCheck; do
+            lake env leanchecker "$mod"
+          done
+
+      - name: Smoke-test compiled leandp-cert self-test and fail-closed rejection
+        run: |
+          ./.lake/build/bin/leandp-cert --self-test | grep -q '"status":"ok"'
+          ./.lake/build/bin/leandp-cert --json '{"mode":"bogus"}' | grep -q '"status":"error"'
+
+      - name: Upload compiled leandp-cert TCB binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: leandp-cert-linux-x86_64
+          path: .lake/build/bin/leandp-cert
+          if-no-files-found: error
+
+  cross-stack-python-and-bridge:
+    name: Python Lint, Read-Only Pytest & Cross-Stack TCB Parity
+    needs: lean-formal-and-soundness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore compiled leandp-cert TCB binary
+        uses: actions/download-artifact@v4
+        with:
+          name: leandp-cert-linux-x86_64
+          path: .lake/build/bin
+
+      - name: Mark leandp-cert executable
+        run: chmod +x .lake/build/bin/leandp-cert
 
       - uses: actions/setup-python@v5
         with:
@@ -21,23 +82,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,dp]"
 
-      - name: Lint with ruff
+      - name: Lint and format check with ruff
         run: |
           ruff check src tests
           ruff format --check src tests
 
-      - name: Run unit tests
+      - name: Run full cross-stack pytest suite
         run: pytest
 
-  lean-build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build LeanDP formal specifications and certificates
-        uses: leanprover/lean-action@v1
-        with:
-          auto-config: false
-          use-mathlib-cache: true
-          test: false
-          lint: false
+      - name: Guard - verify tests caused zero worktree mutations
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "Tests mutated tracked or untracked workspace files:"
+            git status --porcelain
+            exit 1
+          fi

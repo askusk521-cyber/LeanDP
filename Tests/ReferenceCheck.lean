@@ -1,0 +1,55 @@
+/-
+Copyright (c) 2026 LeanDP Contributors. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-/
+module
+
+public import LeanDP
+public import Main
+
+/-!
+# Traceability Interface Guard (`Tests/ReferenceCheck.lean`)
+
+Compile-time `#check` pins for every Lean declaration indexed in `docs/REFERENCES.md`
+(modeled after `LeanCert`'s `DownstreamInterface.lean` and `TorchLean`'s `REFERENCES.md`).
+Renaming or deleting any indexed theorem or TCB entrypoint fails CI immediately.
+-/
+
+public section
+
+#guard_msgs (drop info) in #check LeanDP.Spec.ExtReal.safeForVectorNormPullback_no_nan
+#guard_msgs (drop info) in #check LeanDP.Spec.contDiff_two_splice
+#guard_msgs (drop info) in #check LeanDP.Spec.quinticSwitch_contDiff_two
+#guard_msgs (drop info) in #check LeanDP.Spec.quinticSwitch_not_contDiff_three
+#guard_msgs (drop info) in #check LeanDP.Spec.expSwitchMasked_not_continuousAt_rc
+#guard_msgs (drop info) in #check LeanDP.Spec.radialSlotHandover_contDiffOn_two
+#guard_msgs (drop info) in #check LeanDP.Spec.padded_slot_contraction_zero_of_mu0_zero
+#guard_msgs (drop info) in #check LeanDP.Spec.seE2A_sel_overflow_not_continuousAt
+#guard_msgs (drop info) in #check LeanDP.Spec.gatedAttentionTerm_contDiff_two_iff
+#guard_msgs (drop info) in #check LeanDP.Spec.seE2ADescriptor_orthogonal_invariant
+#guard_msgs (drop info) in #check LeanDP.Spec.virial_symmetric_of_rotational_invariance
+#guard_msgs (drop info) in #check LeanDP.Spec.c3CutoffEnvelope_contDiff_three
+#guard_msgs (drop info) in #check LeanDP.Spec.contactClamp_contDiff_four
+#guard_msgs (drop info) in #check LeanDP.Spec.rmsNorm_envelope_cancellation_trichotomy
+#guard_msgs (drop info) in #check LeanDP.Spec.regularizedDist_E3_and_virial_conservation
+
+#guard_msgs (drop info) in #check LeanDP.Cert.dualStrideJunctionSpline_contDiff_two
+#guard_msgs (drop info) in #check LeanDP.Cert.misalignedTabulate_identity_not_continuousAt
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_peano_bounds
+#guard_msgs (drop info) in #check LeanDP.Cert.sixthDeriv_comp_tanh_mem_dyadic
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_directional_peano_bounds
+#guard_msgs (drop info) in #check LeanDP.Cert.spectralNorm_le_iteratedGram_inf
+#guard_msgs (drop info) in #check LeanDP.Cert.seE2A_subspace_perturbation_bound
+#guard_msgs (drop info) in #check LeanDP.Cert.annulus_delsarte_occupancy_le
+#guard_msgs (drop info) in #check LeanDP.Cert.multiShell_signed_vector_resultant_le
+#guard_msgs (drop info) in #check LeanDP.Cert.subintervalEnvBoundsDyadic_sound
+#guard_msgs (drop info) in #check LeanDP.Cert.certifyDPModelStridesDyadic
+#guard_msgs (drop info) in #check LeanDP.Cert.swigluJet6_mem_dyadic
+#guard_msgs (drop info) in #check LeanDP.Cert.mem_besselRBFJet6TightDyadic
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_twoEndpoint_deriv_perturbation_sharp
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_smoothSubspace_channel_bounds
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHornerFp64ToFp32_error_bounds
+#guard_msgs (drop info) in #check LeanDP.Cert.certifyDPA4CStridesDyadic
+#guard_msgs (drop info) in #check LeanDP.Exe.handleCertifyJson
+
+end

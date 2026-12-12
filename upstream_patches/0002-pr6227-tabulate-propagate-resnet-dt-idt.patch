@@ -1,0 +1,1277 @@
+diff --git a/deepmd/dpmodel/descriptor/dpa1.py b/deepmd/dpmodel/descriptor/dpa1.py
+index 1781728..576855d 100644
+--- a/deepmd/dpmodel/descriptor/dpa1.py
++++ b/deepmd/dpmodel/descriptor/dpa1.py
+@@ -1053,10 +1053,6 @@ class DescrptDPA1(NativeOP, BaseDescriptor):
+             raise ValueError("Compression is already enabled.")
+         if self.se_atten.tebd_input_mode != "strip":
+             raise RuntimeError("Type embedding compression only works in strip mode")
+-        if self.se_atten.resnet_dt:
+-            raise RuntimeError(
+-                "Model compression error: descriptor resnet_dt must be false!"
+-            )
+         for tt in self.se_atten.exclude_types:
+             if (tt[0] not in range(self.se_atten.ntypes)) or (
+                 tt[1] not in range(self.se_atten.ntypes)
+diff --git a/deepmd/pt/model/descriptor/dpa1.py b/deepmd/pt/model/descriptor/dpa1.py
+index e18176e..411d22a 100644
+--- a/deepmd/pt/model/descriptor/dpa1.py
++++ b/deepmd/pt/model/descriptor/dpa1.py
+@@ -641,10 +641,6 @@ class DescrptDPA1(BaseDescriptor, torch.nn.Module):
+         if self.tebd_input_mode != "strip":
+             raise RuntimeError("Type embedding compression only works in strip mode")
+ 
+-        assert not self.se_atten.resnet_dt, (
+-            "Model compression error: descriptor resnet_dt must be false!"
+-        )
+-
+         for tt in self.se_atten.exclude_types:
+             if (tt[0] not in range(self.se_atten.ntypes)) or (
+                 tt[1] not in range(self.se_atten.ntypes)
+diff --git a/deepmd/pt/model/descriptor/dpa2.py b/deepmd/pt/model/descriptor/dpa2.py
+index 2cd95a1..ad99dc9 100644
+--- a/deepmd/pt/model/descriptor/dpa2.py
++++ b/deepmd/pt/model/descriptor/dpa2.py
+@@ -918,9 +918,6 @@ class DescrptDPA2(BaseDescriptor, torch.nn.Module):
+         # do some checks before the mocel compression process
+         if self.compress:
+             raise ValueError("Compression is already enabled.")
+-        assert not self.repinit.resnet_dt, (
+-            "Model compression error: repinit resnet_dt must be false!"
+-        )
+         for tt in self.repinit.exclude_types:
+             if (tt[0] not in range(self.repinit.ntypes)) or (
+                 tt[1] not in range(self.repinit.ntypes)
+diff --git a/deepmd/pt/model/descriptor/se_t_tebd.py b/deepmd/pt/model/descriptor/se_t_tebd.py
+index 0c6aaac..d17c39d 100644
+--- a/deepmd/pt/model/descriptor/se_t_tebd.py
++++ b/deepmd/pt/model/descriptor/se_t_tebd.py
+@@ -582,9 +582,6 @@ class DescrptSeTTebd(BaseDescriptor, torch.nn.Module):
+         # do some checks before the model compression process
+         if self.compress:
+             raise ValueError("Compression is already enabled.")
+-        assert not self.se_ttebd.resnet_dt, (
+-            "Model compression error: descriptor resnet_dt must be false!"
+-        )
+         if self.tebd_input_mode != "strip":
+             raise RuntimeError("Cannot compress model when tebd_input_mode != 'strip'")
+         for tt in self.se_ttebd.exclude_types:
+diff --git a/deepmd/pt_expt/descriptor/dpa1.py b/deepmd/pt_expt/descriptor/dpa1.py
+index b0e9d84..f9371e9 100644
+--- a/deepmd/pt_expt/descriptor/dpa1.py
++++ b/deepmd/pt_expt/descriptor/dpa1.py
+@@ -465,10 +465,6 @@ class DescrptDPA1(DescrptDPA1DP):
+             raise ValueError("Compression is already enabled.")
+         if self.se_atten.tebd_input_mode != "strip":
+             raise RuntimeError("Type embedding compression only works in strip mode")
+-        if self.se_atten.resnet_dt:
+-            raise RuntimeError(
+-                "Model compression error: descriptor resnet_dt must be false!"
+-            )
+ 
+         data = self.serialize()
+         self.table = DPTabulate(
+diff --git a/deepmd/pt_expt/descriptor/dpa2.py b/deepmd/pt_expt/descriptor/dpa2.py
+index 46bc774..48b250e 100644
+--- a/deepmd/pt_expt/descriptor/dpa2.py
++++ b/deepmd/pt_expt/descriptor/dpa2.py
+@@ -169,10 +169,6 @@ class DescrptDPA2(DescrptDPA2DP):
+ 
+         if self.compress:
+             raise ValueError("Compression is already enabled.")
+-        if self.repinit.resnet_dt:
+-            raise RuntimeError(
+-                "Model compression error: repinit resnet_dt must be false!"
+-            )
+         for tt in self.repinit.exclude_types:
+             if (tt[0] not in range(self.repinit.ntypes)) or (
+                 tt[1] not in range(self.repinit.ntypes)
+diff --git a/deepmd/utils/tabulate_math.py b/deepmd/utils/tabulate_math.py
+index 401840e..9c8d45f 100644
+--- a/deepmd/utils/tabulate_math.py
++++ b/deepmd/utils/tabulate_math.py
+@@ -175,9 +175,14 @@ def unaggregated_dy_dx(
+     dy_dx: Any,
+     ybar: Any,
+     functype: int,
++    idt: Any | None = None,
+ ) -> Any:
+     """First derivative for subsequent layers."""
+-    xp = array_api_compat.array_namespace(z, w, dy_dx, ybar)
++    xp = (
++        array_api_compat.array_namespace(z, w, dy_dx, ybar)
++        if idt is None
++        else array_api_compat.array_namespace(z, w, dy_dx, ybar, idt)
++    )
+     if z.ndim != 2:
+         raise ValueError("z must have 2 dimensions")
+     if w.ndim != 2:
+@@ -195,6 +200,8 @@ def unaggregated_dy_dx(
+     dy_dx = xp.reshape(dy_dx, (length, size))
+     accumulator = xp.matmul(dy_dx, w)
+     dz_drou = grad_ybar_z * accumulator
++    if idt is not None:
++        dz_drou = dz_drou * xp.reshape(idt, (1, width))
+ 
+     if width == size:
+         dz_drou += dy_dx
+@@ -212,9 +219,14 @@ def unaggregated_dy2_dx(
+     dy2_dx: Any,
+     ybar: Any,
+     functype: int,
++    idt: Any | None = None,
+ ) -> Any:
+     """Second derivative for subsequent layers."""
+-    xp = array_api_compat.array_namespace(z, w, dy_dx, dy2_dx, ybar)
++    xp = (
++        array_api_compat.array_namespace(z, w, dy_dx, dy2_dx, ybar)
++        if idt is None
++        else array_api_compat.array_namespace(z, w, dy_dx, dy2_dx, ybar, idt)
++    )
+     if z.ndim != 2:
+         raise ValueError("z must have 2 dimensions")
+     if w.ndim != 2:
+@@ -241,6 +253,8 @@ def unaggregated_dy2_dx(
+     acc2 = xp.matmul(dy_dx, w)
+ 
+     dz_drou = grad_ybar_z * acc1 + gg * acc2 * acc2
++    if idt is not None:
++        dz_drou = dz_drou * xp.reshape(idt, (1, width))
+ 
+     if width == size:
+         dz_drou += dy2_dx
+@@ -312,6 +326,7 @@ class DPTabulate(BaseTabulate):
+ 
+         self.bias = self._get_bias()
+         self.matrix = self._get_matrix()
++        self.idt = self._get_idt()
+ 
+         self.data_type = self._get_data_type()
+         self.last_layer_size = self._get_last_layer_size()
+@@ -350,117 +365,96 @@ class DPTabulate(BaseTabulate):
+         self.bias = None
+         return bias
+ 
++    @cached_property
++    def _idt_backend(self) -> dict[str, list[Any]]:
++        xp = array_api_compat.array_namespace(self._math_backend_sample)
++        idt = {
++            layer: [
++                xp.reshape(self._backend_asarray(value), (1, -1))
++                if value is not None and len(value) != 0
++                else None
++                for value in values
++            ]
++            for layer, values in self.idt.items()
++        }
++        self.idt = None
++        return idt
++
+     def _make_data(self, xx: np.ndarray, idx: int) -> Any:
+         """Forward pass through embedding net with derivative computation."""
+         xp = array_api_compat.array_namespace(self._math_backend_sample)
+         xx = xp.reshape(self._backend_asarray(xx), (-1, 1))
+         for layer in range(self.layer_size):
+-            matrix = self._matrix_backend["layer_" + str(layer + 1)][idx]
+-            bias = self._bias_backend["layer_" + str(layer + 1)][idx]
++            layer_key = "layer_" + str(layer + 1)
++            matrix = self._matrix_backend[layer_key][idx]
++            bias = self._bias_backend[layer_key][idx]
++            idt = self._idt_backend[layer_key][idx]
+             if layer == 0:
+                 xbar = xp.matmul(xx, matrix) + bias
++                act = self._layer_0(xx, matrix, bias)
++                dy_act = unaggregated_dy_dx_s(
++                    act,
++                    matrix,
++                    xbar,
++                    self.functype,
++                )
++                dy2_act = unaggregated_dy2_dx_s(
++                    act,
++                    dy_act,
++                    matrix,
++                    xbar,
++                    self.functype,
++                )
++                if idt is not None:
++                    scaled_act = act * idt
++                    dy_act = dy_act * idt
++                    dy2_act = dy2_act * idt
++                else:
++                    scaled_act = act
+                 if self.neuron[0] == 1:
+-                    yy = self._layer_0(xx, matrix, bias) + xx
+-                    dy = unaggregated_dy_dx_s(
+-                        yy - xx,
+-                        matrix,
+-                        xbar,
+-                        self.functype,
+-                    ) + xp.ones(
++                    yy = scaled_act + xx
++                    dy = dy_act + xp.ones(
+                         (1, 1), dtype=yy.dtype, device=array_api_compat.device(yy)
+                     )
+-                    dy2 = unaggregated_dy2_dx_s(
+-                        yy - xx,
+-                        dy,
+-                        matrix,
+-                        xbar,
+-                        self.functype,
+-                    )
++                    dy2 = dy2_act
+                 elif self.neuron[0] == 2:
+-                    tt, yy = self._layer_1(xx, matrix, bias)
+-                    dy = unaggregated_dy_dx_s(
+-                        yy - tt,
+-                        matrix,
+-                        xbar,
+-                        self.functype,
+-                    ) + xp.ones(
++                    tt = xp.concat([xx, xx], axis=1)
++                    yy = scaled_act + tt
++                    dy = dy_act + xp.ones(
+                         (1, 2), dtype=yy.dtype, device=array_api_compat.device(yy)
+                     )
+-                    dy2 = unaggregated_dy2_dx_s(
+-                        yy - tt,
+-                        dy,
+-                        matrix,
+-                        xbar,
+-                        self.functype,
+-                    )
++                    dy2 = dy2_act
+                 else:
+-                    yy = self._layer_0(xx, matrix, bias)
+-                    dy = unaggregated_dy_dx_s(
+-                        yy,
+-                        matrix,
+-                        xbar,
+-                        self.functype,
+-                    )
+-                    dy2 = unaggregated_dy2_dx_s(
+-                        yy,
+-                        dy,
+-                        matrix,
+-                        xbar,
+-                        self.functype,
+-                    )
++                    yy = scaled_act
++                    dy = dy_act
++                    dy2 = dy2_act
+             else:
+                 ybar = xp.matmul(yy, matrix) + bias
++                act = self._layer_0(yy, matrix, bias)
++                scaled_act = act * idt if idt is not None else act
+                 if self.neuron[layer] == self.neuron[layer - 1]:
+-                    zz = self._layer_0(yy, matrix, bias) + yy
+-                    dz = unaggregated_dy_dx(
+-                        zz - yy,
+-                        matrix,
+-                        dy,
+-                        ybar,
+-                        self.functype,
+-                    )
+-                    dy2 = unaggregated_dy2_dx(
+-                        zz - yy,
+-                        matrix,
+-                        dy,
+-                        dy2,
+-                        ybar,
+-                        self.functype,
+-                    )
++                    zz = scaled_act + yy
+                 elif self.neuron[layer] == 2 * self.neuron[layer - 1]:
+-                    tt, zz = self._layer_1(yy, matrix, bias)
+-                    dz = unaggregated_dy_dx(
+-                        zz - tt,
+-                        matrix,
+-                        dy,
+-                        ybar,
+-                        self.functype,
+-                    )
+-                    dy2 = unaggregated_dy2_dx(
+-                        zz - tt,
+-                        matrix,
+-                        dy,
+-                        dy2,
+-                        ybar,
+-                        self.functype,
+-                    )
++                    zz = scaled_act + xp.concat([yy, yy], axis=1)
+                 else:
+-                    zz = self._layer_0(yy, matrix, bias)
+-                    dz = unaggregated_dy_dx(
+-                        zz,
+-                        matrix,
+-                        dy,
+-                        ybar,
+-                        self.functype,
+-                    )
+-                    dy2 = unaggregated_dy2_dx(
+-                        zz,
+-                        matrix,
+-                        dy,
+-                        dy2,
+-                        ybar,
+-                        self.functype,
+-                    )
++                    zz = scaled_act
++                dz = unaggregated_dy_dx(
++                    act,
++                    matrix,
++                    dy,
++                    ybar,
++                    self.functype,
++                    idt=idt,
++                )
++                dy2 = unaggregated_dy2_dx(
++                    act,
++                    matrix,
++                    dy,
++                    dy2,
++                    ybar,
++                    self.functype,
++                    idt=idt,
++                )
+                 dy = dz
+                 yy = zz
+ 
+@@ -524,72 +518,84 @@ class DPTabulate(BaseTabulate):
+             raise RuntimeError("Unsupported descriptor")
+         return layer_size
+ 
+-    def _get_network_variable(self, var_name: str) -> dict:
+-        """Get network variables (weights or biases) for all layers."""
++    def _get_network_variable(self, var_name: str, optional: bool = False) -> dict:
++        """Get network variables (weights, biases, or timestep idt) for all layers."""
++        empty_excluded: Any = None if optional else np.array([])
+         result = {}
+         for layer in range(1, self.layer_size + 1):
+             result["layer_" + str(layer)] = []
+             if self.descrpt_type == "Atten":
+-                node = self.embedding_net_nodes[0]["layers"][layer - 1]["@variables"][
+-                    var_name
+-                ]
++                vars_d = self.embedding_net_nodes[0]["layers"][layer - 1]["@variables"]
++                node = vars_d.get(var_name) if optional else vars_d[var_name]
+                 result["layer_" + str(layer)].append(node)
+             elif self.descrpt_type == "A":
+                 if self.type_one_side:
+                     for ii in range(self.ntypes):
+                         if not self._all_excluded(ii):
+-                            node = self.embedding_net_nodes[ii]["layers"][layer - 1][
++                            vars_d = self.embedding_net_nodes[ii]["layers"][layer - 1][
+                                 "@variables"
+-                            ][var_name]
++                            ]
++                            node = (
++                                vars_d.get(var_name) if optional else vars_d[var_name]
++                            )
+                             result["layer_" + str(layer)].append(node)
+                         else:
+-                            result["layer_" + str(layer)].append(np.array([]))
++                            result["layer_" + str(layer)].append(empty_excluded)
+                 else:
+                     for ii in range(self.ntypes * self.ntypes):
+                         if (
+                             ii // self.ntypes,
+                             ii % self.ntypes,
+                         ) not in self.exclude_types:
+-                            node = self.embedding_net_nodes[
++                            vars_d = self.embedding_net_nodes[
+                                 (ii % self.ntypes) * self.ntypes + ii // self.ntypes
+-                            ]["layers"][layer - 1]["@variables"][var_name]
++                            ]["layers"][layer - 1]["@variables"]
++                            node = (
++                                vars_d.get(var_name) if optional else vars_d[var_name]
++                            )
+                             result["layer_" + str(layer)].append(node)
+                         else:
+-                            result["layer_" + str(layer)].append(np.array([]))
++                            result["layer_" + str(layer)].append(empty_excluded)
+             elif self.descrpt_type == "T":
+                 for ii in range(self.ntypes):
+                     for jj in range(ii, self.ntypes):
+-                        node = self.embedding_net_nodes[jj * self.ntypes + ii][
++                        vars_d = self.embedding_net_nodes[jj * self.ntypes + ii][
+                             "layers"
+-                        ][layer - 1]["@variables"][var_name]
++                        ][layer - 1]["@variables"]
++                        node = vars_d.get(var_name) if optional else vars_d[var_name]
+                         result["layer_" + str(layer)].append(node)
+             elif self.descrpt_type == "T_TEBD":
+-                node = self.embedding_net_nodes[0]["layers"][layer - 1]["@variables"][
+-                    var_name
+-                ]
++                vars_d = self.embedding_net_nodes[0]["layers"][layer - 1]["@variables"]
++                node = vars_d.get(var_name) if optional else vars_d[var_name]
+                 result["layer_" + str(layer)].append(node)
+             elif self.descrpt_type == "R":
+                 if self.type_one_side:
+                     for ii in range(self.ntypes):
+                         if not self._all_excluded(ii):
+-                            node = self.embedding_net_nodes[ii]["layers"][layer - 1][
++                            vars_d = self.embedding_net_nodes[ii]["layers"][layer - 1][
+                                 "@variables"
+-                            ][var_name]
++                            ]
++                            node = (
++                                vars_d.get(var_name) if optional else vars_d[var_name]
++                            )
+                             result["layer_" + str(layer)].append(node)
+                         else:
+-                            result["layer_" + str(layer)].append(np.array([]))
++                            result["layer_" + str(layer)].append(empty_excluded)
+                 else:
+                     for ii in range(self.ntypes * self.ntypes):
+                         if (
+                             ii // self.ntypes,
+                             ii % self.ntypes,
+                         ) not in self.exclude_types:
+-                            node = self.embedding_net_nodes[
++                            vars_d = self.embedding_net_nodes[
+                                 (ii % self.ntypes) * self.ntypes + ii // self.ntypes
+-                            ]["layers"][layer - 1]["@variables"][var_name]
++                            ]["layers"][layer - 1]["@variables"]
++                            node = (
++                                vars_d.get(var_name) if optional else vars_d[var_name]
++                            )
+                             result["layer_" + str(layer)].append(node)
+                         else:
+-                            result["layer_" + str(layer)].append(np.array([]))
++                            result["layer_" + str(layer)].append(empty_excluded)
+             else:
+                 raise RuntimeError("Unsupported descriptor")
+         return result
+@@ -600,6 +606,9 @@ class DPTabulate(BaseTabulate):
+     def _get_matrix(self) -> Any:
+         return self._get_network_variable("w")
+ 
++    def _get_idt(self) -> Any:
++        return self._get_network_variable("idt", optional=True)
++
+     def _convert_numpy_to_tensor(self) -> None:
+         """No-op: data stays as numpy arrays."""
+         pass
+diff --git a/source/tests/common/dpmodel/test_model_compression_resnet_dt.py b/source/tests/common/dpmodel/test_model_compression_resnet_dt.py
+new file mode 100644
+index 0000000..61e9bd2
+--- /dev/null
++++ b/source/tests/common/dpmodel/test_model_compression_resnet_dt.py
+@@ -0,0 +1,271 @@
++# SPDX-License-Identifier: LGPL-3.0-or-later
++import copy
++import tempfile
++import unittest
++from pathlib import (
++    Path,
++)
++
++import numpy as np
++
++from deepmd.dpmodel.descriptor.dpa1 import (
++    DescrptDPA1,
++)
++from deepmd.dpmodel.descriptor.se_e2_a import (
++    DescrptSeA,
++)
++from deepmd.dpmodel.descriptor.se_r import (
++    DescrptSeR,
++)
++from deepmd.dpmodel.descriptor.se_t import (
++    DescrptSeT,
++)
++from deepmd.dpmodel.descriptor.se_t_tebd import (
++    DescrptSeTTebd,
++)
++from deepmd.dpmodel.entrypoints.compress import (
++    enable_compression,
++)
++from deepmd.dpmodel.model.base_model import (
++    BaseModel,
++)
++from deepmd.dpmodel.model.model import (
++    get_model,
++)
++from deepmd.dpmodel.utils.serialization import (
++    load_dp_model,
++    save_dp_model,
++)
++from deepmd.utils.tabulate_math import (
++    DPTabulate,
++)
++
++
++class TestDPModelCompressionResnetDt(unittest.TestCase):
++    def setUp(self) -> None:
++        self.coord = np.array(
++            [
++                [
++                    [0.0, 0.0, 0.0],
++                    [1.2, 0.1, 0.0],
++                    [0.1, 1.4, 0.0],
++                    [1.5, 1.5, 0.1],
++                ]
++            ],
++            dtype=np.float64,
++        )
++        self.atype = np.array([[0, 0, 1, 1]], dtype=np.int32)
++        self.nlist = np.array([[[1, 2], [0, 2], [0, 3], [0, 2]]], dtype=np.int64)
++
++    def test_se_e2_a_resnet_dt_compression(self) -> None:
++        for neuron in ([1, 2, 4], [2, 4, 8], [8, 16, 32], [8, 8, 8]):
++            for type_one_side, exclude_types in (
++                (True, []),
++                (False, []),
++                (False, [[0, 1]]),
++            ):
++                with self.subTest(
++                    neuron=neuron,
++                    type_one_side=type_one_side,
++                    exclude_types=exclude_types,
++                ):
++                    descriptor = DescrptSeA(
++                        rcut=4.0,
++                        rcut_smth=3.5,
++                        sel=[1, 1],
++                        neuron=neuron,
++                        axis_neuron=2,
++                        resnet_dt=True,
++                        type_one_side=type_one_side,
++                        exclude_types=exclude_types,
++                        precision="float64",
++                        seed=1234,
++                    )
++                    expected = descriptor.call(self.coord, self.atype, self.nlist)
++
++                    compressed = DescrptSeA.deserialize(descriptor.serialize())
++                    compressed.enable_compression(1.0, 5, 0.001, 0.01, -1)
++                    actual = compressed.call(self.coord, self.atype, self.nlist)
++                    reloaded = DescrptSeA.deserialize(
++                        copy.deepcopy(compressed.serialize())
++                    )
++                    reloaded_out = reloaded.call(self.coord, self.atype, self.nlist)
++
++                    for exp_i, act_i, rel_i in zip(
++                        expected, actual, reloaded_out, strict=True
++                    ):
++                        if exp_i is None:
++                            self.assertIsNone(act_i)
++                            self.assertIsNone(rel_i)
++                        else:
++                            np.testing.assert_allclose(
++                                act_i, exp_i, rtol=0.0, atol=1e-10
++                            )
++                            np.testing.assert_allclose(
++                                rel_i, exp_i, rtol=0.0, atol=1e-10
++                            )
++
++    def test_se_r_resnet_dt_compression(self) -> None:
++        for neuron in ([1, 2, 4], [8, 16, 32]):
++            with self.subTest(neuron=neuron):
++                descriptor = DescrptSeR(
++                    rcut=4.0,
++                    rcut_smth=3.5,
++                    sel=[1, 1],
++                    neuron=neuron,
++                    resnet_dt=True,
++                    precision="float64",
++                    seed=1234,
++                )
++                expected = descriptor.call(self.coord, self.atype, self.nlist)
++
++                compressed = DescrptSeR.deserialize(descriptor.serialize())
++                compressed.enable_compression(1.0, 5, 0.001, 0.01, -1)
++                actual = compressed.call(self.coord, self.atype, self.nlist)
++
++                for exp_i, act_i in zip(expected, actual, strict=True):
++                    if exp_i is None:
++                        self.assertIsNone(act_i)
++                    else:
++                        np.testing.assert_allclose(act_i, exp_i, rtol=0.0, atol=1e-10)
++
++    def test_dpa1_resnet_dt_compression(self) -> None:
++        for attn_layer in (0, 1):
++            for type_one_side in (False, True):
++                with self.subTest(attn_layer=attn_layer, type_one_side=type_one_side):
++                    descriptor = DescrptDPA1(
++                        rcut=4.0,
++                        rcut_smth=3.5,
++                        sel=2,
++                        ntypes=2,
++                        neuron=[4, 8, 16],
++                        axis_neuron=2,
++                        tebd_dim=4,
++                        tebd_input_mode="strip",
++                        resnet_dt=True,
++                        type_one_side=type_one_side,
++                        attn_layer=attn_layer,
++                        precision="float64",
++                        seed=1234,
++                    )
++                    expected = descriptor.call(self.coord, self.atype, self.nlist)
++
++                    compressed = DescrptDPA1.deserialize(descriptor.serialize())
++                    compressed.enable_compression(1.0, 5, 0.001, 0.01, -1)
++                    actual = compressed.call(self.coord, self.atype, self.nlist)
++
++                    for exp_i, act_i in zip(expected, actual, strict=True):
++                        if exp_i is None:
++                            self.assertIsNone(act_i)
++                        else:
++                            np.testing.assert_allclose(
++                                act_i, exp_i, rtol=0.0, atol=1e-10
++                            )
++
++    def test_se_e3_and_se_e3_tebd_resnet_dt_tabulate_derivatives(self) -> None:
++        se_t = DescrptSeT(
++            rcut=4.0,
++            rcut_smth=3.5,
++            sel=[1, 1],
++            neuron=[4, 8, 16],
++            resnet_dt=True,
++            precision="float64",
++            seed=1234,
++        )
++        se_t_tebd = DescrptSeTTebd(
++            rcut=4.0,
++            rcut_smth=3.5,
++            sel=2,
++            ntypes=2,
++            neuron=[4, 8, 16],
++            tebd_dim=4,
++            tebd_input_mode="strip",
++            resnet_dt=True,
++            precision="float64",
++            seed=1234,
++        )
++        xx = np.array([-1.2, -0.35, 0.0, 0.45, 1.3], dtype=np.float64)
++        eps1 = 1e-6
++        eps2 = 1e-4
++        for descrpt, net_mod in (
++            (se_t, se_t.embeddings[(0, 0)]),
++            (se_t_tebd, se_t_tebd.se_ttebd.embeddings[0]),
++        ):
++            tab = DPTabulate(
++                descrpt,
++                [4, 8, 16],
++                type_one_side=False,
++                exclude_types=[],
++                activation_fn="tanh",
++            )
++            vv, dd, d2 = tab._make_data(xx, 0)
++            f0 = net_mod.call(xx[:, None])
++            fp1 = net_mod.call((xx + eps1)[:, None])
++            fm1 = net_mod.call((xx - eps1)[:, None])
++            fp2 = net_mod.call((xx + eps2)[:, None])
++            fm2 = net_mod.call((xx - eps2)[:, None])
++            np.testing.assert_allclose(vv, f0, rtol=0.0, atol=1e-12)
++            np.testing.assert_allclose(
++                dd, (fp1 - fm1) / (2.0 * eps1), rtol=1e-7, atol=1e-9
++            )
++            np.testing.assert_allclose(
++                d2, (fp2 - 2.0 * f0 + fm2) / (eps2 * eps2), rtol=1e-6, atol=1e-7
++            )
++
++    def test_dpmodel_compress_entrypoint_with_descriptor_resnet_dt(self) -> None:
++        model_data = {
++            "type": "standard",
++            "type_map": ["O", "H"],
++            "descriptor": {
++                "type": "se_e2_a",
++                "rcut": 4.0,
++                "rcut_smth": 3.5,
++                "sel": [1, 1],
++                "neuron": [8, 16, 32],
++                "axis_neuron": 4,
++                "resnet_dt": True,
++                "type_one_side": True,
++                "precision": "float64",
++                "seed": 1234,
++            },
++            "fitting_net": {
++                "type": "ener",
++                "neuron": [16, 16],
++                "resnet_dt": True,
++                "precision": "float64",
++                "seed": 5678,
++            },
++        }
++        model = get_model(model_data)
++        model.min_nbor_dist = 1.0
++        expected_output = model.call(self.coord, self.atype)
++
++        with tempfile.TemporaryDirectory() as tmpdir:
++            input_file = Path(tmpdir) / "model.dp"
++            output_file = Path(tmpdir) / "model-compressed.dp"
++            save_dp_model(
++                str(input_file),
++                {
++                    "model": model.serialize(),
++                    "model_def_script": model_data,
++                    "min_nbor_dist": 1.0,
++                },
++            )
++            enable_compression(
++                str(input_file),
++                str(output_file),
++                stride=0.001,
++                extrapolate=5,
++                check_frequency=-1,
++            )
++            compressed = load_dp_model(str(output_file))
++            reloaded = BaseModel.deserialize(copy.deepcopy(compressed["model"]))
++            actual_output = reloaded.call(self.coord, self.atype)
++            for key, expected_val in expected_output.items():
++                np.testing.assert_allclose(
++                    actual_output[key], expected_val, rtol=0.0, atol=1e-10
++                )
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/source/tests/common/test_tabulate_math_array_api.py b/source/tests/common/test_tabulate_math_array_api.py
+index 59c1802..49cc3b9 100644
+--- a/source/tests/common/test_tabulate_math_array_api.py
++++ b/source/tests/common/test_tabulate_math_array_api.py
+@@ -94,3 +94,71 @@ class TestTabulateMathArrayAPI(unittest.TestCase):
+             silu_grad_ref,
+             atol=1e-10,
+         )
++
++    def test_chain_rule_helpers_with_idt_match_finite_difference(self) -> None:
++        w0 = np.array([[0.6, -0.4]], dtype=np.float64)
++        b0 = np.array([[0.15, -0.25]], dtype=np.float64)
++        idt0 = np.array([[0.12, 0.08]], dtype=np.float64)
++        w1 = np.array(
++            [[0.3, -0.5, 0.2, 0.4], [-0.2, 0.7, -0.3, 0.1]],
++            dtype=np.float64,
++        )
++        b1 = np.array([[0.05, -0.1, 0.2, -0.05]], dtype=np.float64)
++        idt1 = np.array([[0.09, 0.14, 0.11, 0.07]], dtype=np.float64)
++
++        def forward_two_layer(s_col: np.ndarray) -> np.ndarray:
++            xbar = s_col @ w0 + b0
++            act0 = np.tanh(xbar)
++            y0 = act0 * idt0 + np.concatenate([s_col, s_col], axis=1)
++            ybar = y0 @ w1 + b1
++            act1 = np.tanh(ybar)
++            return act1 * idt1 + np.concatenate([y0, y0], axis=1)
++
++        s_col = np.array([[-0.35], [0.2], [0.85]], dtype=np.float64)
++        xbar = s_col @ w0 + b0
++        act0 = np.tanh(xbar)
++        dy0 = tm.unaggregated_dy_dx_s(act0, w0, xbar, 1) * idt0 + np.ones(
++            (1, 2), dtype=np.float64
++        )
++        dy2_0 = tm.unaggregated_dy2_dx_s(act0, dy0, w0, xbar, 1) * idt0
++        y0 = act0 * idt0 + np.concatenate([s_col, s_col], axis=1)
++
++        ybar = y0 @ w1 + b1
++        act1 = np.tanh(ybar)
++        dy1 = tm.unaggregated_dy_dx(act1, w1, dy0, ybar, 1, idt=idt1)
++        dy2_1 = tm.unaggregated_dy2_dx(act1, w1, dy0, dy2_0, ybar, 1, idt=idt1)
++
++        eps1 = 1e-6
++        eps2 = 1e-4
++        fd_dy1 = (forward_two_layer(s_col + eps1) - forward_two_layer(s_col - eps1)) / (
++            2.0 * eps1
++        )
++        fd_dy2_1 = (
++            forward_two_layer(s_col + eps2)
++            - 2.0 * forward_two_layer(s_col)
++            + forward_two_layer(s_col - eps2)
++        ) / (eps2 * eps2)
++
++        np.testing.assert_allclose(dy1, fd_dy1, rtol=1e-7, atol=1e-9)
++        np.testing.assert_allclose(dy2_1, fd_dy2_1, rtol=1e-6, atol=1e-7)
++
++        if INSTALLED_ARRAY_API_STRICT and sys.version_info >= (3, 9):
++            dy1_strict = tm.unaggregated_dy_dx(
++                to_array_api_strict_array(act1),
++                to_array_api_strict_array(w1),
++                to_array_api_strict_array(dy0),
++                to_array_api_strict_array(ybar),
++                1,
++                idt=to_array_api_strict_array(idt1),
++            )
++            dy2_strict = tm.unaggregated_dy2_dx(
++                to_array_api_strict_array(act1),
++                to_array_api_strict_array(w1),
++                to_array_api_strict_array(dy0),
++                to_array_api_strict_array(dy2_0),
++                to_array_api_strict_array(ybar),
++                1,
++                idt=to_array_api_strict_array(idt1),
++            )
++            np.testing.assert_allclose(to_numpy_array(dy1_strict), dy1, atol=1e-12)
++            np.testing.assert_allclose(to_numpy_array(dy2_strict), dy2_1, atol=1e-12)
+diff --git a/source/tests/pt/model/test_compressed_descriptor_resnet_dt.py b/source/tests/pt/model/test_compressed_descriptor_resnet_dt.py
+new file mode 100644
+index 0000000..2bdd602
+--- /dev/null
++++ b/source/tests/pt/model/test_compressed_descriptor_resnet_dt.py
+@@ -0,0 +1,266 @@
++# SPDX-License-Identifier: LGPL-3.0-or-later
++import copy
++import unittest
++from typing import (
++    Any,
++)
++
++import numpy as np
++import torch
++
++from deepmd.dpmodel.descriptor.dpa1 import DescrptDPA1 as DescrptDPA1DP
++from deepmd.dpmodel.descriptor.dpa2 import DescrptDPA2 as DescrptDPA2DP
++from deepmd.dpmodel.descriptor.dpa2 import (
++    RepformerArgs,
++    RepinitArgs,
++)
++from deepmd.dpmodel.descriptor.se_t_tebd import DescrptSeTTebd as DescrptSeTTebdDP
++from deepmd.dpmodel.utils.nlist import build_neighbor_list as build_neighbor_list_dp
++from deepmd.dpmodel.utils.nlist import (
++    extend_coord_with_ghosts as extend_coord_with_ghosts_dp,
++)
++from deepmd.pt.cxx_op import (
++    ENABLE_CUSTOMIZED_OP,
++)
++from deepmd.pt.model.descriptor.dpa1 import (
++    DescrptDPA1,
++)
++from deepmd.pt.model.descriptor.dpa2 import (
++    DescrptDPA2,
++)
++from deepmd.pt.model.descriptor.se_t_tebd import (
++    DescrptSeTTebd,
++)
++from deepmd.pt.utils.env import DEVICE as PT_DEVICE
++from deepmd.pt.utils.nlist import build_neighbor_list as build_neighbor_list_pt
++from deepmd.pt.utils.nlist import (
++    extend_coord_with_ghosts as extend_coord_with_ghosts_pt,
++)
++
++
++def _eval_pt_descriptor(
++    pt_obj: Any,
++    natoms: np.ndarray,
++    coords: np.ndarray,
++    atype: np.ndarray,
++    box: np.ndarray,
++) -> torch.Tensor:
++    ext_coords, ext_atype, mapping = extend_coord_with_ghosts_pt(
++        torch.from_numpy(coords).to(PT_DEVICE).reshape(1, -1, 3),
++        torch.from_numpy(atype).to(PT_DEVICE).reshape(1, -1),
++        torch.from_numpy(box).to(PT_DEVICE).reshape(1, 3, 3),
++        pt_obj.get_rcut(),
++    )
++    nlist = build_neighbor_list_pt(
++        ext_coords,
++        ext_atype,
++        int(natoms[0]),
++        pt_obj.get_rcut(),
++        pt_obj.get_sel(),
++        distinguish_types=(not pt_obj.mixed_types()),
++    )
++    result, _, _, _, _ = pt_obj(ext_coords, ext_atype, nlist, mapping=mapping)
++    return result
++
++
++def _eval_pt_descriptor_with_grad(
++    pt_obj: Any,
++    natoms: np.ndarray,
++    coords: np.ndarray,
++    atype: np.ndarray,
++    box: np.ndarray,
++) -> tuple[torch.Tensor, torch.Tensor]:
++    coord = (
++        torch.from_numpy(coords).to(PT_DEVICE).reshape(1, -1, 3).requires_grad_(True)
++    )
++    ext_coords, ext_atype, mapping = extend_coord_with_ghosts_pt(
++        coord,
++        torch.from_numpy(atype).to(PT_DEVICE).reshape(1, -1),
++        torch.from_numpy(box).to(PT_DEVICE).reshape(1, 3, 3),
++        pt_obj.get_rcut(),
++    )
++    nlist = build_neighbor_list_pt(
++        ext_coords,
++        ext_atype,
++        int(natoms[0]),
++        pt_obj.get_rcut(),
++        pt_obj.get_sel(),
++        distinguish_types=(not pt_obj.mixed_types()),
++    )
++    result = pt_obj(ext_coords, ext_atype, nlist, mapping=mapping)[0]
++    (grad,) = torch.autograd.grad(result.sum(), coord)
++    return result, grad
++
++
++def _eval_dp_descriptor(
++    dp_obj: Any,
++    coords: np.ndarray,
++    atype: np.ndarray,
++    box: np.ndarray,
++) -> np.ndarray:
++    ext_coords, ext_atype, mapping = extend_coord_with_ghosts_dp(
++        coords.reshape(1, -1, 3),
++        atype.reshape(1, -1),
++        box.reshape(1, 9),
++        dp_obj.get_rcut(),
++    )
++    nlist = build_neighbor_list_dp(
++        ext_coords,
++        ext_atype,
++        coords.size // 3,
++        dp_obj.get_rcut(),
++        dp_obj.get_sel(),
++        distinguish_types=(not dp_obj.mixed_types()),
++    )
++    return dp_obj.call(ext_coords, ext_atype, nlist, mapping=mapping)[0]
++
++
++class TestPTCompressedDescriptorResnetDt(unittest.TestCase):
++    def setUp(self) -> None:
++        self.rcut = 6.0
++        self.rcut_smth = 5.5
++        self.ntypes = 2
++        self.coords = np.array(
++            [
++                12.83,
++                2.56,
++                2.18,
++                12.09,
++                2.87,
++                2.74,
++                0.25,
++                3.32,
++                1.68,
++                3.36,
++                3.00,
++                1.81,
++                3.51,
++                2.51,
++                2.60,
++                4.27,
++                3.22,
++                1.56,
++            ],
++            dtype=np.float64,
++        )
++        self.atype = np.array([0, 1, 1, 0, 1, 1], dtype=np.int64)
++        self.box = np.array(
++            [13.0, 0.0, 0.0, 0.0, 13.0, 0.0, 0.0, 0.0, 13.0],
++            dtype=np.float64,
++        )
++        self.natoms = np.array([6, 6, 2, 4], dtype=np.int32)
++
++    def _assert_compressed_parity(self, pt_descrpt: Any, dp_cls: Any) -> None:
++        dense_out = _eval_pt_descriptor(
++            pt_descrpt,
++            self.natoms,
++            self.coords,
++            self.atype,
++            self.box,
++        )
++        if ENABLE_CUSTOMIZED_OP:
++            dense_val, dense_grad = _eval_pt_descriptor_with_grad(
++                pt_descrpt,
++                self.natoms,
++                self.coords,
++                self.atype,
++                self.box,
++            )
++
++        pt_descrpt.enable_compression(0.5, 5, 0.001, 0.01, -1)
++        serialized = copy.deepcopy(pt_descrpt.serialize())
++        dp_compressed = dp_cls.deserialize(serialized)
++        dp_out = _eval_dp_descriptor(
++            dp_compressed,
++            self.coords,
++            self.atype,
++            self.box,
++        )
++        np.testing.assert_allclose(
++            dp_out,
++            dense_out.detach().cpu().numpy(),
++            rtol=0.0,
++            atol=1e-10,
++        )
++
++        if ENABLE_CUSTOMIZED_OP:
++            comp_val, comp_grad = _eval_pt_descriptor_with_grad(
++                pt_descrpt,
++                self.natoms,
++                self.coords,
++                self.atype,
++                self.box,
++            )
++            torch.testing.assert_close(comp_val, dense_val, rtol=1e-10, atol=1e-10)
++            torch.testing.assert_close(comp_grad, dense_grad, rtol=1e-9, atol=1e-9)
++
++    def test_dpa1_resnet_dt_compression(self) -> None:
++        descrpt = DescrptDPA1(
++            rcut=self.rcut,
++            rcut_smth=self.rcut_smth,
++            sel=[10],
++            ntypes=self.ntypes,
++            neuron=[4, 4, 8],
++            axis_neuron=2,
++            tebd_dim=4,
++            tebd_input_mode="strip",
++            resnet_dt=True,
++            attn=8,
++            attn_layer=0,
++            precision="float64",
++            seed=21,
++        )
++        self._assert_compressed_parity(descrpt, DescrptDPA1DP)
++        self.assertTrue(descrpt.se_atten.geo_compress)
++        self.assertGreater(len(descrpt.se_atten.compress_data), 0)
++
++    def test_dpa2_resnet_dt_compression(self) -> None:
++        repinit = RepinitArgs(
++            rcut=self.rcut,
++            rcut_smth=self.rcut_smth,
++            nsel=10,
++            neuron=[4, 4, 8],
++            axis_neuron=2,
++            tebd_dim=4,
++            tebd_input_mode="strip",
++            resnet_dt=True,
++        )
++        repformer = RepformerArgs(
++            rcut=self.rcut - 1.0,
++            rcut_smth=self.rcut_smth - 1.0,
++            nsel=8,
++            nlayers=2,
++            g1_dim=8,
++            g2_dim=4,
++            axis_neuron=2,
++        )
++        descrpt = DescrptDPA2(
++            ntypes=self.ntypes,
++            repinit=repinit,
++            repformer=repformer,
++            precision="float64",
++            seed=21,
++        )
++        self._assert_compressed_parity(descrpt, DescrptDPA2DP)
++        self.assertTrue(descrpt.compress)
++        self.assertGreater(len(descrpt.repinit.compress_data), 0)
++
++    def test_se_t_tebd_resnet_dt_compression(self) -> None:
++        descrpt = DescrptSeTTebd(
++            rcut=self.rcut,
++            rcut_smth=self.rcut_smth,
++            sel=10,
++            ntypes=self.ntypes,
++            neuron=[4, 4, 8],
++            tebd_dim=4,
++            tebd_input_mode="strip",
++            resnet_dt=True,
++            precision="float64",
++            seed=21,
++        )
++        self._assert_compressed_parity(descrpt, DescrptSeTTebdDP)
++        self.assertTrue(descrpt.se_ttebd.compress)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/source/tests/pt_expt/model/test_compressed_descriptor_resnet_dt.py b/source/tests/pt_expt/model/test_compressed_descriptor_resnet_dt.py
+new file mode 100644
+index 0000000..e8ddc04
+--- /dev/null
++++ b/source/tests/pt_expt/model/test_compressed_descriptor_resnet_dt.py
+@@ -0,0 +1,190 @@
++# SPDX-License-Identifier: LGPL-3.0-or-later
++import copy
++import unittest
++from typing import (
++    Any,
++)
++
++import numpy as np
++import torch
++
++from deepmd.dpmodel.descriptor.dpa1 import DescrptDPA1 as DescrptDPA1DP
++from deepmd.dpmodel.descriptor.dpa2 import DescrptDPA2 as DescrptDPA2DP
++from deepmd.dpmodel.descriptor.dpa2 import (
++    RepformerArgs,
++    RepinitArgs,
++)
++from deepmd.dpmodel.utils.nlist import (
++    build_neighbor_list,
++    extend_coord_with_ghosts,
++)
++from deepmd.pt.cxx_op import (
++    ENABLE_CUSTOMIZED_OP,
++)
++from deepmd.pt_expt.descriptor.dpa1 import (
++    DescrptDPA1,
++)
++from deepmd.pt_expt.descriptor.dpa2 import (
++    DescrptDPA2,
++)
++from deepmd.pt_expt.fitting import (
++    EnergyFittingNet,
++)
++from deepmd.pt_expt.model import (
++    EnergyModel,
++)
++from deepmd.pt_expt.utils import (
++    env,
++)
++
++from ...seed import (
++    GLOBAL_SEED,
++)
++
++
++class TestPTExptCompressedDescriptorResnetDt(unittest.TestCase):
++    def setUp(self) -> None:
++        self.device = env.DEVICE
++        self.natoms = 5
++        self.rcut = 4.0
++        self.rcut_smth = 0.5
++        self.nt = 2
++        self.type_map = ["foo", "bar"]
++
++        generator = torch.Generator(device=self.device).manual_seed(GLOBAL_SEED)
++        cell = torch.rand(
++            [3, 3],
++            dtype=torch.float64,
++            device=self.device,
++            generator=generator,
++        )
++        cell = (cell + cell.T) + 5.0 * torch.eye(
++            3,
++            dtype=torch.float64,
++            device=self.device,
++        )
++        self.cell = cell.unsqueeze(0)
++        coord = torch.rand(
++            [self.natoms, 3],
++            dtype=torch.float64,
++            device=self.device,
++            generator=generator,
++        )
++        coord = torch.matmul(coord, cell)
++        self.coord = coord.unsqueeze(0).to(self.device)
++        self.atype = torch.tensor(
++            [[0, 0, 0, 1, 1]],
++            dtype=torch.int64,
++            device=self.device,
++        )
++
++    def _eval_model(self, model: EnergyModel) -> dict[str, np.ndarray]:
++        model.eval()
++        coord = self.coord.clone().requires_grad_(True)
++        ret = model(coord, self.atype, self.cell.reshape(1, 9))
++        return {k: v.detach().cpu().numpy() for k, v in ret.items()}
++
++    def _eval_dp_descriptor(self, dp_obj: Any) -> np.ndarray:
++        coord_np = self.coord.detach().cpu().numpy()
++        atype_np = self.atype.detach().cpu().numpy()
++        box_np = self.cell.reshape(1, 9).detach().cpu().numpy()
++        ext_coords, ext_atype, mapping = extend_coord_with_ghosts(
++            coord_np,
++            atype_np,
++            box_np,
++            dp_obj.get_rcut(),
++        )
++        nlist = build_neighbor_list(
++            ext_coords,
++            ext_atype,
++            self.natoms,
++            dp_obj.get_rcut(),
++            dp_obj.get_sel(),
++            distinguish_types=(not dp_obj.mixed_types()),
++        )
++        return dp_obj.call(ext_coords, ext_atype, nlist, mapping=mapping)[0]
++
++    def _assert_model_compression(self, ds: Any, dp_cls: Any) -> None:
++        ft = EnergyFittingNet(
++            self.nt,
++            ds.get_dim_out(),
++            mixed_types=ds.mixed_types(),
++            seed=GLOBAL_SEED,
++        ).to(self.device)
++        md = EnergyModel(ds, ft, type_map=self.type_map).to(self.device)
++        md.min_nbor_dist = 0.5
++        ret_ref = self._eval_model(md)
++        dp_uncompressed = dp_cls.deserialize(copy.deepcopy(ds.serialize()))
++        desc_ref = self._eval_dp_descriptor(dp_uncompressed)
++
++        md.enable_compression(5, 0.001, 0.01, -1)
++        self.assertTrue(ds.compress)
++        serialized_ds = copy.deepcopy(ds.serialize())
++        dp_compressed = dp_cls.deserialize(serialized_ds)
++        self.assertTrue(dp_compressed.compress)
++        desc_cmp = self._eval_dp_descriptor(dp_compressed)
++        np.testing.assert_allclose(desc_cmp, desc_ref, rtol=0.0, atol=1e-10)
++
++        if ENABLE_CUSTOMIZED_OP:
++            ret_cmp = self._eval_model(md)
++            for key in ("energy", "force", "virial"):
++                np.testing.assert_allclose(
++                    ret_ref[key],
++                    ret_cmp[key],
++                    rtol=0.0,
++                    atol=1e-8,
++                    err_msg=key,
++                )
++
++    def test_dpa1_resnet_dt_compression(self) -> None:
++        ds = DescrptDPA1(
++            rcut=self.rcut,
++            rcut_smth=self.rcut_smth,
++            sel=14,
++            ntypes=self.nt,
++            neuron=[4, 4, 8],
++            axis_neuron=2,
++            tebd_dim=4,
++            tebd_input_mode="strip",
++            resnet_dt=True,
++            attn=8,
++            attn_layer=0,
++            precision="float64",
++            seed=GLOBAL_SEED,
++        ).to(self.device)
++        self._assert_model_compression(ds, DescrptDPA1DP)
++        self.assertTrue(ds.compress)
++
++    def test_dpa2_resnet_dt_compression(self) -> None:
++        repinit = RepinitArgs(
++            rcut=self.rcut,
++            rcut_smth=self.rcut_smth,
++            nsel=14,
++            neuron=[4, 4, 8],
++            axis_neuron=2,
++            tebd_dim=4,
++            tebd_input_mode="strip",
++            resnet_dt=True,
++        )
++        repformer = RepformerArgs(
++            rcut=self.rcut - 0.5,
++            rcut_smth=self.rcut_smth,
++            nsel=10,
++            nlayers=2,
++            g1_dim=8,
++            g2_dim=4,
++            axis_neuron=2,
++        )
++        ds = DescrptDPA2(
++            ntypes=self.nt,
++            repinit=repinit,
++            repformer=repformer,
++            precision="float64",
++            seed=GLOBAL_SEED,
++        ).to(self.device)
++        self._assert_model_compression(ds, DescrptDPA2DP)
++        self.assertTrue(ds.compress)
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -8,17 +8,20 @@ public import Lean.Data.Json
 public import LeanDP
 
 /-!
-# `leandp-cert`: Native Compiled Formal Certifier Backed by `LeanDP-Cert` & `LeanCert`
+# `leandp-cert`: Fail-Closed Native Compiled Formal Certifier (`LeanDP-Cert` & `LeanCert`)
 
-Exposes two JSON certification protocols over `--stdin` / `--json`:
-1. **Channel 6-Jet Mode (`CertifyRequest`)**: Evaluates `LeanDP.Cert`'s formally verified dyadic
-   6th-order Riccati Taylor-jet propagator across arbitrary subinterval lists.
-2. **End-to-End `.dp` Model Mode (`mode = "certify_dp_model"`)**: Executes the entire tightened
+Exposes three JSON certification protocols over `--stdin` / `--json` with strict **Fail-Closed**
+deserialization (zero silent `0` or `[0, 0]` fallbacks on malformed denominators, inverted
+intervals, positive dyadic exponents, or mismatched tensor dimensions):
+
+1. **Channel 6-Jet Mode (`mode = "resnet_jet6"`)**: Evaluates `LeanDP.Cert`'s formally verified
+   dyadic 6th-order Riccati Taylor-jet propagator across arbitrary subinterval lists.
+2. **End-to-End `.dp` Model Mode (`mode = "certify_dp_model"`)**: Executes the tightened
    force-error certification pipeline (`certifyDPModelStridesDyadic`) inside compiled Lean 4
-   machine code—computing `s_min`/`s_ext`, 6-jet embeddings, monotone environment subinterval
-   bounds, $p = 4$ iterated Gram squaring operator norms, center–radius `FittingNet` Jacobians,
-   `se_e2_a` tensor unfoldings, and 4-shell Delsarte SOS + hemisphere vector resultants with zero
-   Python numerical arithmetic in the Trusted Computing Base (TCB).
+   machine code with zero Python numerical arithmetic in the Trusted Computing Base (TCB).
+3. **`DPA-4c` Radial Spline Mode (`mode = "certify_dpa4c"`)**: Executes `certifyDPA4CStridesDyadic`
+   across `Bessel`/`Gaussian` + `SwiGLUMLP` radial branches with low-rank SVD and `fp64→fp32`
+   Horner bounds.
 -/
 
 @[expose] public section
@@ -32,17 +35,22 @@ structure RawRat where
   d : Nat
   deriving Repr, Inhabited
 
+def RawRat.toRatChecked (r : RawRat) : Except String ℚ :=
+  if r.d == 0 then
+    .error "zero denominator in RawRat"
+  else
+    .ok (r.n / r.d)
+
 instance : FromJson RawRat where
   fromJson? j := do
     let n ← j.getObjValAs? Int "n"
     let d ← j.getObjValAs? Nat "d"
+    if d == 0 then
+      throw "zero denominator in RawRat"
     return { n, d }
 
 instance : ToJson RawRat where
   toJson r := Json.mkObj [("n", toJson r.n), ("d", toJson r.d)]
-
-def RawRat.toRat (r : RawRat) : ℚ :=
-  if r.d = 0 then 0 else r.n / r.d
 
 def toRawRat (q : ℚ) : RawRat :=
   { n := q.num, d := q.den }
@@ -52,16 +60,41 @@ structure RawInterval where
   hi : RawRat
   deriving Repr, Inhabited
 
+def RawInterval.toIntervalChecked (r : RawInterval) : Except String IntervalRat := do
+  let lo ← r.lo.toRatChecked
+  let hi ← r.hi.toRatChecked
+  if h : lo ≤ hi then
+    return { lo := lo, hi := hi, le := h }
+  else
+    throw s!"inverted interval in RawInterval: lo ({lo}) > hi ({hi})"
+
 instance : FromJson RawInterval where
   fromJson? j := do
     let lo ← j.getObjValAs? RawRat "lo"
     let hi ← j.getObjValAs? RawRat "hi"
-    return { lo, hi }
+    let raw : RawInterval := { lo, hi }
+    let _ ← raw.toIntervalChecked
+    return raw
 
-def RawInterval.toInterval (r : RawInterval) : IntervalRat :=
-  let lo := r.lo.toRat
-  let hi := r.hi.toRat
-  if h : lo ≤ hi then { lo := lo, hi := hi, le := h } else IntervalRat.singleton 0
+def checkDyadicPrec (prec : Int) : Except String Int :=
+  if prec ≤ 0 then
+    .ok prec
+  else
+    .error s!"dyadic precision prec ({prec}) must be <= 0"
+
+def decodeRatRow (row : Array RawRat) (expectedCols : Nat) (ctx : String) :
+    Except String (Array ℚ) := do
+  if row.size != expectedCols then
+    throw s!"{ctx}: row width ({row.size}) != n_out ({expectedCols})"
+  row.mapM RawRat.toRatChecked
+
+def decodeWeightMatrix (weight : Array (Array RawRat)) (nIn nOut : Nat) (ctx : String) :
+    Except String (Array (Array ℚ)) := do
+  if nIn == 0 ∨ nOut == 0 then
+    throw s!"{ctx}: layer dimensions n_in ({nIn}) and n_out ({nOut}) must be positive"
+  if weight.size != nIn then
+    throw s!"{ctx}: weight row count ({weight.size}) != n_in ({nIn})"
+  weight.mapM (fun row => decodeRatRow row nOut ctx)
 
 structure RawTanhLayer where
   n_in : Nat
@@ -76,18 +109,37 @@ instance : FromJson RawTanhLayer where
     let n_out ← j.getObjValAs? Nat "n_out"
     let weight ← j.getObjValAs? (Array (Array RawRat)) "weight"
     let bias ← j.getObjValAs? (Array RawRat) "bias"
-    let idt : Option (Array RawRat) :=
-      match j.getObjValAs? (Array RawRat) "idt" with
-      | .ok arr => some arr
-      | .error _ => none
+    let idt ←
+      match j.getObjVal? "idt" with
+      | .error _ => pure none
+      | .ok Json.null => pure none
+      | .ok v => some <$> fromJson? (α := Array RawRat) v
     return { n_in, n_out, weight, bias, idt }
 
-def RawTanhLayer.toLayerRat (raw : RawTanhLayer) : TanhLayerRat :=
-  { nIn := raw.n_in
-    nOut := raw.n_out
-    weight := raw.weight.map (fun row => row.map RawRat.toRat)
-    bias := raw.bias.map RawRat.toRat
-    idt := raw.idt.map (fun arr => arr.map RawRat.toRat) }
+def RawTanhLayer.toLayerRatChecked (raw : RawTanhLayer) : Except String TanhLayerRat := do
+  let w ← decodeWeightMatrix raw.weight raw.n_in raw.n_out "RawTanhLayer"
+  if raw.bias.size != raw.n_out then
+    throw s!"RawTanhLayer: bias length ({raw.bias.size}) != n_out ({raw.n_out})"
+  let b ← raw.bias.mapM RawRat.toRatChecked
+  let idtQ ←
+    match raw.idt with
+    | none => pure none
+    | some arr =>
+      if arr.size != raw.n_out then
+        throw s!"RawTanhLayer: idt length ({arr.size}) != n_out ({raw.n_out})"
+      some <$> arr.mapM RawRat.toRatChecked
+  return { nIn := raw.n_in, nOut := raw.n_out, weight := w, bias := b, idt := idtQ }
+
+def validateTanhLayerChain (layers : Array TanhLayerRat) (ctx : String) : Except String Unit := do
+  if layers.isEmpty then
+    throw s!"{ctx}: layers must be non-empty"
+  for idx in [0 : layers.size - 1] do
+    if h1 : idx < layers.size then
+      if h2 : idx + 1 < layers.size then
+        let cur := layers[idx]
+        let nxt := layers[idx + 1]
+        if cur.nOut != nxt.nIn then
+          throw s!"{ctx}: layer {idx} n_out ({cur.nOut}) != layer {idx + 1} n_in ({nxt.nIn})"
 
 structure RawFittingLayer where
   n_in : Nat
@@ -104,28 +156,43 @@ instance : FromJson RawFittingLayer where
     let n_out ← j.getObjValAs? Nat "n_out"
     let weight ← j.getObjValAs? (Array (Array RawRat)) "weight"
     let bias ← j.getObjValAs? (Array RawRat) "bias"
-    let idt : Option (Array RawRat) :=
-      match j.getObjValAs? (Array RawRat) "idt" with
-      | .ok arr => some arr
-      | .error _ => none
-    let resnet : Bool :=
-      match j.getObjValAs? Bool "resnet" with
-      | .ok b => b
-      | .error _ => true
-    let activation : String :=
-      match j.getObjValAs? String "activation" with
-      | .ok s => s
-      | .error _ => "tanh"
+    let idt ←
+      match j.getObjVal? "idt" with
+      | .error _ => pure none
+      | .ok Json.null => pure none
+      | .ok v => some <$> fromJson? (α := Array RawRat) v
+    let resnet ←
+      match j.getObjVal? "resnet" with
+      | .error _ => pure true
+      | .ok v => fromJson? (α := Bool) v
+    let activation ←
+      match j.getObjVal? "activation" with
+      | .error _ => pure "tanh"
+      | .ok v => fromJson? (α := String) v
     return { n_in, n_out, weight, bias, idt, resnet, activation }
 
-def RawFittingLayer.toFittingLayerRat (raw : RawFittingLayer) : FittingLayerRat :=
-  { nIn := raw.n_in
+def RawFittingLayer.toFittingLayerRatChecked (raw : RawFittingLayer) :
+    Except String FittingLayerRat := do
+  let w ← decodeWeightMatrix raw.weight raw.n_in raw.n_out "RawFittingLayer"
+  if raw.bias.size != raw.n_out then
+    throw s!"RawFittingLayer: bias length ({raw.bias.size}) != n_out ({raw.n_out})"
+  let b ← raw.bias.mapM RawRat.toRatChecked
+  let idtQ ←
+    match raw.idt with
+    | none => pure none
+    | some arr =>
+      if arr.size != raw.n_out then
+        throw s!"RawFittingLayer: idt length ({arr.size}) != n_out ({raw.n_out})"
+      some <$> arr.mapM RawRat.toRatChecked
+  return {
+    nIn := raw.n_in
     nOut := raw.n_out
-    weight := raw.weight.map (fun row => row.map RawRat.toRat)
-    bias := raw.bias.map RawRat.toRat
-    idt := raw.idt.map (fun arr => arr.map RawRat.toRat)
+    weight := w
+    bias := b
+    idt := idtQ
     resnet := raw.resnet
-    activation := raw.activation }
+    activation := raw.activation
+  }
 
 structure RawEmbeddingEntry where
   ti_owner : Option Nat := none
@@ -137,27 +204,54 @@ structure RawEmbeddingEntry where
 
 instance : FromJson RawEmbeddingEntry where
   fromJson? j := do
-    let ti_owner : Option Nat :=
-      match j.getObjValAs? Nat "ti_owner" with
-      | .ok t => some t
-      | .error _ => none
+    let ti_owner ←
+      match j.getObjVal? "ti_owner" with
+      | .error _ => pure none
+      | .ok Json.null => pure none
+      | .ok v => some <$> fromJson? (α := Nat) v
     let layers ← j.getObjValAs? (Array RawTanhLayer) "layers"
-    let resnet : Bool :=
-      match j.getObjValAs? Bool "resnet" with
-      | .ok b => b
-      | .error _ => true
+    let resnet ←
+      match j.getObjVal? "resnet" with
+      | .error _ => pure true
+      | .ok v => fromJson? (α := Bool) v
     let mu0 ← j.getObjValAs? RawRat "mu0"
     let sigma_r ← j.getObjValAs? RawRat "sigma_r"
     let sigma_a ← j.getObjValAs? RawRat "sigma_a"
     return { ti_owner, layers, resnet, mu0, sigma_r, sigma_a }
 
-def RawEmbeddingEntry.toEmbeddingEntryRat (raw : RawEmbeddingEntry) : EmbeddingEntryRat :=
-  { tiOwner := raw.ti_owner
-    layers := raw.layers.map RawTanhLayer.toLayerRat
+def RawEmbeddingEntry.toEmbeddingEntryRatChecked (raw : RawEmbeddingEntry) (isSeR : Bool) :
+    Except String EmbeddingEntryRat := do
+  let layersQ ← raw.layers.mapM RawTanhLayer.toLayerRatChecked
+  validateTanhLayerChain layersQ "RawEmbeddingEntry"
+  let mu0Q ← raw.mu0.toRatChecked
+  let sigRQ ← raw.sigma_r.toRatChecked
+  let sigAQ ← raw.sigma_a.toRatChecked
+  if sigRQ ≤ 0 then
+    throw s!"RawEmbeddingEntry: sigma_r ({sigRQ}) must be strictly positive"
+  if !isSeR && sigAQ ≤ 0 then
+    throw s!"RawEmbeddingEntry: sigma_a ({sigAQ}) must be strictly positive for angular descriptors"
+  return {
+    tiOwner := raw.ti_owner
+    layers := layersQ
     resnet := raw.resnet
-    mu0 := raw.mu0.toRat
-    sigmaR := raw.sigma_r.toRat
-    sigmaA := raw.sigma_a.toRat }
+    mu0 := mu0Q
+    sigmaR := sigRQ
+    sigmaA := sigAQ
+  }
+
+def getOptField {α : Type} [FromJson α] (j : Json) (key : String) (defaultVal : α) :
+    Except String α :=
+  match j.getObjVal? key with
+  | .error _ => .ok defaultVal
+  | .ok Json.null => .ok defaultVal
+  | .ok v => fromJson? (α := α) v
+
+def getOptFieldNone {α : Type} [FromJson α] (j : Json) (key : String) :
+    Except String (Option α) :=
+  match j.getObjVal? key with
+  | .error _ => .ok none
+  | .ok Json.null => .ok none
+  | .ok v => some <$> fromJson? (α := α) v
 
 structure RawDPModelCertRequest where
   is_se_r : Bool
@@ -192,42 +286,21 @@ instance : FromJson RawDPModelCertRequest where
     let davg0_min ← j.getObjValAs? RawRat "davg0_min"
     let davg0_max ← j.getObjValAs? RawRat "davg0_max"
     let dstd0_min ← j.getObjValAs? RawRat "dstd0_min"
-    let s_min_override : Option Int :=
-      match j.getObjValAs? Int "s_min" with
-      | .ok v => some v
-      | .error _ => none
-    let s_ext_override : Option Int :=
-      match j.getObjValAs? Int "s_ext" with
-      | .ok v => some v
-      | .error _ => none
+    let s_min_override ← getOptFieldNone j "s_min"
+    let s_ext_override ← getOptFieldNone j "s_ext"
     let sel ← j.getObjValAs? (Array Nat) "sel"
     let ng ← j.getObjValAs? Nat "ng"
     let axis_neuron ← j.getObjValAs? Nat "axis_neuron"
-    let subdivisions : Nat :=
-      match j.getObjValAs? Nat "subdivisions" with
-      | .ok s => s
-      | .error _ => 256
+    let subdivisions ← getOptField j "subdivisions" 256
     let eps_mach ← j.getObjValAs? RawRat "eps_mach"
-    let mixed_types_fitting : Bool :=
-      match j.getObjValAs? Bool "mixed_types_fitting" with
-      | .ok b => b
-      | .error _ => false
+    let mixed_types_fitting ← getOptField j "mixed_types_fitting" false
     let embeddings ← j.getObjValAs? (Array RawEmbeddingEntry) "embeddings"
     let fittings ← j.getObjValAs? (Array (Array RawFittingLayer)) "fittings"
     let out_scales ← j.getObjValAs? (Array RawRat) "out_scales"
     let strides ← j.getObjValAs? (Array RawRat) "strides"
-    let target_force_tol : Option RawRat :=
-      match j.getObjValAs? RawRat "target_force_tol" with
-      | .ok t => some t
-      | .error _ => none
-    let prec : Int :=
-      match j.getObjValAs? Int "prec" with
-      | .ok p => p
-      | .error _ => -53
-    let depth : Nat :=
-      match j.getObjValAs? Nat "depth" with
-      | .ok d => d
-      | .error _ => 12
+    let target_force_tol ← getOptFieldNone j "target_force_tol"
+    let prec ← getOptField j "prec" (-53)
+    let depth ← getOptField j "depth" 12
     return {
       is_se_r, rcut, rcut_smth, min_nbor_dist, davg0_min, davg0_max, dstd0_min,
       s_min_override, s_ext_override, sel, ng, axis_neuron, subdivisions, eps_mach,
@@ -243,17 +316,203 @@ structure CertifyRequest where
 
 instance : FromJson CertifyRequest where
   fromJson? j := do
-    let prec : Int :=
-      match j.getObjValAs? Int "prec" with
-      | .ok p => p
-      | .error _ => -53
-    let depth : Nat :=
-      match j.getObjValAs? Nat "depth" with
-      | .ok d => d
-      | .error _ => 16
+    let prec ← getOptField j "prec" (-53)
+    let depth ← getOptField j "depth" 16
     let intervals ← j.getObjValAs? (Array RawInterval) "intervals"
     let layers ← j.getObjValAs? (Array RawTanhLayer) "layers"
     return { prec, depth, intervals, layers }
+
+structure RawLinearNoBias where
+  n_in : Nat
+  n_out : Nat
+  weight : Array (Array RawRat)
+
+instance : FromJson RawLinearNoBias where
+  fromJson? j := do
+    let n_in ← j.getObjValAs? Nat "n_in"
+    let n_out ← j.getObjValAs? Nat "n_out"
+    let weight ← j.getObjValAs? (Array (Array RawRat)) "weight"
+    return { n_in, n_out, weight }
+
+def RawLinearNoBias.toLinearRatChecked (raw : RawLinearNoBias) :
+    Except String LinearNoBiasRat := do
+  let w ← decodeWeightMatrix raw.weight raw.n_in raw.n_out "RawLinearNoBias"
+  return { nIn := raw.n_in, nOut := raw.n_out, weight := w }
+
+structure RawDPA4CCertRequest where
+  rcut : RawRat
+  min_nbor_dist : RawRat
+  n_nbor_max : Nat
+  is_bessel : Bool
+  freqs : Array RawRat
+  gaussian_coeff : RawRat
+  hidden_layers : Array RawLinearNoBias
+  output_layer : RawLinearNoBias
+  output_scale : RawRat
+  mode_head : Option RawLinearNoBias := none
+  residual_output_layer : Option RawLinearNoBias := none
+  pair_scale_max : RawRat
+  readout_and_fit_lip : RawRat
+  envelope_deriv_max : RawRat
+  angular_lip : RawRat
+  low_rank_delta0 : Array RawRat := #[]
+  low_rank_delta1 : Array RawRat := #[]
+  low_rank_delta2 : Array RawRat := #[]
+  eps_fp32 : RawRat
+  eps_fp64 : RawRat
+  horner_factor : RawRat
+  subdivisions : Nat := 1024
+  strides : Array RawRat
+  target_force_tol : Option RawRat := none
+  prec : Int := -53
+  depth : Nat := 14
+
+instance : FromJson RawDPA4CCertRequest where
+  fromJson? j := do
+    let rcut ← j.getObjValAs? RawRat "rcut"
+    let min_nbor_dist ← j.getObjValAs? RawRat "min_nbor_dist"
+    let n_nbor_max ← j.getObjValAs? Nat "n_nbor_max"
+    let is_bessel ← j.getObjValAs? Bool "is_bessel"
+    let freqs ← j.getObjValAs? (Array RawRat) "freqs"
+    let gaussian_coeff ← getOptField j "gaussian_coeff" ({ n := -1, d := 1 } : RawRat)
+    let hidden_layers ← j.getObjValAs? (Array RawLinearNoBias) "hidden_layers"
+    let output_layer ← j.getObjValAs? RawLinearNoBias "output_layer"
+    let output_scale ← getOptField j "output_scale" ({ n := 1, d := 1 } : RawRat)
+    let mode_head ← getOptFieldNone j "mode_head"
+    let residual_output_layer ← getOptFieldNone j "residual_output_layer"
+    let pair_scale_max ← getOptField j "pair_scale_max" ({ n := 1, d := 1 } : RawRat)
+    let readout_and_fit_lip ← getOptField j "readout_and_fit_lip" ({ n := 1, d := 1 } : RawRat)
+    let envelope_deriv_max ← getOptField j "envelope_deriv_max" ({ n := 0, d := 1 } : RawRat)
+    let angular_lip ← getOptField j "angular_lip" ({ n := 3, d := 1 } : RawRat)
+    let low_rank_delta0 ← getOptField j "low_rank_delta0" (#[] : Array RawRat)
+    let low_rank_delta1 ← getOptField j "low_rank_delta1" (#[] : Array RawRat)
+    let low_rank_delta2 ← getOptField j "low_rank_delta2" (#[] : Array RawRat)
+    let eps_fp32 ← getOptField j "eps_fp32" ({ n := 1, d := 16777216 } : RawRat)
+    let eps_fp64 ← getOptField j "eps_fp64" ({ n := 1, d := 9007199254740992 } : RawRat)
+    let horner_factor ← getOptField j "horner_factor" ({ n := 5, d := 1 } : RawRat)
+    let subdivisions ← getOptField j "subdivisions" 1024
+    let strides ← j.getObjValAs? (Array RawRat) "strides"
+    let target_force_tol ← getOptFieldNone j "target_force_tol"
+    let prec ← getOptField j "prec" (-53)
+    let depth ← getOptField j "depth" 14
+    return {
+      rcut, min_nbor_dist, n_nbor_max, is_bessel, freqs, gaussian_coeff,
+      hidden_layers, output_layer, output_scale, mode_head, residual_output_layer,
+      pair_scale_max, readout_and_fit_lip, envelope_deriv_max, angular_lip,
+      low_rank_delta0, low_rank_delta1, low_rank_delta2,
+      eps_fp32, eps_fp64, horner_factor, subdivisions, strides,
+      target_force_tol, prec, depth
+    }
+
+def handleDPA4CCertChecked (req : RawDPA4CCertRequest) : Except String Json := do
+  let prec ← checkDyadicPrec req.prec
+  if req.subdivisions == 0 then
+    throw "certify_dpa4c: subdivisions must be positive"
+  if req.strides.isEmpty then
+    throw "certify_dpa4c: strides must be non-empty"
+  let rcutQ ← req.rcut.toRatChecked
+  let rMinQ ← req.min_nbor_dist.toRatChecked
+  if rcutQ ≤ 0 ∨ rMinQ < 0 ∨ rcutQ ≤ rMinQ then
+    throw s!"certify_dpa4c: invalid radial domain r_min={rMinQ}, rcut={rcutQ}"
+  let freqsQ ← req.freqs.mapM RawRat.toRatChecked
+  let gaussQ ← req.gaussian_coeff.toRatChecked
+  let hiddenQ ← req.hidden_layers.mapM RawLinearNoBias.toLinearRatChecked
+  let outLayerQ ← req.output_layer.toLinearRatChecked
+  let outScaleQ ← req.output_scale.toRatChecked
+  let modeHeadQ ←
+    match req.mode_head with
+    | none => pure none
+    | some mh => some <$> mh.toLinearRatChecked
+  let resOutLayerQ ←
+    match req.residual_output_layer with
+    | none => pure none
+    | some rl => some <$> rl.toLinearRatChecked
+  let pairScaleQ ← req.pair_scale_max.toRatChecked
+  let fitLipQ ← req.readout_and_fit_lip.toRatChecked
+  let envDerQ ← req.envelope_deriv_max.toRatChecked
+  let angLipQ ← req.angular_lip.toRatChecked
+  let lr0Q ← req.low_rank_delta0.mapM RawRat.toRatChecked
+  let lr1Q ← req.low_rank_delta1.mapM RawRat.toRatChecked
+  let lr2Q ← req.low_rank_delta2.mapM RawRat.toRatChecked
+  let eps32Q ← req.eps_fp32.toRatChecked
+  let eps64Q ← req.eps_fp64.toRatChecked
+  let hornerQ ← req.horner_factor.toRatChecked
+  if eps32Q < 0 ∨ eps64Q < 0 ∨ hornerQ < 0 then
+    throw "certify_dpa4c: rounding parameters must be non-negative"
+  let stridesQ ← req.strides.mapM RawRat.toRatChecked
+  for h in stridesQ do
+    if h ≤ 0 then
+      throw s!"certify_dpa4c: stride ({h}) must be strictly positive"
+  let tolOptQ ←
+    match req.target_force_tol with
+    | none => pure none
+    | some t => some <$> t.toRatChecked
+  let spec : DPA4CCertSpecRat := {
+    rcut := rcutQ
+    minNborDist := rMinQ
+    nNborMax := req.n_nbor_max
+    isBessel := req.is_bessel
+    freqs := freqsQ
+    gaussianCoeff := gaussQ
+    hiddenLayers := hiddenQ
+    outputLayer := outLayerQ
+    outputScale := outScaleQ
+    modeHead := modeHeadQ
+    residualOutputLayer := resOutLayerQ
+    pairScaleMax := pairScaleQ
+    readoutAndFitLip := fitLipQ
+    envelopeDerivMax := envDerQ
+    angularLip := angLipQ
+    lowRankDelta0 := lr0Q
+    lowRankDelta1 := lr1Q
+    lowRankDelta2 := lr2Q
+    epsFp32 := eps32Q
+    epsFp64 := eps64Q
+    hornerFactor := hornerQ
+    subdivisions := req.subdivisions
+    strides := stridesQ
+    prec := prec
+    depth := req.depth
+  }
+  let certs := certifyDPA4CStridesDyadic spec
+  let certJsonArr := certs.map fun c =>
+    Json.mkObj [
+      ("stride", toJson (toRawRat c.stride)),
+      ("table_segments", toJson c.tableSegments),
+      ("certified_force_bound", toJson (toRawRat c.certifiedForceBound)),
+      ("peano_force_bound", toJson (toRawRat c.peanoForceBound)),
+      ("low_rank_force_bound", toJson (toRawRat c.lowRankForceBound)),
+      ("horner_fp32_force_bound", toJson (toRawRat c.hornerFp32ForceBound)),
+      ("max_channel_m6", toJson (toRawRat c.maxChannelM6)),
+      ("max_channel_m1", toJson (toRawRat c.maxChannelM1)),
+      ("low_rank_channel_deriv_bound", toJson (toRawRat c.lowRankChannelDerivBound))
+    ]
+  let kneeStride : Option ℚ :=
+    Id.run do
+      let mut best : Option ℚ := none
+      for c in certs do
+        let meets : Bool :=
+          match tolOptQ with
+          | some tolQ => decide (c.certifiedForceBound ≤ tolQ)
+          | none => decide (c.peanoForceBound ≤ c.hornerFp32ForceBound)
+        if meets then
+          match best with
+          | none => best := some c.stride
+          | some prev => if prev < c.stride then best := some c.stride
+      return best
+  let recJson : Json :=
+    match kneeStride with
+    | none => Json.null
+    | some hOpt => toJson (toRawRat hOpt)
+  return Json.mkObj [
+    ("status", toJson "ok"),
+    ("engine", toJson "LeanDP-Cert/DPA4CSpline-NativeTCB"),
+    ("mode", toJson "certify_dpa4c"),
+    ("prec", toJson prec),
+    ("depth", toJson req.depth),
+    ("recommended_stride", recJson),
+    ("results", Json.arr certJsonArr)
+  ]
 
 def certifyChannelsFastOnInterval (fastLayers : Array TanhLayerDyadic) (I : IntervalDyadic)
     (prec : Int) (depth : Nat) : Json :=
@@ -271,14 +530,49 @@ def certifyChannelsFastOnInterval (fastLayers : Array TanhLayerDyadic) (I : Inte
       ("m6_channel_max", Json.arr m6Arr)
     ]
 
-def handleDPModelCert (req : RawDPModelCertRequest) : Json :=
-  let prec := if req.prec ≤ 0 then req.prec else -53
-  let rcutQ := req.rcut.toRat
-  let rsQ := req.rcut_smth.toRat
-  let rMinQ := req.min_nbor_dist.toRat
-  let mu0MinQ := req.davg0_min.toRat
-  let mu0MaxQ := req.davg0_max.toRat
-  let sig0MinQ := if 0 < req.dstd0_min.toRat then req.dstd0_min.toRat else 1
+def handleDPModelCertChecked (req : RawDPModelCertRequest) : Except String Json := do
+  let prec ← checkDyadicPrec req.prec
+  if req.subdivisions == 0 then
+    throw "certify_dp_model: subdivisions must be positive"
+  if req.strides.isEmpty then
+    throw "certify_dp_model: strides must be non-empty"
+  if req.embeddings.isEmpty then
+    throw "certify_dp_model: embeddings must be non-empty"
+  if req.fittings.isEmpty then
+    throw "certify_dp_model: fittings must be non-empty"
+  let rcutQ ← req.rcut.toRatChecked
+  let rsQ ← req.rcut_smth.toRatChecked
+  let rMinQ ← req.min_nbor_dist.toRatChecked
+  if rMinQ ≤ 0 ∨ rcutQ ≤ rMinQ ∨ rcutQ ≤ rsQ then
+    throw s!"certify_dp_model: invalid radial parameters r_min={rMinQ}, r_s={rsQ}, r_c={rcutQ}"
+  let mu0MinQ ← req.davg0_min.toRatChecked
+  let mu0MaxQ ← req.davg0_max.toRatChecked
+  let sig0MinQ ← req.dstd0_min.toRatChecked
+  if sig0MinQ ≤ 0 then
+    throw s!"certify_dp_model: dstd0_min ({sig0MinQ}) must be strictly positive"
+  let epsMachQ ← req.eps_mach.toRatChecked
+  if epsMachQ < 0 then
+    throw s!"certify_dp_model: eps_mach ({epsMachQ}) must be non-negative"
+  let embeddingsQ ← req.embeddings.mapM (fun e => e.toEmbeddingEntryRatChecked req.is_se_r)
+  let fittingsQ ← req.fittings.mapM (fun net => do
+    if net.isEmpty then
+      throw "certify_dp_model: fitting network layer list must be non-empty"
+    let decoded ← net.mapM RawFittingLayer.toFittingLayerRatChecked
+    for idx in [0 : decoded.size - 1] do
+      if h1 : idx < decoded.size then
+        if h2 : idx + 1 < decoded.size then
+          if decoded[idx].nOut != decoded[idx + 1].nIn then
+            throw s!"certify_dp_model: fitting layer {idx} n_out != layer {idx + 1} n_in"
+    return decoded)
+  let outScalesQ ← req.out_scales.mapM RawRat.toRatChecked
+  let stridesQ ← req.strides.mapM RawRat.toRatChecked
+  for ds in stridesQ do
+    if ds ≤ 0 then
+      throw s!"certify_dp_model: stride ({ds}) must be strictly positive"
+  let tolOptQ ←
+    match req.target_force_tol with
+    | none => pure none
+    | some t => some <$> t.toRatChecked
   let sMinComputed : Int := (-mu0MaxQ / sig0MinQ).floor
   let fRmin := quinticSwitchDivRRat rsQ rcutQ rMinQ
   let sExtComputed : Int := ((fRmin - mu0MinQ) / sig0MinQ).ceil
@@ -295,12 +589,12 @@ def handleDPModelCert (req : RawDPModelCertRequest) : Json :=
     ng := req.ng
     axisNeuron := req.axis_neuron
     subdivisions := req.subdivisions
-    epsMach := req.eps_mach.toRat
+    epsMach := epsMachQ
     mixedTypesFitting := req.mixed_types_fitting
-    embeddings := req.embeddings.map RawEmbeddingEntry.toEmbeddingEntryRat
-    fittings := req.fittings.map (fun arr => arr.map RawFittingLayer.toFittingLayerRat)
-    outScales := req.out_scales.map RawRat.toRat
-    strides := req.strides.map RawRat.toRat
+    embeddings := embeddingsQ
+    fittings := fittingsQ
+    outScales := outScalesQ
+    strides := stridesQ
     prec := prec
     depth := req.depth
   }
@@ -313,12 +607,10 @@ def handleDPModelCert (req : RawDPModelCertRequest) : Json :=
       ("rounding_force_bound", toJson (toRawRat c.roundingForceBound)),
       ("naive_spectral_force_bound", toJson (toRawRat c.naiveSpectralForceBound))
     ]
-  -- Optionally select largest stride0 meeting target_force_tol directly inside Lean 4:
   let recJson : Json :=
-    match req.target_force_tol with
+    match tolOptQ with
     | none => Json.null
-    | some tolRaw =>
-      let tolQ := tolRaw.toRat
+    | some tolQ =>
       Id.run do
         let mut bestStride : Option ℚ := none
         for c in certs do
@@ -329,7 +621,7 @@ def handleDPModelCert (req : RawDPModelCertRequest) : Json :=
         match bestStride with
         | none => Json.null
         | some ds => toJson (toRawRat ds)
-  Json.mkObj [
+  return Json.mkObj [
     ("status", toJson "ok"),
     ("engine", toJson "LeanDP-Cert/TightForceBound-NativeTCB"),
     ("mode", toJson "certify_dp_model"),
@@ -341,37 +633,46 @@ def handleDPModelCert (req : RawDPModelCertRequest) : Json :=
     ("results", Json.arr certJsonArr)
   ]
 
+def handleResNetCertChecked (req : CertifyRequest) : Except String Json := do
+  let prec ← checkDyadicPrec req.prec
+  if req.intervals.isEmpty then
+    throw "resnet_jet6: intervals must be non-empty"
+  let layersQ ← req.layers.mapM RawTanhLayer.toLayerRatChecked
+  validateTanhLayerChain layersQ "resnet_jet6"
+  let intervalsQ ← req.intervals.mapM RawInterval.toIntervalChecked
+  let fastLayers := layersQ.map fun l => compileTanhLayerDyadic l true prec
+  let subResults := intervalsQ.map fun qI =>
+    let I := IntervalDyadic.ofIntervalRat qI prec
+    certifyChannelsFastOnInterval fastLayers I prec req.depth
+  return Json.mkObj [
+    ("status", toJson "ok"),
+    ("engine", toJson "LeanDP-Cert/LeanCert-IntervalDyadic"),
+    ("prec", toJson prec),
+    ("depth", toJson req.depth),
+    ("subintervals", Json.arr subResults)
+  ]
+
+def errorJson (err : String) : Json :=
+  Json.mkObj [("status", toJson "error"), ("error", toJson err)]
+
 def handleCertifyJson (input : String) : Json :=
-  match Json.parse input with
-  | .error err =>
-    Json.mkObj [("status", toJson "error"), ("error", toJson err)]
-  | .ok j =>
-    let modeStr : String :=
-      match j.getObjValAs? String "mode" with
-      | .ok m => m
-      | .error _ => "resnet_jet6"
+  let res : Except String Json := do
+    let j ← Json.parse input
+    let modeStr ← getOptField j "mode" "resnet_jet6"
     if modeStr == "certify_dp_model" then
-      match fromJson? (α := RawDPModelCertRequest) j with
-      | .error err => Json.mkObj [("status", toJson "error"), ("error", toJson err)]
-      | .ok req => handleDPModelCert req
+      let req ← fromJson? (α := RawDPModelCertRequest) j
+      handleDPModelCertChecked req
+    else if modeStr == "certify_dpa4c" then
+      let req ← fromJson? (α := RawDPA4CCertRequest) j
+      handleDPA4CCertChecked req
+    else if modeStr == "resnet_jet6" then
+      let req ← fromJson? (α := CertifyRequest) j
+      handleResNetCertChecked req
     else
-      match fromJson? (α := CertifyRequest) j with
-      | .error err =>
-        Json.mkObj [("status", toJson "error"), ("error", toJson err)]
-      | .ok req =>
-        let prec := if req.prec ≤ 0 then req.prec else -53
-        let fastLayers := req.layers.map fun l =>
-          compileTanhLayerDyadic l.toLayerRat true prec
-        let subResults := req.intervals.map fun rawI =>
-          let I := IntervalDyadic.ofIntervalRat rawI.toInterval prec
-          certifyChannelsFastOnInterval fastLayers I prec req.depth
-        Json.mkObj [
-          ("status", toJson "ok"),
-          ("engine", toJson "LeanDP-Cert/LeanCert-IntervalDyadic"),
-          ("prec", toJson prec),
-          ("depth", toJson req.depth),
-          ("subintervals", Json.arr subResults)
-        ]
+      throw s!"unknown certification mode: '{modeStr}'"
+  match res with
+  | .ok out => out
+  | .error err => errorJson err
 
 def runSelfTest : Json :=
   let layer1 : TanhLayerRat :=
@@ -408,7 +709,11 @@ def main (args : List String) : IO UInt32 := do
     let resp := LeanDP.Exe.handleCertifyJson payload
     IO.println resp.compress
     return 0
-  | _ =>
+  | [] | ["--self-test"] =>
     let resp := LeanDP.Exe.runSelfTest
     IO.println resp.compress
     return 0
+  | _ =>
+    let resp := LeanDP.Exe.errorJson s!"unsupported CLI arguments: {args}"
+    IO.println resp.compress
+    return 1

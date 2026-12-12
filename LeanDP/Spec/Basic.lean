@@ -17,6 +17,14 @@ public import Mathlib.LinearAlgebra.Matrix.Trace
 Foundational geometric types (`Vec3`, `Mat3`, periodic lattice-tiled relative displacements) and
 the extended real domain `ExtReal = ℝ ⊔ {⊥_NaN}` required to model IEEE-754 / reverse-mode
 automatic differentiation (`0 * NaN = NaN`) in eager `xp.where` branches (`safe_gradient.py`).
+
+## Physical & Upstream Grounding
+- **Upstream Anchor**: `deepmd/dpmodel/utils/region.py` &
+  `deepmd/dpmodel/utils/safe_gradient.py::safe_for_vector_norm` (`deepmd-kit` v3.2.1).
+- **Tensor & Coordinate Convention**: 3×3 row-major Bravais cell matrix $\mathbf{h}$ with lattice
+  shift $\mathbf{n}\mathbf{h} = \sum_{a=0}^2 n_a \mathbf{h}_a$ ($n \in \mathbb{Z}^3$), independent
+  of minimum-image $r_c < L/2$ restrictions; eager reverse-AD over $\mathbb{R} \sqcup \{\bot_{\text{NaN}}\}$.
+- **Physical Units**: Atomic positions $\mathbf{r}_i$ and cell vectors $\mathbf{h}_a$ in `Å`.
 -/
 
 @[expose] public noncomputable section

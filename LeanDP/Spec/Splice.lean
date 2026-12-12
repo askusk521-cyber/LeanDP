@@ -15,6 +15,14 @@ public import Mathlib.Topology.Order.OrderClosed
 Reusable real-analysis infrastructure for splicing smooth branches across knots $x = a$
 (used for both radial cutoff switch functions at $r_s, r_c$ and `dp compress` piecewise
 quintic Hermite splines across multi-stride knots $s_k, s_{\text{ext}}$).
+
+## Physical & Upstream Grounding
+- **Upstream Anchor**: Piecewise knot transitions in `deepmd/dpmodel/utils/env_mat.py` ($r_s, r_c$)
+  and `deepmd/dpmodel/utils/tabulate.py::tabulate_fusion` ($s_k, s_{\text{ext}}, s_{\max}$).
+- **Smoothness Contract**: Establishes exact derivative-matching criteria for $C^1$ / $C^2$ gluing
+  ( guaranteeing continuous forces $\mathbf{F}_i \in C^1$ and bounded Hessian across cutoffs) and
+  non-$C^k$ jump obstruction witnesses.
+- **Physical Units**: Polymorphic over 1D real coordinates ($r$ in `Å` or spline coordinate $s$).
 -/
 
 @[expose] public noncomputable section

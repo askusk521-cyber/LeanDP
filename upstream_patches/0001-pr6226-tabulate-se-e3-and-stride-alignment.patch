@@ -1,0 +1,720 @@
+diff --git a/deepmd/dpmodel/utils/tabulate.py b/deepmd/dpmodel/utils/tabulate.py
+index b5bf2f3..f850b1d 100644
+--- a/deepmd/dpmodel/utils/tabulate.py
++++ b/deepmd/dpmodel/utils/tabulate.py
+@@ -34,7 +34,8 @@ def tabulate_fusion(
+     zeros = xp.zeros(xx.shape, dtype=xp.int64, device=device)
+     nspline = table.shape[0]
+     last_idx = xp.full(xx.shape, nspline - 1, dtype=xp.int64, device=device)
+-    first_stride = xp.astype(xp.floor((upper - lower) / stride0), xp.int64)
++    half = xp.asarray(0.5, dtype=reference.dtype, device=device)
++    first_stride = xp.astype(xp.floor((upper - lower) / stride0 + half), xp.int64)
+     first_stride_value = xp.astype(first_stride, reference.dtype)
+ 
+     first_idx = xp.astype(xp.floor((xx - lower) / stride0), xp.int64)
+diff --git a/deepmd/pt_expt/kernels/cuda/dpa1/graph_compress.py b/deepmd/pt_expt/kernels/cuda/dpa1/graph_compress.py
+index 360e04f..901d502 100644
+--- a/deepmd/pt_expt/kernels/cuda/dpa1/graph_compress.py
++++ b/deepmd/pt_expt/kernels/cuda/dpa1/graph_compress.py
+@@ -331,7 +331,7 @@ def _cpu_tabulate_fusion(
+     zeros = torch.zeros(xx.shape, dtype=torch.int64, device=xx.device)
+     nspline = tbl.shape[0]
+     last_idx = torch.full(xx.shape, nspline - 1, dtype=torch.int64, device=xx.device)
+-    first_stride = int((upper - lower) / stride0)
++    first_stride = round((float(upper) - float(lower)) / float(stride0))
+     first_stride_value = float(first_stride)
+ 
+     first_idx = torch.floor((xx - lower) / stride0).to(torch.int64)
+diff --git a/deepmd/utils/tabulate.py b/deepmd/utils/tabulate.py
+index 92497a5..9c569ed 100644
+--- a/deepmd/utils/tabulate.py
++++ b/deepmd/utils/tabulate.py
+@@ -97,14 +97,8 @@ class BaseTabulate(ABC):
+         if self.descrpt_type in ("Atten", "AEbdV2"):
+             uu = np.max(upper)
+             ll = np.min(lower)
+-            xx = np.arange(ll, uu, stride0, dtype=self.data_type)
+-            xx = np.append(
+-                xx,
+-                np.arange(uu, extrapolate * uu, stride1, dtype=self.data_type),
+-            )
+-            xx = np.append(xx, np.array([extrapolate * uu], dtype=self.data_type))
+-            nspline = ((uu - ll) / stride0 + (extrapolate * uu - uu) / stride1).astype(
+-                int
++            xx, nspline = self._build_one_sided_grid(
++                ll, uu, extrapolate, stride0, stride1
+             )
+             self._build_lower(
+                 "filter_net", xx, 0, uu, ll, stride0, stride1, extrapolate, nspline
+@@ -132,42 +126,23 @@ class BaseTabulate(ABC):
+                         )
+                         uu = upper[ielement]
+                         ll = lower[ielement]
+-                    xx = np.arange(ll, uu, stride0, dtype=self.data_type)
+-                    xx = np.append(
+-                        xx,
+-                        np.arange(uu, extrapolate * uu, stride1, dtype=self.data_type),
+-                    )
+-                    xx = np.append(
+-                        xx, np.array([extrapolate * uu], dtype=self.data_type)
++                    xx, nspline = self._build_one_sided_grid(
++                        ll, uu, extrapolate, stride0, stride1
+                     )
+-                    nspline = (
+-                        (uu - ll) / stride0 + (extrapolate * uu - uu) / stride1
+-                    ).astype(int)
+                     self._build_lower(
+                         net, xx, ii, uu, ll, stride0, stride1, extrapolate, nspline
+                     )
+         elif self.descrpt_type == "T":
+             xx_all = []
++            nspline_all = []
+             for ii in range(self.ntypes):
+                 ll = lower[ii]
+                 uu = upper[ii]
+-                xx = np.arange(extrapolate * ll, ll, stride1, dtype=self.data_type)
+-                xx = np.append(xx, np.arange(ll, uu, stride0, dtype=self.data_type))
+-                xx = np.append(
+-                    xx,
+-                    np.arange(
+-                        uu,
+-                        extrapolate * uu,
+-                        stride1,
+-                        dtype=self.data_type,
+-                    ),
++                xx, nspline_ii = self._build_two_sided_grid(
++                    ll, uu, extrapolate, stride0, stride1
+                 )
+-                xx = np.append(xx, np.array([extrapolate * uu], dtype=self.data_type))
+                 xx_all.append(xx)
+-            nspline = (
+-                (upper - lower) / stride0
+-                + 2 * ((extrapolate * upper - upper) / stride1)
+-            ).astype(int)
++                nspline_all.append(nspline_ii)
+             idx = 0
+             for ii in range(self.ntypes):
+                 ll = lower[ii]
+@@ -183,7 +158,7 @@ class BaseTabulate(ABC):
+                         stride0,
+                         stride1,
+                         extrapolate,
+-                        nspline[ii],
++                        nspline_all[ii],
+                     )
+                     idx += 1
+         elif self.descrpt_type == "T_TEBD":
+@@ -191,31 +166,12 @@ class BaseTabulate(ABC):
+             uu = np.max(upper)
+             ll = np.min(lower)
+ 
+-            # 2. Create a unique input grid xx for this shared geometric network based on the global range
+-            xx = np.arange(extrapolate * ll, ll, stride1, dtype=self.data_type)
+-            xx = np.append(
+-                xx,
+-                np.arange(ll, uu, stride0, dtype=self.data_type),
++            # 2. Create a unique input grid xx and exact spline interval count
++            xx, nspline = self._build_two_sided_grid(
++                ll, uu, extrapolate, stride0, stride1
+             )
+-            xx = np.append(
+-                xx,
+-                np.arange(
+-                    uu,
+-                    extrapolate * uu,
+-                    stride1,
+-                    dtype=self.data_type,
+-                ),
+-            )
+-            xx = np.append(xx, np.array([extrapolate * uu], dtype=self.data_type))
+-
+-            # 3. Calculate the number of spline points
+-            nspline = (
+-                (uu - ll) / stride0
+-                + ((extrapolate * uu - uu) / stride1)
+-                + ((ll - extrapolate * ll) / stride1)
+-            ).astype(int)
+ 
+-            # 4. Call _build_lower only once to generate the table for this shared network
++            # 3. Call _build_lower only once to generate the table for this shared network
+             geometric_net_name = "filter_net"
+             self._build_lower(
+                 geometric_net_name,
+@@ -251,17 +207,9 @@ class BaseTabulate(ABC):
+                         )
+                         uu = upper[ielement]
+                         ll = lower[ielement]
+-                    xx = np.arange(ll, uu, stride0, dtype=self.data_type)
+-                    xx = np.append(
+-                        xx,
+-                        np.arange(uu, extrapolate * uu, stride1, dtype=self.data_type),
++                    xx, nspline = self._build_one_sided_grid(
++                        ll, uu, extrapolate, stride0, stride1
+                     )
+-                    xx = np.append(
+-                        xx, np.array([extrapolate * uu], dtype=self.data_type)
+-                    )
+-                    nspline = (
+-                        (uu - ll) / stride0 + (extrapolate * uu - uu) / stride1
+-                    ).astype(int)
+                     self._build_lower(
+                         net, xx, ii, uu, ll, stride0, stride1, extrapolate, nspline
+                     )
+@@ -271,6 +219,89 @@ class BaseTabulate(ABC):
+         self._convert_numpy_to_tensor()
+         return self.lower, self.upper
+ 
++    @staticmethod
++    def _validated_num_intervals(
++        span: float,
++        stride: float,
++        region: str,
++    ) -> int:
++        """Return exact integer interval count for ``span / stride`` or raise ``ValueError``."""
++        span_f = float(span)
++        stride_f = float(stride)
++        if not np.isfinite(stride_f) or stride_f <= 0.0:
++            raise ValueError(
++                f"Tabulation {region} stride must be finite and positive, got {stride}."
++            )
++        if not np.isfinite(span_f) or span_f < 0.0:
++            raise ValueError(
++                f"Tabulation {region} width must be finite and non-negative, got {span}."
++            )
++        if span_f == 0.0:
++            return 0
++        ratio = span_f / stride_f
++        n_intervals = round(ratio)
++        if n_intervals <= 0 or not np.isclose(
++            n_intervals * stride_f,
++            span_f,
++            rtol=0.0,
++            atol=1e-9 * max(1.0, abs(span_f)),
++        ):
++            raise ValueError(
++                f"Tabulation {region} width ({span_f:g}) must be an integer "
++                f"multiple of stride ({stride_f:g}), got ratio {ratio:.12g}."
++            )
++        return n_intervals
++
++    def _build_one_sided_grid(
++        self,
++        ll: float,
++        uu: float,
++        extrapolate: float,
++        stride0: float,
++        stride1: float,
++    ) -> tuple[np.ndarray, int]:
++        """Build knot vector ``[ll, uu, extrapolate * uu]`` without float32 arange drift."""
++        ll_f = float(ll)
++        uu_f = float(uu)
++        extrapolate_f = float(extrapolate)
++        n_fine = self._validated_num_intervals(uu_f - ll_f, stride0, "fine")
++        n_high = self._validated_num_intervals(
++            extrapolate_f * uu_f - uu_f, stride1, "extrapolation"
++        )
++        xx_fine = ll_f + np.arange(n_fine, dtype=np.float64) * float(stride0)
++        xx_high = uu_f + np.arange(n_high, dtype=np.float64) * float(stride1)
++        xx_end = np.array([extrapolate_f * uu_f], dtype=np.float64)
++        xx = np.concatenate((xx_fine, xx_high, xx_end)).astype(self.data_type)
++        return xx, n_fine + n_high
++
++    def _build_two_sided_grid(
++        self,
++        ll: float,
++        uu: float,
++        extrapolate: float,
++        stride0: float,
++        stride1: float,
++    ) -> tuple[np.ndarray, int]:
++        """Build knot vector ``[extrapolate * ll, ll, uu, extrapolate * uu]``."""
++        ll_f = float(ll)
++        uu_f = float(uu)
++        extrapolate_f = float(extrapolate)
++        n_low = self._validated_num_intervals(
++            ll_f - extrapolate_f * ll_f, stride1, "lower extrapolation"
++        )
++        n_fine = self._validated_num_intervals(uu_f - ll_f, stride0, "fine")
++        n_high = self._validated_num_intervals(
++            extrapolate_f * uu_f - uu_f, stride1, "upper extrapolation"
++        )
++        xx_low = extrapolate_f * ll_f + np.arange(n_low, dtype=np.float64) * float(
++            stride1
++        )
++        xx_fine = ll_f + np.arange(n_fine, dtype=np.float64) * float(stride0)
++        xx_high = uu_f + np.arange(n_high, dtype=np.float64) * float(stride1)
++        xx_end = np.array([extrapolate_f * uu_f], dtype=np.float64)
++        xx = np.concatenate((xx_low, xx_fine, xx_high, xx_end)).astype(self.data_type)
++        return xx, n_low + n_fine + n_high
++
+     # generate_spline_table
+     def _build_lower(
+         self,
+@@ -279,24 +310,32 @@ class BaseTabulate(ABC):
+         idx: int,
+         upper: float,
+         lower: float,
+-        stride0: int,
+-        stride1: int,
+-        extrapolate: bool,
++        stride0: float,
++        stride1: float,
++        extrapolate: float,
+         nspline: int,
+     ) -> None:
+         vv, dd, d2 = self._make_data(xx, idx)
+         self.data[net] = np.zeros(
+             [nspline, 6 * self.last_layer_size], dtype=self.data_type
+         )
++        upper_f = float(upper)
++        lower_f = float(lower)
++        extrapolate_f = float(extrapolate)
+ 
+         # tt.shape: [nspline, self.last_layer_size]
+         if self.descrpt_type in ("Atten", "A", "AEbdV2", "R"):
+             tt = np.full((nspline, self.last_layer_size), stride1)  # pylint: disable=no-explicit-dtype
+-            tt[: int((upper - lower) / stride0), :] = stride0
++            n_fine = self._validated_num_intervals(upper_f - lower_f, stride0, "fine")
++            tt[:n_fine, :] = stride0
+         elif self.descrpt_type in ("T", "T_TEBD"):
+             tt = np.full((nspline, self.last_layer_size), stride1)  # pylint: disable=no-explicit-dtype
+-            start_index = int((lower - extrapolate * lower) / stride1) + 1
+-            end_index = start_index + int((upper - lower) / stride0)
++            start_index = self._validated_num_intervals(
++                lower_f - extrapolate_f * lower_f, stride1, "lower extrapolation"
++            )
++            end_index = start_index + self._validated_num_intervals(
++                upper_f - lower_f, stride0, "fine"
++            )
+             tt[start_index:end_index, :] = stride0
+         else:
+             raise RuntimeError("Unsupported descriptor")
+diff --git a/source/lib/src/gpu/tabulate.cu b/source/lib/src/gpu/tabulate.cu
+index a2ce1c7..6388100 100644
+--- a/source/lib/src/gpu/tabulate.cu
++++ b/source/lib/src/gpu/tabulate.cu
+@@ -77,7 +77,7 @@ __forceinline__ __device__ int locate_high_tail_xx(const FPTYPE& lower,
+                                                    const FPTYPE& stride0,
+                                                    const FPTYPE& stride1) {
+   const FPTYPE boundary_xx = nextafter_device(max, lower);
+-  const int first_stride = int((upper - lower) / stride0);
++  const int first_stride = int((upper - lower) / stride0 + (FPTYPE)0.5);
+   return first_stride + int((boundary_xx - upper) / stride1);
+ }
+ 
+@@ -89,8 +89,8 @@ __forceinline__ __device__ int locate_high_tail_xx_se_t(const FPTYPE& lower,
+                                                         const FPTYPE& stride0,
+                                                         const FPTYPE& stride1) {
+   const FPTYPE boundary_xx = nextafter_device(max, min);
+-  const int first_stride =
+-      int((lower - min) / stride1) + int((upper - lower) / stride0);
++  const int first_stride = int((lower - min) / stride1 + (FPTYPE)0.5) +
++                           int((upper - lower) / stride0 + (FPTYPE)0.5);
+   return first_stride + int((boundary_xx - upper) / stride1);
+ }
+ 
+@@ -113,11 +113,11 @@ __forceinline__ __device__ void locate_xx_se_a(FPTYPE& xx,
+     table_idx = (int)((xx - lower) / stride0);
+     xx -= (table_idx * stride0 + lower);
+   } else if (xx < max) {
+-    int first_stride = int((upper - lower) / stride0);
++    int first_stride = int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx = first_stride + (int)((xx - upper) / stride1);
+     xx -= ((table_idx - first_stride) * stride1 + upper);
+   } else {
+-    int first_stride = int((upper - lower) / stride0);
++    int first_stride = int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx = locate_high_tail_xx(lower, upper, max, stride0, stride1);
+     xx = max - ((table_idx - first_stride) * stride1 + upper);
+     extrapolate_delta = orig_xx - max;
+@@ -144,17 +144,17 @@ __forceinline__ __device__ void locate_xx_se_t(FPTYPE& xx,
+     table_idx = (int)((xx - min) / stride1);
+     xx -= (table_idx * stride1 + min);
+   } else if (xx < upper) {
+-    int first_stride = int((lower - min) / stride1);
++    int first_stride = int((lower - min) / stride1 + (FPTYPE)0.5);
+     table_idx = first_stride + (int)((xx - lower) / stride0);
+     xx -= ((table_idx - first_stride) * stride0 + lower);
+   } else if (xx < max) {
+-    int first_stride =
+-        int((lower - min) / stride1) + int((upper - lower) / stride0);
++    int first_stride = int((lower - min) / stride1 + (FPTYPE)0.5) +
++                       int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx = first_stride + (int)((xx - upper) / stride1);
+     xx -= ((table_idx - first_stride) * stride1 + upper);
+   } else {
+-    int first_stride =
+-        int((lower - min) / stride1) + int((upper - lower) / stride0);
++    int first_stride = int((lower - min) / stride1 + (FPTYPE)0.5) +
++                       int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx =
+         locate_high_tail_xx_se_t(lower, upper, min, max, stride0, stride1);
+     xx = max - ((table_idx - first_stride) * stride1 + upper);
+@@ -183,17 +183,17 @@ __forceinline__ __device__ void locate_xx_se_t_tebd(FPTYPE& xx,
+     table_idx = (int)((xx - min) / stride1);
+     xx -= (table_idx * stride1 + min);
+   } else if (xx < upper) {
+-    int first_stride = int((lower - min) / stride1);
++    int first_stride = int((lower - min) / stride1 + (FPTYPE)0.5);
+     table_idx = first_stride + (int)((xx - lower) / stride0);
+     xx -= ((table_idx - first_stride) * stride0 + lower);
+   } else if (xx < max) {
+-    int first_stride =
+-        int((lower - min) / stride1) + int((upper - lower) / stride0);
++    int first_stride = int((lower - min) / stride1 + (FPTYPE)0.5) +
++                       int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx = first_stride + (int)((xx - upper) / stride1);
+     xx -= ((table_idx - first_stride) * stride1 + upper);
+   } else {
+-    int first_stride =
+-        int((lower - min) / stride1) + int((upper - lower) / stride0);
++    int first_stride = int((lower - min) / stride1 + (FPTYPE)0.5) +
++                       int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx =
+         locate_high_tail_xx_se_t(lower, upper, min, max, stride0, stride1);
+     xx = max - ((table_idx - first_stride) * stride1 + upper);
+@@ -220,11 +220,11 @@ __forceinline__ __device__ void locate_xx_se_r(FPTYPE& xx,
+     table_idx = (int)((xx - lower) / stride0);
+     xx -= (table_idx * stride0 + lower);
+   } else if (xx < max) {
+-    int first_stride = int((upper - lower) / stride0);
++    int first_stride = int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx = first_stride + (int)((xx - upper) / stride1);
+     xx -= ((table_idx - first_stride) * stride1 + upper);
+   } else {
+-    int first_stride = int((upper - lower) / stride0);
++    int first_stride = int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx = locate_high_tail_xx(lower, upper, max, stride0, stride1);
+     xx = max - ((table_idx - first_stride) * stride1 + upper);
+     extrapolate_delta = orig_xx - max;
+diff --git a/source/lib/src/tabulate.cc b/source/lib/src/tabulate.cc
+index ff01186..33d6cab 100644
+--- a/source/lib/src/tabulate.cc
++++ b/source/lib/src/tabulate.cc
+@@ -25,7 +25,7 @@ inline int locate_high_tail_xx(const FPTYPE& lower,
+                                const FPTYPE& stride0,
+                                const FPTYPE& stride1) {
+   const FPTYPE boundary_xx = std::nextafter(max, lower);
+-  const int first_stride = int((upper - lower) / stride0);
++  const int first_stride = int((upper - lower) / stride0 + (FPTYPE)0.5);
+   return first_stride + int((boundary_xx - upper) / stride1);
+ }
+ 
+@@ -37,8 +37,8 @@ inline int locate_high_tail_xx_se_t(const FPTYPE& lower,
+                                     const FPTYPE& stride0,
+                                     const FPTYPE& stride1) {
+   const FPTYPE boundary_xx = std::nextafter(max, min);
+-  const int first_stride =
+-      int((lower - min) / stride1) + int((upper - lower) / stride0);
++  const int first_stride = int((lower - min) / stride1 + (FPTYPE)0.5) +
++                           int((upper - lower) / stride0 + (FPTYPE)0.5);
+   return first_stride + int((boundary_xx - upper) / stride1);
+ }
+ 
+@@ -61,11 +61,11 @@ inline void locate_xx(const FPTYPE& lower,
+     table_idx = (int)((xx - lower) / stride0);
+     xx -= (table_idx * stride0 + lower);
+   } else if (xx < max) {
+-    int first_stride = int((upper - lower) / stride0);
++    int first_stride = int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx = first_stride + (int)((xx - upper) / stride1);
+     xx -= ((table_idx - first_stride) * stride1 + upper);
+   } else {
+-    int first_stride = int((upper - lower) / stride0);
++    int first_stride = int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx = locate_high_tail_xx(lower, upper, max, stride0, stride1);
+     xx = max - ((table_idx - first_stride) * stride1 + upper);
+     extrapolate_delta = orig_xx - max;
+@@ -92,17 +92,17 @@ inline void locate_xx_se_t(const FPTYPE& lower,
+     table_idx = (int)((xx - min) / stride1);
+     xx -= (table_idx * stride1 + min);
+   } else if (xx < upper) {
+-    int first_stride = int((lower - min) / stride1);
++    int first_stride = int((lower - min) / stride1 + (FPTYPE)0.5);
+     table_idx = first_stride + (int)((xx - lower) / stride0);
+     xx -= ((table_idx - first_stride) * stride0 + lower);
+   } else if (xx < max) {
+-    int first_stride =
+-        int((lower - min) / stride1) + int((upper - lower) / stride0);
++    int first_stride = int((lower - min) / stride1 + (FPTYPE)0.5) +
++                       int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx = first_stride + (int)((xx - upper) / stride1);
+     xx -= ((table_idx - first_stride) * stride1 + upper);
+   } else {
+-    int first_stride =
+-        int((lower - min) / stride1) + int((upper - lower) / stride0);
++    int first_stride = int((lower - min) / stride1 + (FPTYPE)0.5) +
++                       int((upper - lower) / stride0 + (FPTYPE)0.5);
+     table_idx =
+         locate_high_tail_xx_se_t(lower, upper, min, max, stride0, stride1);
+     xx = max - ((table_idx - first_stride) * stride1 + upper);
+diff --git a/source/lib/tests/test_tabulate_extrapolate.cc b/source/lib/tests/test_tabulate_extrapolate.cc
+index a231a84..67562a1 100644
+--- a/source/lib/tests/test_tabulate_extrapolate.cc
++++ b/source/lib/tests/test_tabulate_extrapolate.cc
+@@ -909,6 +909,29 @@ TEST(TabulateExtrapolate, SeTTebdUsesC1LinearTails) {
+                      locate_se_t(kMax + 0.25));
+ }
+ 
++TEST(TabulateExtrapolate, Float32CoarseLookupRoundsFirstStride) {
++  // In float32, (2.0f - 0.0f) / 0.001f == 1999.99988f; rounding prevents
++  // first_stride from truncating to 1999 and shifting all coarse rows by -1.
++  const std::vector<float> info_f32 = {0.0f, 2.0f, 2.02f, 0.001f, 0.01f, -1.0f};
++  std::vector<float> table_f32((2000 + 2) * 6, 0.0f);
++  for (int i = 0; i < 2000; ++i) {
++    table_f32[i * 6] = 10.0f;
++  }
++  table_f32[2000 * 6] = 42.0f;
++  table_f32[2001 * 6] = 99.0f;
++
++  std::vector<float> out(1, 0.0f);
++  const std::vector<float> em_coarse = {2.005f};
++  deepmd::tabulate_fusion_se_r_cpu<float>(
++      out.data(), table_f32.data(), info_f32.data(), em_coarse.data(), 1, 1, 1);
++  EXPECT_NEAR(out[0], 42.0f, 1e-5f);
++
++  const std::vector<float> em_tail = {2.025f};
++  deepmd::tabulate_fusion_se_r_cpu<float>(
++      out.data(), table_f32.data(), info_f32.data(), em_tail.data(), 1, 1, 1);
++  EXPECT_NEAR(out[0], 99.0f, 1e-5f);
++}
++
+ #if GOOGLE_CUDA || TENSORFLOW_USE_ROCM
+ TEST(TabulateExtrapolate, SeAGpuUsesC1LinearTails) {
+   expect_linear_tail(se_a_value_gpu, se_a_grad_gpu, kLower - 0.25,
+diff --git a/source/op/pt/dpa1_graph_compress_kernel.cuh b/source/op/pt/dpa1_graph_compress_kernel.cuh
+index 50c38c8..55c2f43 100644
+--- a/source/op/pt/dpa1_graph_compress_kernel.cuh
++++ b/source/op/pt/dpa1_graph_compress_kernel.cuh
+@@ -92,7 +92,8 @@ struct TableLocation {
+ __device__ __forceinline__ int high_tail_index(
+     float lower, float upper, float table_max, float stride0, float stride1) {
+   const float boundary = nextafterf(table_max, lower);
+-  const int first_stride = static_cast<int>(__fdividef(upper - lower, stride0));
++  const int first_stride =
++      static_cast<int>(__fdividef(upper - lower, stride0) + 0.5f);
+   return first_stride + static_cast<int>(__fdividef(boundary - upper, stride1));
+ }
+ 
+@@ -114,13 +115,13 @@ __device__ __forceinline__ TableLocation locate_table(float radial,
+     location.coordinate -= location.index * stride0 + lower;
+   } else if (radial < table_max) {
+     const int first_stride =
+-        static_cast<int>(__fdividef(upper - lower, stride0));
++        static_cast<int>(__fdividef(upper - lower, stride0) + 0.5f);
+     location.index =
+         first_stride + static_cast<int>(__fdividef(radial - upper, stride1));
+     location.coordinate -= (location.index - first_stride) * stride1 + upper;
+   } else {
+     const int first_stride =
+-        static_cast<int>(__fdividef(upper - lower, stride0));
++        static_cast<int>(__fdividef(upper - lower, stride0) + 0.5f);
+     location.index = high_tail_index(lower, upper, table_max, stride0, stride1);
+     location.coordinate =
+         table_max - ((location.index - first_stride) * stride1 + upper);
+diff --git a/source/tests/common/dpmodel/test_model_compression.py b/source/tests/common/dpmodel/test_model_compression.py
+index 8599d3e..3904bee 100644
+--- a/source/tests/common/dpmodel/test_model_compression.py
++++ b/source/tests/common/dpmodel/test_model_compression.py
+@@ -17,6 +17,12 @@ from deepmd.dpmodel.descriptor.se_e2_a import (
+ from deepmd.dpmodel.descriptor.se_r import (
+     DescrptSeR,
+ )
++from deepmd.dpmodel.descriptor.se_t import (
++    DescrptSeT,
++)
++from deepmd.dpmodel.descriptor.se_t_tebd import (
++    DescrptSeTTebd,
++)
+ from deepmd.dpmodel.entrypoints.compress import (
+     enable_compression,
+ )
+@@ -30,6 +36,9 @@ from deepmd.dpmodel.utils.serialization import (
+     load_dp_model,
+     save_dp_model,
+ )
++from deepmd.utils.tabulate_math import (
++    DPTabulate,
++)
+ 
+ 
+ class TestDPModelCompression(unittest.TestCase):
+@@ -428,6 +437,178 @@ class TestDPModelCompression(unittest.TestCase):
+                     actual_output[key], expected_value, rtol=0.0, atol=1e-10
+                 )
+ 
++    def _eval_two_sided_table_point(
++        self,
++        table: np.ndarray,
++        lower: float,
++        upper: float,
++        table_min: float,
++        table_max: float,
++        stride0: float,
++        stride1: float,
++        xx: float,
++    ) -> np.ndarray:
++        n_low = round((lower - table_min) / stride1)
++        n_fine = round((upper - lower) / stride0)
++        if xx < table_min:
++            table_idx = 0
++            dx = 0.0
++            delta = xx - table_min
++        elif xx < lower:
++            table_idx = int((xx - table_min) / stride1)
++            dx = xx - (table_idx * stride1 + table_min)
++            delta = 0.0
++        elif xx < upper:
++            table_idx = n_low + int((xx - lower) / stride0)
++            dx = xx - ((table_idx - n_low) * stride0 + lower)
++            delta = 0.0
++        elif xx < table_max:
++            first_stride = n_low + n_fine
++            table_idx = first_stride + int((xx - upper) / stride1)
++            dx = xx - ((table_idx - first_stride) * stride1 + upper)
++            delta = 0.0
++        else:
++            first_stride = n_low + n_fine
++            table_idx = table.shape[0] - 1
++            dx = table_max - ((table_idx - first_stride) * stride1 + upper)
++            delta = xx - table_max
++        coeff = np.reshape(table[table_idx], (-1, 6))
++        return self._poly5(coeff, dx) + self._poly5_grad(coeff, dx) * delta
++
++    def test_se_e3_and_se_e3_tebd_two_sided_junction_alignment(self) -> None:
++        se_t = DescrptSeT(
++            rcut=6.0,
++            rcut_smth=5.0,
++            sel=[4, 4],
++            neuron=[8, 16, 32],
++            resnet_dt=False,
++            precision="float64",
++            seed=1234,
++        )
++        se_t_tebd = DescrptSeTTebd(
++            rcut=6.0,
++            rcut_smth=5.0,
++            sel=8,
++            ntypes=2,
++            neuron=[8, 16, 32],
++            tebd_dim=4,
++            tebd_input_mode="strip",
++            resnet_dt=False,
++            precision="float64",
++            seed=1234,
++        )
++        cases = (
++            (se_t, se_t.embeddings[(0, 0)], "filter_0_net_0", 0.02, 0.2),
++            (
++                se_t_tebd,
++                se_t_tebd.se_ttebd.embeddings[0],
++                "filter_net",
++                0.02,
++                0.2,
++            ),
++        )
++        for descrpt, net_mod, net_key, stride0, stride1 in cases:
++            tab = DPTabulate(
++                descrpt,
++                [8, 16, 32],
++                type_one_side=False,
++                exclude_types=[],
++                activation_fn="tanh",
++            )
++            lower_d, upper_d = tab.build(0.9, 5, stride0, stride1)
++            ll = float(lower_d[net_key])
++            uu = float(upper_d[net_key])
++            probe_points = (
++                5.0 * ll + 0.5 * stride1,
++                ll - 1e-5,
++                ll + 0.5 * stride0,
++                ll + 0.9999 * stride0,
++                0.5 * (ll + uu),
++                uu - 1e-5,
++                uu + 0.5 * stride1,
++                uu + 0.9999 * stride1,
++                uu + 1.5 * stride1,
++            )
++            for xx in probe_points:
++                actual = self._eval_two_sided_table_point(
++                    tab.data[net_key],
++                    ll,
++                    uu,
++                    5.0 * ll,
++                    5.0 * uu,
++                    stride0,
++                    stride1,
++                    xx,
++                )
++                expected = np.reshape(
++                    net_mod.call(np.array([[xx]], dtype=np.float64)),
++                    (-1,),
++                )
++                np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-8)
++
++    def test_tabulate_rejects_non_divisible_strides(self) -> None:
++        for bad_s0, bad_s1 in (
++            (0.03, 0.3),
++            (0.01, 0.3),
++            (-0.01, 0.1),
++            (0.0, 0.1),
++            (np.inf, 0.1),
++            (np.nan, 0.1),
++        ):
++            compressed = DescrptSeA.deserialize(self._make_descriptor().serialize())
++            with self.assertRaises(ValueError):
++                compressed.enable_compression(1.0, 5, bad_s0, bad_s1, -1)
++
++        for bad_extrapolate in (0.5, np.inf, np.nan):
++            compressed = DescrptSeA.deserialize(self._make_descriptor().serialize())
++            with self.assertRaises(ValueError):
++                compressed.enable_compression(1.0, bad_extrapolate, 0.01, 0.1, -1)
++
++        zero_extrap = DescrptSeA.deserialize(self._make_descriptor().serialize())
++        zero_extrap.enable_compression(1.0, 1.0, 0.01, 0.1, -1)
++        self.assertTrue(zero_extrap.compress)
++
++    def test_float32_fine_stride_grid_and_coarse_lookup_alignment(self) -> None:
++        descriptor = DescrptSeA(
++            rcut=6.0,
++            rcut_smth=5.0,
++            sel=[4],
++            neuron=[8, 16, 32],
++            axis_neuron=4,
++            resnet_dt=False,
++            precision="float32",
++            seed=1234,
++        )
++        descriptor["davg"] = np.tile(
++            np.array([[[10.0, 0.0, 0.0, 0.0]]], dtype=np.float32),
++            (1, 4, 1),
++        )
++        descriptor["dstd"] = np.ones((1, 4, 4), dtype=np.float32)
++
++        compressed = DescrptSeA.deserialize(descriptor.serialize())
++        compressed.enable_compression(0.5, 5, 0.001, 0.01, -1)
++        upper = float(compressed.compress_info[0][1])
++
++        # Verify fractional extrapolate on float32 bounds does not lose precision in span check
++        compressed_frac_ext = DescrptSeA.deserialize(descriptor.serialize())
++        compressed_frac_ext.enable_compression(0.5, 1.2, 0.01, 0.1, -1)
++        self.assertTrue(compressed_frac_ext.compress)
++
++        # Probe both fine region and coarse extrapolation region (s > upper)
++        for r_dist in (1.0, 1.0 / ((upper + 0.05) + 10.0)):
++            coord_f32 = np.array(
++                [[[0.0, 0.0, 0.0], [r_dist, 0.0, 0.0]]],
++                dtype=np.float32,
++            )
++            atype_i64 = np.array([[0, 0]], dtype=np.int64)
++            nlist_i64 = np.array(
++                [[[1, -1, -1, -1], [0, -1, -1, -1]]],
++                dtype=np.int64,
++            )
++            expected = descriptor.call(coord_f32, atype_i64, nlist_i64)[0]
++            actual = compressed.call(coord_f32, atype_i64, nlist_i64)[0]
++            np.testing.assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

@@ -182,3 +182,67 @@ def synthesize_boundary_golden_suite(
     )
 
     return (c1, c2, c3, c4, c5, c6)
+
+
+def synthesize_boundary_golden_suite_v2(
+    descriptor: DescriptorSpec,
+    *,
+    s_ext: float = 12.0,
+    mu0: float = 0.0,
+    sigma0: float = 0.1,
+    rmsnorm_eps: float = 1.0e-7,
+    contact_r_outer: float = 0.80,
+    contact_r_inner: float = 0.50,
+) -> tuple[BoundaryCase, ...]:
+    """Generate all 9 measure-zero geometric boundary manifolds (`Boundary Golden Suite v2`).
+
+    Extends the 6 v1 manifolds with 3 `DPA-4`/`DPA-4c` singular transition manifolds:
+    7. `r_near_rc_rmsnorm_eps_layer`: $r = r_c (1 - \\varepsilon_{\\text{rms}}^{1/8})$ where
+       $(1 - r/r_c)^4 = \\varepsilon_{\\text{rms}}^{1/2}$ hits the `RMSNorm` denominator knee;
+    8. `r_eq_contact_clamp_outer`: $r = r_{\\text{outer}}$ (`ContactClamp` onset splice);
+    9. `r_eq_contact_clamp_inner`: $r = r_{\\text{inner}}$ (`ContactClamp` saturation floor).
+    """
+    base6 = synthesize_boundary_golden_suite(
+        descriptor,
+        s_ext=s_ext,
+        mu0=mu0,
+        sigma0=sigma0,
+    )
+    rc = float(descriptor.rcut)
+    cell = base6[0].cell
+
+    # 7. r_ij = r_c * (1 - eps^(1/8)) -> (1 - r/r_c)^4 == sqrt(eps) RMSNorm boundary knee.
+    r_rms = rc * (1.0 - float(rmsnorm_eps) ** 0.125)
+    c7 = BoundaryCase(
+        manifold_id="r_near_rc_rmsnorm_eps_layer",
+        description=(
+            f"Isolated dimer at r* = {r_rms:.12f} A hitting DPA-4 RMSNorm boundary layer "
+            f"(1 - r*/r_c)^4 = sqrt(eps={rmsnorm_eps:g})"
+        ),
+        expected_regularity="C4_with_eps_boundary_amplification_or_C0_if_edge_norm",
+        coords=np.array([[0.0, 0.0, 0.0], [r_rms, 0.0, 0.0]], dtype=np.float64),
+        atypes=np.array([0, 0], dtype=np.int32),
+        cell=cell.copy(),
+    )
+
+    # 8. r_ij == r_outer: DPA-4/4c ContactClamp outer splice manifold (C^4 \ C^5).
+    c8 = BoundaryCase(
+        manifold_id="r_eq_contact_clamp_outer",
+        description=f"Short-range pair on ContactClamp outer splice r = {contact_r_outer} A",
+        expected_regularity="C4_not_C5_contact_clamp_onset",
+        coords=np.array([[0.0, 0.0, 0.0], [float(contact_r_outer), 0.0, 0.0]], dtype=np.float64),
+        atypes=np.array([0, 0], dtype=np.int32),
+        cell=cell.copy(),
+    )
+
+    # 9. r_ij == r_inner: DPA-4/4c ContactClamp inner frozen-core manifold.
+    c9 = BoundaryCase(
+        manifold_id="r_eq_contact_clamp_inner",
+        description=f"Short-range pair at ContactClamp inner floor r = {contact_r_inner} A",
+        expected_regularity="C4_frozen_radial_gradient_zero_inside_core",
+        coords=np.array([[0.0, 0.0, 0.0], [float(contact_r_inner), 0.0, 0.0]], dtype=np.float64),
+        atypes=np.array([0, 0], dtype=np.int32),
+        cell=cell.copy(),
+    )
+
+    return (*base6, c7, c8, c9)

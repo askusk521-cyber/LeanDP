@@ -1,0 +1,26 @@
+diff --git a/source/lib/include/switcher.h b/source/lib/include/switcher.h
+--- a/source/lib/include/switcher.h
++++ b/source/lib/include/switcher.h
+@@ -61,8 +61,8 @@
+ inline void spline5_switch(FPTYPE& vv,
+                            FPTYPE& dd,
+                            const FPTYPE& xx,
+-                           const float& rmin,
+-                           const float& rmax) {
++                           const FPTYPE& rmin,
++                           const FPTYPE& rmax) {
+   if (xx < rmin) {
+     dd = (FPTYPE)0.;
+     vv = (FPTYPE)1.;
+diff --git a/source/lib/src/gpu/prod_env_mat.cu b/source/lib/src/gpu/prod_env_mat.cu
+--- a/source/lib/src/gpu/prod_env_mat.cu
++++ b/source/lib/src/gpu/prod_env_mat.cu
+@@ -60,7 +60,7 @@
+ 
+ template <typename FPTYPE>
+ __device__ inline void spline5_switch(
+-    FPTYPE& vv, FPTYPE& dd, FPTYPE& xx, const float& rmin, const float& rmax) {
++    FPTYPE& vv, FPTYPE& dd, FPTYPE& xx, const FPTYPE& rmin, const FPTYPE& rmax) {
+   if (xx < rmin) {
+     dd = (FPTYPE)0.;
+     vv = (FPTYPE)1.;

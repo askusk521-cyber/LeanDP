@@ -16,6 +16,13 @@ public import Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv
 /-!
 # Complete Radial Cutoff Switch Regularity Hierarchy (`dpmodel/utils/env_mat.py`)
 
+## Physical & Upstream Grounding
+- **Upstream Anchor**: `deepmd/dpmodel/utils/env_mat.py::compute_smooth_weight` &
+  `compute_exp_sw` (`deepmd-kit` v3.2.1).
+- **Physical Units & Regime**: Interatomic distance $r$, smoothing onset $r_s$, and cutoff $r_c$
+  ($r_s < r_c$) in `Å`; switch weight $w(r) \in [0, 1]$ dimensionless.
+- **Pre-Gates**: Exponential switch gate `G4` requires $\exp(-\exp(20(r_c/r_s - 1))) \le \tau_{\text{prec}}$.
+
 Zero-`sorry` machine-checked proofs of the complete radial cutoff switch taxonomy:
 1. **Minimal-degree polynomial uniqueness**: $P(u) = 1 - 10 u^3 + 15 u^4 - 6 u^5$ is the unique
    polynomial of degree $\le 5$ satisfying $0, 1, 2$-order Hermite boundary conditions at $0$ and

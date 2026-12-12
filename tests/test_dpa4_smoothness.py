@@ -18,7 +18,7 @@ def test_dpa4_smoothness_lean_module_has_zero_sorry() -> None:
 
 
 def test_dpa4_and_dpa4c_smoothness_trichotomy_and_nve_alignment() -> None:
-    manifest = run_dpa4_smoothness_audit(REPO_ROOT, write_manifest=True)
+    manifest = run_dpa4_smoothness_audit(REPO_ROOT, write_manifest=False)
 
     # 1. C3CutoffEnvelope exact 4th-derivative Hockey-Stick jump 24 * C(p+3, 4) / r_c^4
     c3 = manifest["c3_cutoff_envelope"]

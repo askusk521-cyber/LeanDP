@@ -114,15 +114,27 @@ flowchart TD
 
 ---
 
-## 4. 可信计算基（Trusted Computing Base, TCB）边界审计表（v2.0 闭环）
+## 4. 可信计算基（Trusted Computing Base, TCB）边界审计表（v2.1 Fail-Closed 硬化闭环）
 
-为消除形式化证明层与实验步长证书之间的“内核—脚本断层”，`LeanDP` v2.0 将全部五项紧致算子（线性泛函样条交换、迭代 Gram 平方谱范数与中心—半径雅可比、`se_e2_a` 子空间张量展开、零惩罚球环余弦 + Delsarte 五阶 Legendre SOS 容量 + 半球矢量合力、单调八子胞环境矩阵二进区间包络）全部迁入 `LeanDP/Cert/TightForceBound.lean`（`0 sorry`）并编译进原生二进制 `.lake/build/bin/leandp-cert`（`Main.lean`）：
+为消除形式化证明层与实验步长证书之间的“内核—脚本断层”，并对齐 `LeanCert` / `SafeVerify` / `RadiiPolynomial` 形式化科学计算工程规范，`LeanDP` v2.1 将全部紧致算子按数学职责垂直解耦为五个 `<1,100` 行的独立模块（`DyadicRoots.lean`、`MatrixNorms.lean`、`SphericalPacking.lean`、`EnvMatBounds.lean`、`DPModelCertifier.lean`，由 `TightForceBound.lean` 统一导出），编译进 Fail-Closed 硬化版原生二进制 `.lake/build/bin/leandp-cert`（`Main.lean`），并由 [`Tests/AxiomAudit.lean`](../Tests/AxiomAudit.lean) 与 `leanchecker --fresh` 实施环境级公理与 `.olean` 内核重放门禁：
 
 | 组件模块 | 是否属于 TCB | 形式化/工程职责边界 |
 | --- | --- | --- |
-| **Lean 4 类型检查内核** (`leanprover/lean4:v4.36.0`) | **是（核心 TCB）** | 独立核验 `LeanDP/Spec/*.lean` 与 `LeanDP/Cert/*.lean` 全部公理规约与误差上界定理（`total_sorries == 0`）。 |
-| **`Mathlib4` 实分析与 `LeanCert` 二进区间库** | **是（基础库 TCB）** | 提供经证明的微积分（`ContDiff`、`HasDerivAt`、FTC）与向外舍入区间算术（`IntervalDyadic`、`IntervalRat`）。 |
-| **编译态原生签发器 `.lake/build/bin/leandp-cert`** (`Main.lean` + `TightForceBound.lean`) | **是（执行态 TCB）** | 在编译后的 Lean 4 原生机器码内独立执行 6-Jet 传播、$p=4$ 迭代 Gram 谱范数、中心—半径雅可比、Delsarte 四球壳容量/半球矢量合力与单调环境矩阵区间包络，直接输出精确有理数证书与推荐步长 $\Delta s_1^*$。 |
-| **IEEE-754 精确二进有理数反序列化器** (`Fraction.from_float` in `src/leandp/lean_backend.py`) | **是（I/O 胶水 TCB）** | 无损地将 `.dp`/`.pt`/`.pb` 双精度浮点权重映射为精确整数对 `(n, d)` 传入 `leandp-cert`，并将返回的有理上界经 `np.nextafter` 向 $+\infty$ 严格外舍入为 `float64`。 |
-| **Python NumPy 镜像计算层** (`dp_audit.py` `use_lean_kernel=False`) | **否（已移出 TCB）** | 仅作为快速诊断镜像，由 `tests/test_tight_force_tcb.py` 与 `leandp-cert` 交叉校对（相对偏差 $< 10^{-3}$）。 |
+| **Lean 4 类型检查内核与 `leanchecker`** (`leanprover/lean4:v4.36.0`) | **是（核心 TCB）** | 独立核验并从头重放 `LeanDP/Spec/*.lean`、`LeanDP/Cert/*.lean` 与 `Tests/AxiomAudit.lean`，由 `collectAxioms` 全环境扫描钉死公理集严格包含于 `{propext, Classical.choice, Quot.sound}`（零 `sorryAx`、零 `native_decide` 泄漏）。 |
+| **`Mathlib4` 实分析与 `LeanCert` 二进区间库** | **是（基础库 TCB）** | 以不可变 Commit SHA 锁定（`v4.36.0` / `fe6aa490`），提供经证明的微积分与显式定宽精度（`prec ≤ 0`）向外舍入二进区间算术（`IntervalDyadic`）。 |
+| **编译态原生签发器 `.lake/build/bin/leandp-cert`** (`Main.lean` + `LeanDP/Cert/*`) | **是（执行态 TCB）** | 在编译后的 Lean 4 原生机器码内独立执行 6-Jet 传播、$p=4$ 迭代 Gram 谱范数、中心—半径雅可比、Delsarte 四球壳容量/半球矢量合力与单调环境矩阵区间包络，直接输出精确有理数证书与推荐步长 $\Delta s_1^*$。 |
+| **Fail-Closed 二进有理数序列化边界** (`Main.lean` + `src/leandp/lean_backend.py`) | **是（I/O 胶水 TCB）** | 无损将 `.dp`/`.pt`/`.pb` 双精度权重映射为精确整数对 `(n, d)`，对 `d <= 0`、反转区间 `lo > hi`、`prec > 0`、非有限浮点数或维度失配强制 `Except.error` / `ValueError` 拒绝（严禁静默零值回退），并将有理上界经 `np.nextafter` 向 $+\infty$ 外舍入。 |
+| **Python NumPy 镜像计算层** (`dp_audit.py` `use_lean_kernel=False`) | **否（已移出 TCB）** | 仅作为快速诊断镜像，由 `tests/test_tight_force_tcb.py` 与 `leandp-cert` 只读交叉校对（相对偏差 $< 10^{-3}$）。 |
 | **经验探针构型合成、LAMMPS MD 驱动与绘图脚本** | **否（位于 TCB 之外）** | 用于经验误差下界测量、多后端对齐测试、长时动力学模拟与论文图表渲染。 |
+
+---
+
+## 5. 下一代架构演进路线图（P2 Roadmap：LCF 离线证书校验器与有限精度硬件语义）
+
+借鉴 `TorchLean`（`Verify/Certificate/`）与 `FLARE`（IEEE-754 硬件舍入推导）的前沿范式，`LeanDP` 下一阶段演进按以下优先级推进：
+
+1. **第一优先级（P2-A）—— LCF 式离线有理数证书工件与内核轻量校验器（进一步剥离编译态 C/JSON 运行时 TCB）**：
+   - 扩展 `leandp-cert` 导出结构化离线有理数证书工件 `StrideCertificate`（记录模型规格有理哈希、各子区间 6-Jet 包络见证、$p=4$ Gram 矩阵幂无穷范数见证、四球壳 Abel 合成上界及最终不等式见证）；
+   - 在 `LeanDP/Cert/` 内提供极简布尔核验函数 `verifyStrideCert : DPModelCertSpecRat → StrideCert → Bool` 及内核级可靠性定理 `verifyStrideCert_sound`，支持针对发版基准势函数生成独立 `.lean` 证书模块，由 `lake build` + `leanchecker --fresh` 在纯内核信任基下完成零编译器信任核验。
+2. **第二优先级（P2-B）—— 标量多态算子 IR 与 IEEE-754 有限精度查表舍入语义**：
+   - 将 `tabulate_fusion` 与 `DPA-4c` 霍纳（Horner）求值中的局部坐标减法 `(s - s_k)`、`float32`/`float64` 乘加舍入、次正规数下溢及 `BaseTabulate` `np.arange` 网格节点累积漂移纳入显式 IEEE-754 有限精度执行语义，用形式化定理端到端导出硬件舍入误差包络项。

@@ -18,6 +18,15 @@ public import Mathlib.MeasureTheory.Integral.IntervalIntegral.FundThmCalculus
 /-!
 # `dp compress` Dual-Stride Quintic Hermite Spline & Sharp Peano Remainder Proofs (`LeanDP-Cert`)
 
+## Physical & Upstream Grounding
+- **Upstream Anchor**: `deepmd/utils/tabulate.py::BaseTabulate._build_lower` &
+  `deepmd/dpmodel/utils/tabulate.py::tabulate_fusion` (`deepmd-kit` v3.2.1).
+- **Grid & Algebraic Convention**: 6-coefficient Horner quintic polynomial on $[s_k, s_k + h_k]$
+  matching $(G, G', G'')$ at both knots; dual-stride transition $\Delta s_1 \to \Delta s_2$ at
+  integer junction $s_{\text{ext}}$ and linear tangent extrapolation outside $(s_{\min}, s_{\max})$.
+- **Pre-Gates**: Exact rational divisibility $(s_{\text{ext}} - s_{\min})/\Delta s_1 \in \mathbb{N}^+$
+  and $(s_{\max} - s_{\text{ext}})/\Delta s_2 \in \mathbb{N}^+$, plus $C^6$ activation gate (`G3`).
+
 Zero-`sorry` machine-checked proofs for `BaseTabulate._build_lower` (`deepmd/utils/tabulate.py`)
 and `tabulate_fusion` (`deepmd/dpmodel/utils/tabulate.py`):
 1. **Global $C^2$ splicing across arbitrary dual-stride transitions** ($\Delta s_1 \to \Delta s_2$

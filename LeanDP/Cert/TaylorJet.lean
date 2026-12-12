@@ -14,6 +14,14 @@ public import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
 /-!
 # 6th-Order Riccati Taylor-Jet Propagation for Residual `tanh` Embedding Nets
 
+## Physical & Upstream Grounding
+- **Upstream Anchor**: `deepmd/dpmodel/utils/network.py::EmbeddingNet` (`deepmd-kit` v3.2.1).
+- **Tensor & Precision Convention**: Row-vector affine layers $\mathbf{z} = \mathbf{x}\mathbf{W} + \mathbf{b}$
+  with `resnet_dt` `idt` scaling and doubling concatenation $[\mathbf{x}, \mathbf{x}]$ when
+  $M_l = 2 M_{l-1}$; propagated over `LeanCert.Core.IntervalDyadic` (`prec ≤ 0`).
+- **Physical Units**: Dimensionless normalized spline input $s \in [s_{\min}, s_{\max}]$ and latent
+  embedding channels $G_m(s)$; 6th derivative recovered as $G_m^{(6)}(\xi) = 720 \cdot y_{6,m}(\xi)$.
+
 Avoids Faà di Bruno symbolic AST explosion when bounding $|G_m^{(6)}(\xi)|$ over sub-intervals
 $[s_k, s_{k+1}]$ by propagating normalized 6-jets $(y_0, y_1, \dots, y_6)$ (where
 $y_d = y^{(d)} / d!$) through `y = tanh(z)` via the quadratic Riccati ODE $y' = (1 - y^2) z'$:

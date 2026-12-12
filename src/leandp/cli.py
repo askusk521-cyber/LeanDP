@@ -9,14 +9,20 @@ from pathlib import Path
 
 import numpy as np
 
-from leandp.boundary import synthesize_boundary_golden_suite
+from leandp.boundary import (
+    synthesize_boundary_golden_suite,
+    synthesize_boundary_golden_suite_v2,
+)
 from leandp.cert import recommend_certified_strides
+from leandp.corpus_audit import run_community_corpus_audit
 from leandp.dp_audit import audit_dp_well_formedness, recommend_dp_model_stride
+from leandp.dpa4c_cert import certify_dpa4c_checkpoint
 from leandp.experiments import (
     run_act1_continuum_gap,
     run_act2_tensor_axioms,
     run_act3_compression_ucurve,
 )
+from leandp.fp32_tabulate import run_fp32_horner_and_resnet_dt_unlock_benchmark
 from leandp.gates import count_lean_sorries
 from leandp.spec import DescriptorSpec
 
@@ -47,6 +53,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--rcut-smth", type=str, default="5.0", help="Exact rcut_smth rational string"
     )
     p_bound.add_argument("--sel", type=int, nargs="+", default=[48], help="Neighbor sel caps")
+    p_bound.add_argument(
+        "--v2",
+        action="store_true",
+        help="Emit all 9 Boundary Golden Suite v2 manifolds (including DPA-4/4c transitions)",
+    )
     p_bound.add_argument("--output", type=Path, default=None, help="Optional JSON output path")
 
     p_demo = sub.add_parser(
@@ -82,6 +93,38 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Verify 6-jet channel bounds directly via compiled Lean 4 `leandp-cert` binary",
     )
+
+    p_dpa4c = sub.add_parser(
+        "certify-dpa4c",
+        help="Certify `DPA-4c` `.pt` model via native `leandp-cert` & Sobolev low-rank synthesis",
+    )
+    p_dpa4c.add_argument("model_path", type=Path, help="Path to `DPA-4c` `.pt` checkpoint")
+    p_dpa4c.add_argument(
+        "--min-nbor-dist",
+        type=str,
+        default="0.90",
+        help="Exact rational minimum neighbor distance (Angstrom)",
+    )
+    p_dpa4c.add_argument(
+        "--low-rank-mode",
+        choices=("leandp_sobolev", "upstream", "none"),
+        default="leandp_sobolev",
+        help="Low-rank scalar channel basis synthesis mode",
+    )
+
+    p_fp32 = sub.add_parser(
+        "unlock-fp32",
+        help="Run offline `fp64->fp32` Horner & `resnet_dt=True` compression unlock benchmark",
+    )
+    p_fp32.add_argument("--frozen-dir", type=Path, default=Path("datasets/frozen"))
+    p_fp32.add_argument("--manifests-dir", type=Path, default=Path("manifests"))
+
+    p_corpus = sub.add_parser(
+        "audit-corpus",
+        help="Audit 25+ open-source community MLIP checkpoints across 4 DeePMD generations",
+    )
+    p_corpus.add_argument("--corpus-dir", type=Path, default=Path("data/cache/leandp_corpus"))
+    p_corpus.add_argument("--manifests-dir", type=Path, default=Path("manifests"))
 
     p_bench = sub.add_parser(
         "run-benchmarks",
@@ -128,7 +171,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             rcut_smth=args.rcut_smth,
             sel=args.sel,
         )
-        suite = synthesize_boundary_golden_suite(desc)
+        suite = (
+            synthesize_boundary_golden_suite_v2(desc)
+            if args.v2
+            else synthesize_boundary_golden_suite(desc)
+        )
         payload = {
             "descriptor_identity": desc.identity,
             "count": len(suite),
@@ -246,6 +293,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             summary["act3_min_f64_tightness_ratio"] = m3["min_float64_truncation_tightness_ratio"]
             summary["act3_ts_hessian"] = m3["malonaldehyde_ts_hessian_audit"]
         print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.command == "certify-dpa4c":
+        rep = certify_dpa4c_checkpoint(
+            args.model_path,
+            min_nbor_dist=args.min_nbor_dist,
+            low_rank_mode=args.low_rank_mode,
+        )
+        print(json.dumps(rep, indent=2))
+        return 0
+
+    if args.command == "unlock-fp32":
+        rep = run_fp32_horner_and_resnet_dt_unlock_benchmark(args.frozen_dir, args.manifests_dir)
+        print(json.dumps(rep, indent=2))
+        return 0
+
+    if args.command == "audit-corpus":
+        rep = run_community_corpus_audit(args.corpus_dir, args.manifests_dir)
+        print(json.dumps(rep["summary_statistics"], indent=2))
         return 0
 
     return 1

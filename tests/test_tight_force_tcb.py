@@ -32,7 +32,7 @@ def test_tcb_audit_table_excludes_python_numerical_math() -> None:
 
 
 def test_native_leandp_cert_binary_encloses_all_frozen_models_with_tightness_le_25() -> None:
-    manifest = run_native_tcb_frozen_audit(REPO_ROOT, subdivisions=256, write_manifest=True)
+    manifest = run_native_tcb_frozen_audit(REPO_ROOT, subdivisions=256, write_manifest=False)
     assert manifest["total_sorries_including_main"] == 0
     assert manifest["total_stride_evaluations"] == 96
     assert manifest["bound_violation_count"] == 0

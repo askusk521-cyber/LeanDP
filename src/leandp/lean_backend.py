@@ -19,19 +19,57 @@ DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def _rat_to_json(val: Fraction | float | int) -> dict[str, int]:
     """Convert an exact Fraction, int, or IEEE-754 binary64 float to LeanCert ``RawRat`` JSON."""
-    frac = (
-        val
-        if isinstance(val, Fraction)
-        else (Fraction(val, 1) if isinstance(val, int) else Fraction.from_float(float(val)))
-    )
+    if isinstance(val, bool):
+        raise TypeError("Boolean is not a valid rational TCB input")
+    if isinstance(val, Fraction):
+        frac = val
+    elif isinstance(val, int):
+        frac = Fraction(val, 1)
+    else:
+        f_val = float(val)
+        if not np.isfinite(f_val):
+            raise ValueError(f"Non-finite float {val!r} cannot be serialized to exact RawRat")
+        frac = Fraction.from_float(f_val)
     return {"n": int(frac.numerator), "d": int(frac.denominator)}
 
 
 def _json_to_fraction(obj: dict[str, int]) -> Fraction:
-    den = int(obj["d"])
-    if den == 0:
-        return Fraction(0, 1)
-    return Fraction(int(obj["n"]), den)
+    """Fail-closed deserializer for ``RawRat`` JSON objects returned by ``leandp-cert``."""
+    if not isinstance(obj, dict) or "n" not in obj or "d" not in obj:
+        raise ValueError(f"Malformed RawRat JSON object: {obj!r}")
+    num = obj["n"]
+    den = obj["d"]
+    if (
+        isinstance(num, bool)
+        or isinstance(den, bool)
+        or not isinstance(num, int)
+        or not isinstance(den, int)
+    ):
+        raise ValueError(f"RawRat fields 'n' and 'd' must be integers, got: {obj!r}")
+    if den <= 0:
+        raise ValueError(f"Non-positive RawRat denominator in TCB payload: {obj!r}")
+    return Fraction(num, den)
+
+
+def invoke_leandp_cert_raw(
+    payload: dict[str, object] | str,
+    *,
+    repo_root: Path | None = None,
+) -> dict[str, Any]:
+    """Send a JSON payload to ``leandp-cert --stdin`` and return the parsed JSON response."""
+    binary = resolve_leandp_cert_binary(repo_root)
+    raw_text = payload if isinstance(payload, str) else json.dumps(payload)
+    proc = subprocess.run(
+        [str(binary), "--stdin"],
+        input=raw_text,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    resp = json.loads(proc.stdout)
+    if not isinstance(resp, dict):
+        raise RuntimeError(f"Expected JSON object from leandp-cert, got: {resp!r}")
+    return resp
 
 
 def fraction_to_float64_upper(q: Fraction) -> float:
@@ -125,6 +163,49 @@ class LeanDPModelStrideBound:
     @property
     def naive_spectral_force_bound(self) -> float:
         return fraction_to_float64_upper(self.naive_spectral_force_bound_rat)
+
+
+@dataclass(frozen=True, slots=True)
+class LeanDPA4CStrideBound:
+    """Exact rational `DPA-4c` force & low-rank bounds emitted by compiled ``leandp-cert``."""
+
+    stride: Fraction
+    table_segments: int
+    certified_force_bound_rat: Fraction
+    peano_force_bound_rat: Fraction
+    low_rank_force_bound_rat: Fraction
+    horner_fp32_force_bound_rat: Fraction
+    max_channel_m6_rat: Fraction
+    max_channel_m1_rat: Fraction
+    low_rank_channel_deriv_bound_rat: Fraction
+
+    @property
+    def certified_force_bound(self) -> float:
+        return fraction_to_float64_upper(self.certified_force_bound_rat)
+
+    @property
+    def peano_force_bound(self) -> float:
+        return fraction_to_float64_upper(self.peano_force_bound_rat)
+
+    @property
+    def low_rank_force_bound(self) -> float:
+        return fraction_to_float64_upper(self.low_rank_force_bound_rat)
+
+    @property
+    def horner_fp32_force_bound(self) -> float:
+        return fraction_to_float64_upper(self.horner_fp32_force_bound_rat)
+
+    @property
+    def max_channel_m6(self) -> float:
+        return fraction_to_float64_upper(self.max_channel_m6_rat)
+
+    @property
+    def max_channel_m1(self) -> float:
+        return fraction_to_float64_upper(self.max_channel_m1_rat)
+
+    @property
+    def low_rank_channel_deriv_bound(self) -> float:
+        return fraction_to_float64_upper(self.low_rank_channel_deriv_bound_rat)
 
 
 def _serialize_layers_for_lean(
@@ -421,3 +502,116 @@ def certify_resnet_via_lean(
             )
         )
     return tuple(results)
+
+
+def _serialize_linear_no_bias_for_lean(w_raw: np.ndarray) -> dict[str, object]:
+    w = np.asarray(w_raw, dtype=np.float64)
+    n_in, n_out = w.shape
+    return {
+        "n_in": int(n_in),
+        "n_out": int(n_out),
+        "weight": [[_rat_to_json(float(w[i, j])) for j in range(n_out)] for i in range(n_in)],
+    }
+
+
+def certify_dpa4c_via_lean(
+    *,
+    rcut: Fraction | float,
+    min_nbor_dist: Fraction | float,
+    n_nbor_max: int,
+    is_bessel: bool,
+    freqs: Sequence[Fraction | float],
+    gaussian_coeff: Fraction | float,
+    hidden_weights: Sequence[np.ndarray],
+    output_weight: np.ndarray,
+    output_scale: Fraction | float = 1.0,
+    mode_head_weight: np.ndarray | None = None,
+    residual_output_weight: np.ndarray | None = None,
+    pair_scale_max: Fraction | float = 1.0,
+    readout_and_fit_lip: Fraction | float = 1.0,
+    envelope_deriv_max: Fraction | float = 0.0,
+    angular_lip: Fraction | float = 3.0,
+    low_rank_delta0: Sequence[Fraction | float] = (),
+    low_rank_delta1: Sequence[Fraction | float] = (),
+    low_rank_delta2: Sequence[Fraction | float] = (),
+    eps_fp32: Fraction | float = Fraction(1, 2**24),
+    eps_fp64: Fraction | float = Fraction(1, 2**53),
+    horner_factor: Fraction | float = 5,
+    subdivisions: int = 1024,
+    strides: Sequence[Fraction],
+    target_force_tol: Fraction | float | None = None,
+    prec: int = -53,
+    depth: int = 14,
+    repo_root: Path | None = None,
+) -> tuple[tuple[LeanDPA4CStrideBound, ...], Fraction | None]:
+    """Invoke compiled Lean 4 ``leandp-cert`` (`mode = "certify_dpa4c"`) on a `DPA-4c` model."""
+    if not strides:
+        raise ValueError("strides must be non-empty")
+
+    binary = resolve_leandp_cert_binary(repo_root)
+    payload: dict[str, object] = {
+        "mode": "certify_dpa4c",
+        "rcut": _rat_to_json(rcut),
+        "min_nbor_dist": _rat_to_json(min_nbor_dist),
+        "n_nbor_max": int(n_nbor_max),
+        "is_bessel": bool(is_bessel),
+        "freqs": [_rat_to_json(f) for f in freqs],
+        "gaussian_coeff": _rat_to_json(gaussian_coeff),
+        "hidden_layers": [_serialize_linear_no_bias_for_lean(w) for w in hidden_weights],
+        "output_layer": _serialize_linear_no_bias_for_lean(output_weight),
+        "output_scale": _rat_to_json(output_scale),
+        "pair_scale_max": _rat_to_json(pair_scale_max),
+        "readout_and_fit_lip": _rat_to_json(readout_and_fit_lip),
+        "envelope_deriv_max": _rat_to_json(envelope_deriv_max),
+        "angular_lip": _rat_to_json(angular_lip),
+        "low_rank_delta0": [_rat_to_json(v) for v in low_rank_delta0],
+        "low_rank_delta1": [_rat_to_json(v) for v in low_rank_delta1],
+        "low_rank_delta2": [_rat_to_json(v) for v in low_rank_delta2],
+        "eps_fp32": _rat_to_json(eps_fp32),
+        "eps_fp64": _rat_to_json(eps_fp64),
+        "horner_factor": _rat_to_json(horner_factor),
+        "subdivisions": int(subdivisions),
+        "strides": [_rat_to_json(h) for h in strides],
+        "prec": int(prec),
+        "depth": int(depth),
+    }
+    if mode_head_weight is not None:
+        payload["mode_head"] = _serialize_linear_no_bias_for_lean(mode_head_weight)
+    if residual_output_weight is not None:
+        payload["residual_output_layer"] = _serialize_linear_no_bias_for_lean(
+            residual_output_weight
+        )
+    if target_force_tol is not None:
+        payload["target_force_tol"] = _rat_to_json(target_force_tol)
+
+    proc = subprocess.run(
+        [str(binary), "--stdin"],
+        input=json.dumps(payload),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    resp = json.loads(proc.stdout)
+    if resp.get("status") != "ok":
+        raise RuntimeError(f"leandp-cert (certify_dpa4c) returned error: {resp}")
+
+    rec_raw = resp.get("recommended_stride")
+    rec_stride = _json_to_fraction(rec_raw) if isinstance(rec_raw, dict) else None
+    out: list[LeanDPA4CStrideBound] = []
+    for item in resp["results"]:
+        out.append(
+            LeanDPA4CStrideBound(
+                stride=_json_to_fraction(item["stride"]),
+                table_segments=int(item["table_segments"]),
+                certified_force_bound_rat=_json_to_fraction(item["certified_force_bound"]),
+                peano_force_bound_rat=_json_to_fraction(item["peano_force_bound"]),
+                low_rank_force_bound_rat=_json_to_fraction(item["low_rank_force_bound"]),
+                horner_fp32_force_bound_rat=_json_to_fraction(item["horner_fp32_force_bound"]),
+                max_channel_m6_rat=_json_to_fraction(item["max_channel_m6"]),
+                max_channel_m1_rat=_json_to_fraction(item["max_channel_m1"]),
+                low_rank_channel_deriv_bound_rat=_json_to_fraction(
+                    item["low_rank_channel_deriv_bound"]
+                ),
+            )
+        )
+    return tuple(out), rec_stride
