@@ -1,0 +1,175 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=1.9cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs,longtable,array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!65!black,citecolor=blue!65!black,urlcolor=blue!65!black]{hyperref}
+
+\renewcommand{\thesection}{S\arabic{section}}
+\renewcommand{\thetable}{S\arabic{table}}
+\renewcommand{\thefigure}{S\arabic{figure}}
+\renewcommand{\theequation}{S\arabic{equation}}
+
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+
+\title{\textbf{Supplementary Information for:\\
+Formal Error Ledgers for Controlled Atomistic Simulation: Unlocking Cache-Resident Low-Rank Mega-Kernels and Single-Precision Hamiltonian Fidelity in Deep Learning Potentials}}
+\author{LeanDP Contributors\\
+\small Repository: \url{https://github.com/askusk521-cyber/LeanDP}}
+\date{}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\bigskip
+
+\section{Philosophical Foundation: Controlled Approximation vs.\ Structural Amplification}
+
+Molecular simulation is fundamentally a hierarchy of controlled approximations: density functional theory (DFT) exchange--correlation functionals ($\sim 10$--$30\ \mathrm{meV/atom}$), machine-learning interatomic potential (MLIP) statistical fitting errors ($\sigma_F \approx 20$--$50\ \mathrm{meV/\AA}$), finite symplectic integration steps ($\Delta t = 0.5$--$1.0\ \mathrm{fs}$), finite interaction cutoffs ($r_c = 5$--$6\ \mathrm{\AA}$), IEEE-754 floating-point arithmetic, quintic Hermite spline tabulation, and low-rank radial basis factorizations. Consequently, physical simulation software does \emph{not} require pure-mathematics $\mathbb{R}$-exactness ($=0$ residual) or global $C^\infty$ analyticity everywhere. Rather, Backward Error Analysis~\cite{hairer2006geometric} and statistical mechanics impose two distinct requirements:
+\begin{enumerate}
+  \item \textbf{Conservative $C^2$ Hamiltonian structure ($E \in C^2(\mathbb{R}^{3N}), \mathbf{F}_i = -\nabla_{\mathbf{r}_i} E$)}: Ensures existence of a modified shadow Hamiltonian $\tilde{H} = H + O(\Delta t^2)$ under Velocity--Verlet integration, preventing secular microcanonical (NVE) energy drift and spurious Nos\'e--Hoover reservoir heat pumping over nanosecond trajectories.
+  \item \textbf{Quantitative multi-operator perturbation bounds}: Ensures that algorithmic accelerations (tabulated splines, single-precision Horner kernels, low-rank radial projections) remain bounded well below epistemic force uncertainty without hidden $1/h$ or $\varepsilon^{-H/2}$ singular amplifications.
+\end{enumerate}
+
+The purpose of \textsc{LeanDP} (\texttt{Lean 4.36.0} + \texttt{Mathlib4} + \texttt{LeanCert}) is therefore \emph{not} to act as a defensive ``boolean math police'' that blocks users with \texttt{RuntimeError} gates, but to establish a machine-checked multi-operator error ledger that \emph{unlocks} high-throughput simulation regimes suppressed by conservative legacy software heuristics.
+
+\section{Trusted Computing Base (TCB) and Soundness Audit}
+
+Every formal specification in \texttt{LeanDP/Spec/*.lean}, every dyadic Taylor-jet and spline enclosure in \texttt{LeanDP/Cert/*.lean}, and the standalone JSON certifier \texttt{Main.lean} (\texttt{.lake/build/bin/leandp-cert}) are verified under four independent TCB guardrails:
+\begin{itemize}
+  \item \textbf{Modular size \& grounding discipline}: All 20 \texttt{.lean} library modules satisfy the $\le 1,200$-line hard cap and carry an explicit \texttt{Physical \& Upstream Grounding} header anchoring units (\texttt{eV}, \texttt{\AA}, \texttt{eV/\AA}), row-vector affine conventions ($\mathbf{y} = \mathbf{x}\mathbf{W} + \mathbf{b}$, width-doubling skip $[\mathbf{x},\mathbf{x}]$), and upstream \texttt{deepmd-kit v3.2.1} symbols.
+  \item \textbf{Whole-environment \texttt{collectAxioms} \& \texttt{\#assert\_trust kernel} sweep} (\texttt{Tests/AxiomAudit.lean}): Traverses every public constant in \texttt{LeanDP.*} and \texttt{Main} across compiled \texttt{.olean} boundaries and verifies dependence strictly on Lean's three foundational axioms $\{\texttt{propext}, \texttt{Classical.choice}, \texttt{Quot.sound}\}$---zero \texttt{sorryAx}, zero user \texttt{axiom}, zero \texttt{Lean.ofReduceBool} (\texttt{native\_decide}), and zero \texttt{@[implemented\_by]} or \texttt{@[csimp]} overrides.
+  \item \textbf{Independent kernel replay}: Every module passes fresh sequential \texttt{lake env leanchecker} kernel replay.
+  \item \textbf{Fail-closed JSON deserialization} (\texttt{Main.lean}, \texttt{EXE-01}): Rejects zero denominators, inverted intervals ($\mathrm{hi} < \mathrm{lo}$), positive dyadic precision ($\mathrm{prec} > 0$), non-finite floats, or ragged weight matrices with structured \texttt{Except.error} diagnostics.
+\end{itemize}
+
+\section{Complete Formal-to-Upstream Traceability Matrix}
+
+Table~\ref{tab:traceability} lists all 33 flagship machine-checked declarations compiled in \texttt{LeanDP} and pinned at compile time by \texttt{Tests/ReferenceCheck.lean}.
+
+\begin{small}
+\begin{longtable}{@{}p{1.5cm}p{3.9cm}p{5.5cm}p{5.0cm}@{}}
+\caption{Machine-checked \textsc{LeanDP} claims, Lean 4 declarations, and upstream \texttt{deepmd-kit v3.2.1} anchors.}\label{tab:traceability}\\
+\toprule
+\textbf{ID} & \textbf{Lean 4 Module} & \textbf{Declaration} & \textbf{Upstream Anchor} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{ID} & \textbf{Lean 4 Module} & \textbf{Declaration} & \textbf{Upstream Anchor} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\texttt{SPEC-01} & \texttt{Spec/Basic.lean} & \texttt{safeForVectorNormPullback\_no\_nan} & \texttt{safe\_gradient.py::safe\_for\_vector\_norm} \\
+\texttt{SPEC-02} & \texttt{Spec/Splice.lean} & \texttt{contDiff\_two\_splice} & \texttt{env\_mat.py} (piecewise knot gluing) \\
+\texttt{SPEC-03} & \texttt{Spec/Switch.lean} & \texttt{quinticSwitch\_contDiff\_two} & \texttt{env\_mat.py::compute\_smooth\_weight} \\
+\texttt{SPEC-04} & \texttt{Spec/Switch.lean} & \texttt{quinticSwitch\_not\_contDiff\_three} & \texttt{env\_mat.py::compute\_smooth\_weight} \\
+\texttt{SPEC-05} & \texttt{Spec/Switch.lean} & \texttt{expSwitchMasked\_not\_continuousAt\_rc} & \texttt{env\_mat.py::compute\_exp\_sw} \\
+\texttt{SPEC-06} & \texttt{Spec/EnvMat.lean} & \texttt{radialSlotHandover\_contDiffOn\_two} & \texttt{env\_mat.py::EnvMat.call} \\
+\texttt{SPEC-07} & \texttt{Spec/EnvMat.lean} & \texttt{padded\_slot\_contraction\_zero\_of\_mu0\_zero} & \texttt{se\_e2\_a.py::DescrptSeA.call} \\
+\texttt{SPEC-08} & \texttt{Spec/EnvMat.lean} & \texttt{seE2A\_sel\_overflow\_not\_continuousAt} & \texttt{nlist.py::build\_neighbor\_list} \\
+\texttt{SPEC-09} & \texttt{Spec/Attention.lean} & \texttt{gatedAttentionTerm\_contDiff\_two\_iff} & \texttt{dpa1.py::NeighborGatedAttention} \\
+\texttt{SPEC-10} & \texttt{Spec/SymmetryVirial.lean} & \texttt{seE2ADescriptor\_orthogonal\_invariant} & \texttt{se\_e2\_a.py::DescrptSeA.call} \\
+\texttt{SPEC-11} & \texttt{Spec/SymmetryVirial.lean} & \texttt{virial\_symmetric\_of\_rotational\_invariance} & \texttt{ener\_model.py::EnergyModel} \\
+\texttt{SPEC-12} & \texttt{Spec/C3CutoffClamp.lean} & \texttt{c3CutoffEnvelope\_contDiff\_three} & \texttt{dpa4\_nn/radial.py::C3CutoffEnvelope} \\
+\texttt{SPEC-13} & \texttt{Spec/C3CutoffClamp.lean} & \texttt{contactClamp\_contDiff\_four} & \texttt{contact\_clamp.py::ContactClamp} \\
+\texttt{SPEC-14} & \texttt{Spec/DPA4Smoothness.lean} & \texttt{rmsNorm\_envelope\_cancellation\_trichotomy} & \texttt{dpa4\_nn/norm.py::RMSNorm} \\
+\texttt{SPEC-15} & \texttt{Spec/DPA4Smoothness.lean} & \texttt{regularizedDist\_E3\_and\_virial\_conservation} & \texttt{dpa4.py::DescrptDPA4} \\
+\midrule
+\texttt{CERT-01} & \texttt{Cert/Spline.lean} & \texttt{dualStrideJunctionSpline\_contDiff\_two} & \texttt{tabulate.py::BaseTabulate.\_build\_lower} \\
+\texttt{CERT-02} & \texttt{Cert/Spline.lean} & \texttt{misalignedTabulate\_identity\_not\_continuousAt} & \texttt{tabulate.py::BaseTabulate.build} \\
+\texttt{CERT-03} & \texttt{Cert/Spline.lean} & \texttt{quinticHermite\_peano\_bounds} & \texttt{dpmodel/utils/tabulate.py::tabulate\_fusion} \\
+\texttt{CERT-04} & \texttt{Cert/TaylorJet.lean} & \texttt{sixthDeriv\_comp\_tanh\_mem\_dyadic} & \texttt{network.py::EmbeddingNet} \\
+\texttt{CERT-05} & \texttt{Cert/DyadicRoots.lean} & \texttt{quinticHermite\_directional\_peano\_bounds} & \texttt{dpmodel/utils/tabulate.py::tabulate\_fusion} \\
+\texttt{CERT-06} & \texttt{Cert/MatrixNorms.lean} & \texttt{spectralNorm\_le\_iteratedGram\_inf} & \texttt{ener\_fitting.py::EnergyFittingNet} \\
+\texttt{CERT-07} & \texttt{Cert/MatrixNorms.lean} & \texttt{seE2A\_subspace\_perturbation\_bound} & \texttt{se\_e2\_a.py::DescrptSeA.call} \\
+\texttt{CERT-08} & \texttt{Cert/SphericalPacking.lean} & \texttt{annulus\_delsarte\_occupancy\_le} & \texttt{nlist.py::build\_neighbor\_list} \\
+\texttt{CERT-09} & \texttt{Cert/SphericalPacking.lean} & \texttt{multiShell\_signed\_vector\_resultant\_le} & \texttt{env\_mat.py::EnvMat.call} \\
+\texttt{CERT-10} & \texttt{Cert/EnvMatBounds.lean} & \texttt{subintervalEnvBoundsDyadic\_sound} & \texttt{env\_mat.py::EnvMat.call} \\
+\texttt{CERT-11} & \texttt{Cert/DPModelCertifier.lean} & \texttt{certifyDPModelStridesDyadic} & \texttt{tabulate.py::BaseTabulate} \\
+\texttt{CERT-12} & \texttt{Cert/LogisticSwiGLUJet.lean} & \texttt{swigluJet6\_mem\_dyadic} & \texttt{dpa4\_nn/radial.py::SwiGLUMLP} \\
+\texttt{CERT-13} & \texttt{Cert/SiluRBFJet.lean} & \texttt{mem\_besselRBFJet6TightDyadic} & \texttt{dpa4c.py} (\texttt{RadialBasis}) \\
+\texttt{CERT-14} & \texttt{Cert/SplinePerturbation.lean} & \texttt{quinticHermite\_twoEndpoint\_deriv\_perturbation\_sharp} & \texttt{tabulate.py::BaseTabulate} \\
+\texttt{CERT-15} & \texttt{Cert/DPA4CSpline.lean} & \texttt{quinticHermite\_smoothSubspace\_channel\_bounds} & \texttt{dpa4c/graph\_compress.py::build\_low\_rank\_table} \\
+\texttt{CERT-16} & \texttt{Cert/SplinePerturbation.lean} & \texttt{quinticHornerFp64ToFp32\_error\_bounds} & \texttt{dpa4c/graph\_compress.py::\_quintic\_coefficients} \\
+\texttt{CERT-17} & \texttt{Cert/DPA4CSpline.lean} & \texttt{certifyDPA4CStridesDyadic} & \texttt{dpa4c/graph\_compress.py::build\_radial\_table} \\
+\texttt{EXE-01}  & \texttt{Main.lean} & \texttt{LeanDP.Exe.handleCertifyJson} & \texttt{leandp-cert} CLI TCB entrypoint \\
+\end{longtable}
+\end{small}
+
+\section{Mathematical Derivations of the Dual Constructive Unlocks}
+
+\subsection{Breakthrough A: Smooth Subspace Decomposition and Physical Sobolev-$H^1$ SVD for \texttt{DPA-4c}}
+
+In \texttt{DescrptDPA4C}, degree-0 radial channels $g_c(r)$ ($c \in \{C_1, \dots, C-1\}$) enter the node moments linearly after multiplication by the pair-conditioning scale $\alpha_{ij,c}$ and the fifth-order cutoff envelope $E_5(r/r_c) = (1-u)^4(1 + 4u + 10u^2 + 20u^3 + 35u^4)$ ($u = r/r_c$). Stock \texttt{build\_low\_rank\_table} in \texttt{deepmd-kit 3.2.1} fits a rank-$K$ ($K=32$) SVD over the entire $[0, r_c]$ knot vector \emph{after} dividing each column by $\|g_c\|_{L^\infty([0,r_c])}$, and rejects the basis unless every channel satisfies relative value and slope error $\le 10^{-8}$. On all official \texttt{DPA4C-OMol25-100M} models with $C > 48$ (\texttt{Neo}, \texttt{Air}, \texttt{Plus}), this check fails ($0/3$ activation, returning \texttt{empty()}). Moreover, naively relaxing $10^{-8}$ explodes 3D atomic force errors to $1.29$--$2.65\ \mathrm{eV/\AA}$ because unweighted $[0, r_c]$ SVD wastes singular vectors on unphysical nuclear-overlap Bessel oscillations ($r < 0.90\ \mathrm{\AA}$) and inflates near-dead channels via $1/\|g_c\|_\infty$.
+
+In \texttt{LeanDP/Cert/DPA4CSpline.lean} (\texttt{CERT-15}), we prove that because quintic Hermite interpolation $\mathcal{I}_5$ is a linear operator on $C^2$ functions, projecting $g(r)$ onto a fixed linear subspace $P = V_K V_K^T$ yields a smooth residual $e(r) = g(r)(I - P) \in C^6([0, r_c])$ satisfying
+\begin{equation}
+  g'(r) - \mathcal{I}_5[\hat{g}]'(r)
+  = \bigl(g'(r) - \mathcal{I}_5[g]'(r)\bigr) + e'(r) - \bigl(e'(r) - \mathcal{I}_5[e]'(r)\bigr),
+\end{equation}
+and therefore
+\begin{equation}
+  \bigl\|g_c' - \mathcal{I}_5[\hat{g}_c]'\bigr\|_{L^\infty([r_k, r_{k+1}])}
+  \le \frac{\sqrt{5}}{30000} h^5 \|g_c^{(6)}\|_\infty
+    + \|e_c'\|_\infty
+    + \frac{\sqrt{5}}{30000} h^5 \|e_c^{(6)}\|_\infty,
+\end{equation}
+with \emph{zero} $\frac{15}{4}\frac{\delta_0}{h}$ inverse-stride blowup (unlike independent per-knot rounding noise, \texttt{CERT-14}). Minimizing the envelope-gated 3D force perturbation bound directly motivates \textsc{LeanDP}'s unnormalized Euclidean-$\ell_2$ Sobolev-$H^1$ SVD over the physical domain $[r_{\min}, r_c]$:
+\begin{equation}
+  \mathcal{M}_{\mathrm{Sobolev}} =
+  \begin{bmatrix}
+    \bigl(g_c(r_k)\, E_5(r_k / r_c)\bigr)_{r_k \in [r_{\min}, r_c]} \\[4pt]
+    \ell_s \bigl(\frac{d}{dr}[g_c(r_k)\, E_5(r_k / r_c)]\bigr)_{r_k \in [r_{\min}, r_c]}
+  \end{bmatrix},
+  \qquad \ell_s = 0.25\ \mathrm{\AA}.
+\end{equation}
+The resulting $(S, 6(C_1 + K + M_{\mathrm{mode}}))$ \texttt{basis\_table} and $(K, C - C_1)$ \texttt{basis\_matrix} tensors are 100\% binary-ABI compatible with the precompiled CUDA Mega-Kernel \texttt{dpa4c\_canonical\_compress\_energy\_force}, activating low-rank folded execution on $3/3$ ($100\%$) models, reducing 3D force error by $40.1\times$--$224.5\times$ over forced stock SVD ($11.8$--$41.3\ \mathrm{meV/\AA}$ vs.\ $1.29$--$2.65\ \mathrm{eV/\AA}$), and shrinking active tables by $29.6\times$--$47.2\times$ ($4.78\ \mathrm{MB} \to 161.7\ \mathrm{KB}$ on \texttt{Air}; $9.28\ \mathrm{MB} \to 196.8\ \mathrm{KB}$ on \texttt{Plus}).
+
+\subsection{Breakthrough B: Eliminating \texttt{BaseTabulate}'s 10-Year \texttt{float32} U-Curve and Unlocking \texttt{resnet\_dt=True}}
+
+In stock \texttt{BaseTabulate.\_build\_lower}, knot values and analytical derivatives $(v_k, d_k, d_{2,k})$ are cast to \texttt{self.data\_type = float32} \emph{prior} to computing fifth-order divided differences:
+\begin{equation}
+  a_3 = \frac{20(v_{k+1}-v_k) - (8 d_{k+1} + 12 d_k) h - (3 d_{2,k} - d_{2,k+1}) h^2}{2 h^3},
+  \quad a_4 \propto h^{-4}, \quad a_5 \propto h^{-5}.
+\end{equation}
+As proved in \texttt{CERT-14} (\texttt{quinticHermite\_twoEndpoint\_deriv\_perturbation\_sharp}), independent endpoint perturbations $|{\delta v}| \le \epsilon_{32} M_0$ induce derivative error $\frac{15}{4}\frac{\epsilon_{32} M_0}{h}$ (attained sharply at the midpoint $t = h/2$), creating an artificial U-curve floor of $\sim 1$--$8\ \mathrm{meV/\AA}$ at fine strides. By contrast, C++/CUDA runtime \texttt{tabulate\_fusion} evaluates $a_1 + \Delta s(2 a_2 + \Delta s(3 a_3 + \Delta s(4 a_4 + 5 a_5 \Delta s)))$ on $0 \le \Delta s < h$ with \emph{zero division by $h$}. Synthesizing $[a_0,\dots,a_5]$ in \texttt{float64} (including \texttt{NativeLayer.idt} 0th/1st/2nd-derivative propagation) and casting only the finished Horner coefficients to \texttt{float32} (\texttt{CERT-16}) yields an $h$-independent $O(\epsilon_{32} M_1)$ error floor, improving pure-\texttt{float32} runtime force accuracy by $288\times$--$1,327\times$ and malonaldehyde transition-state normal modes by $217\times$ ($45.02 \to 0.207\ \mathrm{cm^{-1}}$).
+
+\section{33-Model Cross-Generational Open-Source Community Census}
+
+All 33 real open-source checkpoints audited by \texttt{leandp audit-corpus} (archived with full 64-character SHA-256 digests and provenance URLs in \texttt{manifests/community\_corpus\_audit.json}) span four DeePMD generations:
+\begin{itemize}
+  \item \textbf{Generation 1 (\texttt{se\_e2\_a} / \texttt{se\_r}, 13 checkpoints)}: Includes published HuggingFace TensorFlow \texttt{.pb} solid-state battery electrolytes (\texttt{Selvauma/LYC1\_pure.pb}, \texttt{LYC1\_F08.pb}, \texttt{na\_air\_production.pb}, \texttt{nvo\_sn\_primary.pb}, \texttt{nvo\_sn\_variant2.pb}, \texttt{MgF2\_Li.pb}, \texttt{ZnCl2\_Li.pb}, \texttt{ps\_reaction.pb}), TorchScript \texttt{deeppot\_sea.pth}, and four frozen \texttt{.dp} potentials. Audits revealed that 10/13 lack \texttt{set\_davg\_zero=True} (\texttt{SPEC-07} post-hoc \texttt{sel}-lock) and 11/13 have $\rho_{\mathrm{crit}}/\rho_{\mathrm{ref}} < 1.35$ high-$T$/$P$ \texttt{sel}-overflow risk---most notably \texttt{LYC1\_pure.pb} ($\mathrm{Li_3YCl_6}$, \texttt{sel=[25,25,25]} at $r_c = 6.0\ \mathrm{\AA}$), where 700~K superionic MD reaches 33 $\mathrm{Cl}^-$ neighbors ($33 > 25$). Offline \texttt{fp64->fp32} Horner synthesis improves \texttt{float32} force accuracy across all compressible Gen-1 checkpoints by up to $540.0\times$ (median $17.7\times$).
+  \item \textbf{Generation 2 (\texttt{DPA-2}, 2 checkpoints)}: \texttt{DPA-2.4-7M.pt} (29-head periodic-table foundation model) and \texttt{Water-SCAN-DPA2.pth}, both passing $O(3)$ isotropy and strict \texttt{sel}-invariance.
+  \item \textbf{Generation 3 (\texttt{DPA-3}, 2 checkpoints)}: \texttt{DPA-3.1-3M.pt} and \texttt{DPA-3.2-5M.pt}, graph-native unbounded-neighbor line-graph potentials ($C^2$ smoothness).
+  \item \textbf{Generation 4a (\texttt{DPA-4}, 11 checkpoints)}: \texttt{DPA4-Beta.pt} (\texttt{v1.0}), \texttt{DPA4-OMat24} (5 scales), \texttt{DPA4-OMol25-100M} (4 scales), and \texttt{Water-SCAN-DPA4.pt}, confirming $C^3/C^4$ envelope upgrades alongside \texttt{RMSNorm} boundary-layer diagnostics (\texttt{SPEC-14}).
+  \item \textbf{Generation 4b (\texttt{DPA-4c}, 5 checkpoints)}: Official \texttt{DPA4C-OMol25-100M} (\texttt{Nano}, \texttt{Mini}, \texttt{Neo}, \texttt{Air}, \texttt{Plus}), raising low-rank Mega-Kernel activation from $0/3$ ($0\%$) to $3/3$ ($100\%$) with $7.9\times$--$47.2\times$ GPU spline cache compression.
+\end{itemize}
+
+\section{Constructive Upstream \texttt{deepmd-kit} Contributions}
+
+Table~\ref{tab:upstream} summarizes the four constructive upstream contributions archived in \texttt{upstream\_patches/} and regression-tested by \texttt{tests/test\_upstream\_patches.py}.
+
+\begin{table}[h!]
+\centering
+\caption{Constructive upstream \texttt{deepmd-kit} pull requests and patches derived from \textsc{LeanDP} proofs.}\label{tab:upstream}
+\small
+\begin{tabular}{@{}p{2.2cm}p{3.0cm}p{4.3cm}p{6.2cm}@{}}
+\toprule
+\textbf{ID} & \textbf{Upstream Status} & \textbf{Originating Theorem} & \textbf{Constructive Engineering Fix \& Impact} \\
+\midrule
+\texttt{UPSTREAM-01} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6226}{PR \#6226} (\texttt{njzjz-bot} LGTM) & \texttt{CERT-01}, \texttt{CERT-02} & Fixes \texttt{se\_e3} \texttt{start\_index + 1} off-by-one bug, \texttt{float32} knot \texttt{arange} drift, and non-divisible stride truncation. \\
+\texttt{UPSTREAM-02} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6227}{PR \#6227} (\texttt{njzjz-bot} LGTM) & \texttt{CERT-04}, \texttt{CERT-11} & Propagates \texttt{idt} 0/1/2-order derivatives across \texttt{DPTabulate}, lifting the 8-year \texttt{resnet\_dt=True} compression ban across \texttt{dpa1}/\texttt{dpa2}/\texttt{se\_e2\_a}. \\
+\texttt{UPSTREAM-03} & \texttt{Patch 0003} (staged) & \texttt{SPEC-03} & Fixes C++/CUDA \texttt{switcher.h:60} \texttt{const float\&} truncation of non-dyadic \texttt{double} cutoffs ($6.30\times 10^{-9}\ \mathrm{eV/\AA} \to 10^{-16}\ \mathrm{eV/\AA}$). \\
+\texttt{UPSTREAM-04} & \texttt{Patch 0004} (staged) & \texttt{CERT-15}, \texttt{CERT-16} & Decouples offline \texttt{float64} divided differences from \texttt{float32} Horner tables ($1,327\times$ accuracy gain) and enables physical Sobolev-$H^1$ \texttt{DPA-4c} low-rank SVD ($0/3 \to 3/3$ activation). \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+\end{document}

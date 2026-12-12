@@ -639,7 +639,6 @@ def _export_dpa4c_pt2_variants(
     import torch
     from deepmd.pt_expt.entrypoints.compress import enable_compression
     from deepmd.pt_expt.kernels.dpa4c import graph_compress as gc
-    from deepmd.pt_expt.utils.serialization import serialize_from_file
 
     work_dir.mkdir(parents=True, exist_ok=True)
     freeze_target = work_dir / f"{prefix}_uncomp.pt2"
@@ -666,9 +665,20 @@ def _export_dpa4c_pt2_variants(
     stock_pt2 = work_dir / f"{prefix}_stock_0p002.pt2"
     if not stock_pt2.is_file():
         enable_compression(str(freeze_target), str(stock_pt2), stride=0.002)
-    sd_st = serialize_from_file(str(stock_pt2))["model"]["atomic_model"]["descriptor"]
-    st_r_bytes = int(np.asarray(sd_st.get("radial_table", [])).nbytes)
-    st_b_bytes = int(np.asarray(sd_st.get("radial_basis_table", [])).nbytes)
+
+    dp_ref_m, _ = load_dpa4c_dpmodel(pt_checkpoint)
+    st_art = build_dpa4c_tables(
+        dp_ref_m.atomic_model.descriptor,
+        stride=0.002,
+        low_rank_mode="upstream",
+        min_nbor_dist=min_nbor_dist,
+    )
+    ld_art = build_dpa4c_tables(
+        dp_ref_m.atomic_model.descriptor,
+        stride=float(leandp_stride),
+        low_rank_mode="leandp_sobolev",
+        min_nbor_dist=min_nbor_dist,
+    )
 
     def _leandp_sobolev_build_low_rank_table(
         descriptor: Any,
@@ -722,21 +732,19 @@ def _export_dpa4c_pt2_variants(
     finally:
         gc.build_low_rank_table = orig_fn
 
-    sd_ld = serialize_from_file(str(leandp_pt2))["model"]["atomic_model"]["descriptor"]
-    ld_bt = np.asarray(sd_ld.get("radial_basis_table", []))
-    ld_bm = np.asarray(sd_ld.get("radial_basis_matrix", []))
-    ld_active_bytes = int(ld_bt.nbytes + ld_bm.nbytes)
     return {
         "uncomp_pt2": freeze_target,
         "stock_pt2": stock_pt2,
         "leandp_lowrank_pt2": leandp_pt2,
-        "stock_low_rank_adopted": st_b_bytes > 0,
-        "stock_active_table_bytes": st_r_bytes,
-        "leandp_low_rank_adopted": ld_bt.size > 0,
-        "leandp_basis_table_shape": list(ld_bt.shape),
-        "leandp_basis_matrix_shape": list(ld_bm.shape),
-        "leandp_active_table_bytes": ld_active_bytes,
-        "active_table_reduction_factor": st_r_bytes / max(1, ld_active_bytes),
+        "stock_low_rank_adopted": bool(st_art.low_rank_adopted),
+        "stock_active_table_bytes": int(st_art.active_table_bytes),
+        "leandp_low_rank_adopted": bool(ld_art.low_rank_adopted),
+        "leandp_basis_table_shape": list(ld_art.basis_table_fp32.shape),
+        "leandp_basis_matrix_shape": list(ld_art.basis_matrix_fp32.shape),
+        "leandp_active_table_bytes": int(ld_art.active_table_bytes),
+        "active_table_reduction_factor": (
+            st_art.active_table_bytes / max(1, int(ld_art.active_table_bytes))
+        ),
     }
 
 
@@ -1064,8 +1072,10 @@ def run_task_6stack_parity_and_dissociation(
                 # Re-export modified edge_norm model through pt_expt BaseModel on CUDA
                 base_pt2 = sorted(td.glob(f"scan_{ckpt_path.stem}_None*.pt2"))[0]
                 ser_d = serialize_from_file(str(base_pt2))
-                ser_d["model"]["atomic_model"]["descriptor"]["edge_norm"] = bool(toggle_edge_norm)
-                ser_d["model_def_script"]["descriptor"]["edge_norm"] = bool(toggle_edge_norm)
+                m_root = ser_d["model"].get("atomic_model", ser_d["model"])
+                m_root["descriptor"]["edge_norm"] = bool(toggle_edge_norm)
+                if "model_def_script" in ser_d and "descriptor" in ser_d["model_def_script"]:
+                    ser_d["model_def_script"]["descriptor"]["edge_norm"] = bool(toggle_edge_norm)
                 m_ex = PTExptBaseModel.deserialize(ser_d["model"]).to("cuda").eval()
                 tmap_s = list(mp["type_map"])
                 io_s, ih_s = tmap_s.index("O"), tmap_s.index("H")
