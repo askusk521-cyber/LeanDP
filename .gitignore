@@ -40,3 +40,16 @@ artifacts/
 slurm-*.out
 slurm-*.err
 .DS_Store
+
+# LaTeX build intermediates (keep .tex, .bib, build.sh, and final .pdf tracked)
+paper/latex/*.aux
+paper/latex/*.bbl
+paper/latex/*.bcf
+paper/latex/*.blg
+paper/latex/*.fdb_latexmk
+paper/latex/*.fls
+paper/latex/*.log
+paper/latex/*.out
+paper/latex/*.run.xml
+paper/latex/*.synctex.gz
+paper/latex/*.toc
