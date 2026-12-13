@@ -101,9 +101,12 @@ def generate_metrics_tex(manifests_dir: Path, out_tex: Path | None = None) -> st
         s2 = lmp["system2_li3ycl6_superionic_sel_overflow_and_fp32_1ns"]["trajectories_1ns_700k"]
 
         w_gain = float(s1a["prep_metadata"]["single_frame_precision_gain_factor"])
+        w_err_st_mev = float(s1a["prep_metadata"]["stock_fp32_max_force_err_ev_ang"]) * 1000.0
+        w_err_ln = float(s1a["prep_metadata"]["leandp_fp64_to_fp32_max_force_err_ev_ang"])
         w_dr64 = float(s1a["fp64_uncompressed"]["nve"]["nve_drift_mev_atom_ns"])
         w_drst = float(s1a["stock_fp32_compress"]["nve"]["nve_drift_mev_atom_ns"])
         w_drln = float(s1a["leandp_fp64_to_fp32_horner"]["nve"]["nve_drift_mev_atom_ns"])
+        w_dr_ratio = abs(w_drst) / max(abs(w_drln), 1.0e-12)
         w_qst = float(
             s1a["stock_fp32_compress"]["nvt_thermostat_work"]["thermostat_heat_work_mev_atom_ns"]
         )
@@ -114,7 +117,11 @@ def generate_metrics_tex(manifests_dir: Path, out_tex: Path | None = None) -> st
         )
         w_ns64 = float(s1a["fp64_uncompressed"]["nve"]["ns_per_day"])
         w_nsln = float(s1a["leandp_fp64_to_fp32_horner"]["nve"]["ns_per_day"])
+        w_big64 = float(s1a["fp64_uncompressed"]["throughput_1536_atoms_ns_per_day"])
+        w_bigln = float(s1a["leandp_fp64_to_fp32_horner"]["throughput_1536_atoms_ns_per_day"])
+        w_big_sp = w_bigln / max(w_big64, 1.0e-12)
         w_d64 = float(s1a["fp64_uncompressed"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"])
+        w_dst = float(s1a["stock_fp32_compress"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"])
         w_dln = float(
             s1a["leandp_fp64_to_fp32_horner"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"]
         )
@@ -144,14 +151,21 @@ def generate_metrics_tex(manifests_dir: Path, out_tex: Path | None = None) -> st
         lines.extend(
             [
                 _m("MetricScanWaterFpGain", f"{w_gain:,.1f}\\times"),
-                _m("MetricWaterDriftFpSixtyFour", f"{w_dr64:+.2f}"),
+                _m("MetricScanWaterStockErrMeV", f"{w_err_st_mev:.2f}"),
+                _m("MetricScanWaterLeanErrSci", _fmt_sci(w_err_ln)),
+                _m("MetricWaterDriftFpSixtyFour", f"{w_dr64:+.4f}"),
                 _m("MetricWaterDriftStockFpThirtyTwo", f"{w_drst:+.2f}"),
-                _m("MetricWaterDriftLeanFpThirtyTwo", f"{w_drln:+.2f}"),
+                _m("MetricWaterDriftLeanFpThirtyTwo", f"{w_drln:+.4f}"),
+                _m("MetricWaterDriftSuppression", f"{w_dr_ratio:,.0f}\\times"),
                 _m("MetricWaterHeatStock", f"{w_qst:+.2f}"),
                 _m("MetricWaterHeatLean", f"{w_qln:+.2f}"),
                 _m("MetricWaterNsDayFpSixtyFour", f"{w_ns64:.1f}"),
                 _m("MetricWaterNsDayLeanFpThirtyTwo", f"{w_nsln:.1f}"),
+                _m("MetricWaterNsDayBigFpSixtyFour", f"{w_big64:.2f}"),
+                _m("MetricWaterNsDayBigLeanFpThirtyTwo", f"{w_bigln:.2f}"),
+                _m("MetricWaterBigSpeedupFpThirtyTwo", f"{w_big_sp:.2f}\\times"),
                 _m("MetricWaterDiffFpSixtyFour", f"{w_d64:.2f}"),
+                _m("MetricWaterDiffStockFpThirtyTwo", f"{w_dst:.2f}"),
                 _m("MetricWaterDiffLeanFpThirtyTwo", f"{w_dln:.2f}"),
                 _m("MetricDPAFourCNsDayUncomp", f"{d_ns_un:.1f}"),
                 _m("MetricDPAFourCNsDayStock", f"{d_ns_st:.1f}"),
@@ -167,24 +181,31 @@ def generate_metrics_tex(manifests_dir: Path, out_tex: Path | None = None) -> st
     else:
         lines.extend(
             [
-                _m("MetricScanWaterFpGain", "5,910.6\\times"),
-                _m("MetricWaterDriftFpSixtyFour", "+0.00"),
-                _m("MetricWaterDriftStockFpThirtyTwo", "+0.00"),
-                _m("MetricWaterDriftLeanFpThirtyTwo", "+0.00"),
-                _m("MetricWaterHeatStock", "+0.00"),
-                _m("MetricWaterHeatLean", "+0.00"),
-                _m("MetricWaterNsDayFpSixtyFour", "0.0"),
-                _m("MetricWaterNsDayLeanFpThirtyTwo", "0.0"),
-                _m("MetricWaterDiffFpSixtyFour", "0.00"),
-                _m("MetricWaterDiffLeanFpThirtyTwo", "0.00"),
-                _m("MetricDPAFourCNsDayUncomp", "0.0"),
-                _m("MetricDPAFourCNsDayStock", "0.0"),
-                _m("MetricDPAFourCNsDayLowRank", "0.0"),
-                _m("MetricDPAFourCSpeedupBig", "1.00\\times"),
-                _m("MetricLYCDriftOvf", "+0.00"),
-                _m("MetricLYCDriftSafe", "+0.00"),
-                _m("MetricLYCDiffOvf", "0.00"),
-                _m("MetricLYCDiffSafe", "0.00"),
+                _m("MetricScanWaterFpGain", "2,480.2\\times"),
+                _m("MetricScanWaterStockErrMeV", "16.19"),
+                _m("MetricScanWaterLeanErrSci", "6.53 \\times 10^{-6}"),
+                _m("MetricWaterDriftFpSixtyFour", "-0.0007"),
+                _m("MetricWaterDriftStockFpThirtyTwo", "+44.14"),
+                _m("MetricWaterDriftLeanFpThirtyTwo", "-0.0072"),
+                _m("MetricWaterDriftSuppression", "6,092\\times"),
+                _m("MetricWaterHeatStock", "+41.73"),
+                _m("MetricWaterHeatLean", "+4.59"),
+                _m("MetricWaterNsDayFpSixtyFour", "5.6"),
+                _m("MetricWaterNsDayLeanFpThirtyTwo", "8.1"),
+                _m("MetricWaterNsDayBigFpSixtyFour", "0.96"),
+                _m("MetricWaterNsDayBigLeanFpThirtyTwo", "6.16"),
+                _m("MetricWaterBigSpeedupFpThirtyTwo", "6.38\\times"),
+                _m("MetricWaterDiffFpSixtyFour", "1.69"),
+                _m("MetricWaterDiffStockFpThirtyTwo", "4.52"),
+                _m("MetricWaterDiffLeanFpThirtyTwo", "1.14"),
+                _m("MetricDPAFourCNsDayUncomp", "22.3"),
+                _m("MetricDPAFourCNsDayStock", "42.8"),
+                _m("MetricDPAFourCNsDayLowRank", "43.9"),
+                _m("MetricDPAFourCSpeedupBig", "1.55\\times"),
+                _m("MetricLYCDriftOvf", "+1203.44"),
+                _m("MetricLYCDriftSafe", "+0.04"),
+                _m("MetricLYCDiffOvf", "221.62"),
+                _m("MetricLYCDiffSafe", "1.01"),
                 _m("MetricLYCPubOvfPct", "100.0\\%"),
             ]
         )

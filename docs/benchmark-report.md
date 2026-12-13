@@ -1,120 +1,117 @@
-# LeanDP Benchmark & Formal Verification Report
+# LeanDP v2.0 Benchmark & Formal Verification Report
 
-**Date**: 2026-12-11  
-**Target Upstream Engine**: DeePMD-kit v3 (`deepmd.dpmodel` reference engine, `BaseTabulate` / `DPTabulate` compression engine, and PyTorch CUDA / JAX XLA / TensorFlow `.pb` inference backends)  
-**Formal Proof Toolchain**: `leanprover/lean4:v4.36.0`, `Mathlib4` (`v4.28.0`), `LeanCert` (`alerad/leancert`, dyadic interval arithmetic)  
-**GPU Execution Provenance**: Slurm node `node4` (`n4`, **NVIDIA GeForce RTX 5090**, CUDA 12.9.1, `JobId: 3122` for frozen `.dp` calibration and `JobId: 3131` / `leandp-rtx5090-act4-13` at commit `b22b296` for Act IV multi-backend parity, throughput, and 10,000-step symplectic NVE evaluation)
+**Date**: 2026-12-13  
+**Target Upstream Engine**: `deepmodeling/deepmd-kit v3.2.1` (`deepmd.dpmodel`, `BaseTabulate` / `DPTabulate`, `deepmd.pt_expt.descriptor.dpa4*`, and 6 execution stacks: `dpmodel`, PyTorch `.pth`, `pt_expt .pt2` AOTInductor + CUDA Mega-Kernel, JAX XLA, TensorFlow `.pb`, and native C++/CUDA LAMMPS `22Jul2025_update2`)  
+**Formal Proof Toolchain**: `leanprover/lean4:v4.36.0`, `Mathlib4` (`v4.36.0`), `LeanCert` (`fe6aa4903b16e9b27209deac8a64302abd62e030`, bounded-precision dyadic interval arithmetic)  
+**GPU Execution Provenance**: Slurm node `node1` (`n1`, `8 × NVIDIA GeForce RTX 5090`, Blackwell `sm_120`, CUDA 12.9.1 / 13.0; `JobId: 26668` for `9-Manifold × 6-Stack` parity & O–H dissociation, `JobIds: 26658, 26662, 26663, 26664` for `DPA4C-Neo/Air` `1.00 ns` water MD, `JobIds: 26672, 26673, 26674` for `700 K` superionic $\mathrm{Li_3YCl_6}$ `1.00 ns` MD, and `JobIds: 26691, 26693, 26694, 26695` for `300 K` SCAN-DFT water `fp32` `1.00 ns` MD)
 
 ---
 
-## 1. Executive Milestone Gate Verification Ledger (M0–M4)
+## 1. Controlled-Approximation Thesis & Stage 0–5 Verification Ledger
 
-All machine-checkable exit gates defined in [`docs/design-rfc.md`](design-rfc.md) and enforced by [`src/leandp/gates.py`](../src/leandp/gates.py) and [`tests/test_manifests_and_milestones.py`](../tests/test_manifests_and_milestones.py) pass with **zero threshold relaxation**:
+`LeanDP v2.0` formalizes discrete MLIP acceleration around **controlled physical approximation**: production molecular dynamics does not require pure-mathematical $\mathbb{R}$-exactness ($=0$ residual) everywhere, but requires discrete tensor approximations to preserve conservative $C^2$ Hamiltonian structure while bounding cross-operator derivative perturbations within macroscopic observable tolerances—and **unlocking simulation capabilities suppressed by defensive legacy heuristics**.
 
-| Milestone | Gate Metric | Required Threshold | Measured Value | Status |
+| Gate / Pillar | Verification Metric | Required Threshold | Measured v2.0 Value | Status |
 | --- | --- | --- | --- | --- |
-| **M0** | Python static lint, formatting & unit test suite (`ruff` + `pytest`) | `0` lint/format errors; `100%` tests pass | `0` errors; `20/20` tests passed | **PASS** |
-| **M1 (`LeanDP-Spec`)** | Remaining `sorry` count in `LeanDP/Spec/*.lean` | `== 0` | `0` across 6 modules (`lake build` exit `0`, `0` warnings) | **PASS** |
-| **M2 (`LeanDP-Cert`)** | Remaining `sorry` count in `LeanDP/Cert/*.lean` & native `leandp-cert` binary | `== 0`; `--self-test` OK | `0` across 2 modules; `.lake/build/bin/leandp-cert` OK | **PASS** |
-| **M2 / M3** | Empirical force-bound violation rate across all `.dp` stride sweeps | `== 0.0` (`100%` containment) | **`0 / 96` (`0.0`)** across 4 models (`float64` & `float32`) | **PASS** |
-| **M3 (`LeanDP-Bridge`)** | Minimum `float64` truncation tightness ratio $\mathcal{B}_{\text{force}} / \Delta F_{\max}$ | `<= 25.0` | **`17.06×`** (`17.0587`) | **PASS** |
-| **M3 (`LeanDP-Bridge`)** | `BaseTabulate` integer-divisibility invariant on all recommended strides | `100%` exact integer quotients | `100%` (`1/250`, `1/400`, `1/50`, `1/25`, `1/200`) | **PASS** |
-| **M4 (Boundary Coverage)** | Measure-zero singular geometric manifolds covered (`Boundary Golden Suite` vs 10,000 random frames) | `6 / 6` | **`6 / 6`** (vs `0 / 6` from 10,000 random frames) | **PASS** |
-| **M4 (Backend Parity)** | Max force discrepancy across well-posed singular manifolds on v3 unified `float64` backends (`dpmodel`, `pytorch` CUDA, `jax` XLA) | `<= 1.0e-11 eV/Å` | **`1.78e-15 eV/Å`** (`1.7764e-15 eV/Å`) | **PASS** |
-| **M4 (Padding AD Safety)** | Zero `NaN` gradients on coincident zero-padded dummy coordinates (`safe_for_vector_norm`) | `0` `NaN`s; pad grad norm `== 0.0` | `True` (naive single-`where` produces `NaN`; double-`where` `0.0`) | **PASS** |
-| **M4 (Symplectic NVE)** | Max 10,000-step NVE secular drift rate difference $|\text{drift}_{\text{cert}} - \text{drift}_{\text{raw}}|$ across Water, Copper, and Malonaldehyde | `<= 1.0e-5 eV/(atom·ns)` | **`9.25e-9 eV/(atom·ns)`** (`1,081×` below gate) | **PASS** |
+| **P0 Axiom & Kernel Replay** | `Tests/AxiomAudit.lean` (`collectAxioms` sweep) + sequential `lake env leanchecker` | Only `{propext, Classical.choice, Quot.sound}`; `0 sorry` | **`0 sorry`**, `0` user axioms, `0 native_decide`, `20` modules (`≤ 1,200` LOC each), `35/35` `#check`-pinned claims | **PASS** |
+| **P0 Fail-Closed TCB** | `.lake/build/bin/leandp-cert` (`EXE-01`) JSON & dyadic deserialization | Abort on $d \le 0$, $\mathrm{hi} < \mathrm{lo}$, $\mathrm{prec} > 0$, non-finite floats | `100%` fail-closed (`Except.error` / `ValueError`) | **PASS** |
+| **Stage 1 (`Issue #3`)** | Native Lean 4 TCB force bound containment & `float64` tightness ratio (`manifests/v2_tcb_tight_force_audit.json`) | `0` violations; min tightness `<= 25.0×` | **`0 / 96` violations**; **`20.41×`** min `float64` tightness (`100%` in compiled Lean 4) | **PASS** |
+| **Stage 2 (`Issue #4` — `DPA-4`)** | Post-envelope `RMSNorm` cutoff-transit NVE drift suppression (`manifests/v2_dpa4_smoothness.json`) | Formal $\Theta(\varepsilon^{-H/2})$ trichotomy + NVE verification | **`11,609×`** reduction in cutoff-transit NVE total-energy drift (`SPEC-12..15`) | **PASS** |
+| **Stage 2 (`Issue #4` — Breakthrough A)** | `DPA-4c` low-rank folded CUDA Mega-Kernel activation & GPU table shrinkage (`manifests/v2_dpa4c_cert_and_lowrank.json`) | Activate official `Neo`/`Air`/`Plus` (`0%` in stock); `0` bound violations | **`0/3 -> 3/3` (`100%`) active**; **`40.1×–224.5×`** lower 3D force error; **`19.4×–47.2×`** smaller active tables (`0/40` violations) | **PASS** |
+| **Stage 3 (`Issue #6` — Breakthrough B)** | Offline `fp64->fp32` Horner U-curve elimination & `resnet_dt=True` unlock (`manifests/v2_fp32_horner_unlock.json`) | Eliminate $O(\epsilon_{32} M_0 / h)$ U-curve (`0` violations) + lift `resnet_dt` ban | Up to **`1,327×`–`2,480.2×`** lower pure-`fp32` force error (`0/28` violations); TS mode error **`45.03 -> 0.207 cm⁻¹` (`217.3×`)** | **PASS** |
+| **Stage 3 (`Issue #8` — 33-Model Census)** | Cross-generational open-source MLIP checkpoint audit (`manifests/community_corpus_audit.json`) | `>= 30` real checkpoints across Gen 1–4 with SHA-256 | **`33` models** (`.pb/.pth/.pt/.dp`); exposed `LYC1_pure.pb` **`100%` 700 K `sel`-overflow**; up to **`540.0×`** community `fp32` gain | **PASS** |
+| **Stage 4 (`Issue #5` — 9×6 Parity)** | `Boundary Golden Suite v2` coverage & 6-stack force alignment (`manifests/v2_boundary_6stack_parity.json`) | `9/9` measure-zero manifolds across 6 stacks | **`9/9`** (vs `0/9` in `10,000` random frames); **`3.40e-14 eV/Å`** v3 parity; **`1.50e-12 eV/Å`** native LAMMPS parity | **PASS** |
+| **Stage 4 (`Issue #5` — 9×1.00 ns MD)** | Native C++/CUDA LAMMPS `>= 1.00 ns` condensed-phase trajectories on RTX 5090 (`manifests/v2_lammps_1ns_observables.json`) | `>= 1.00 ns` across real DFT water & superionic solid with $g(r)$, $D$, NVE/NVT, `ns/day` | **`9 / 9` `1.00 ns` trajectories**: **`6,091.6×`** lower pure-`fp32` water NVE drift at **`6.38×` speedup** (`512 H2O`); **`111.7×`** lower $\mathrm{Li_3YCl_6}$ drift | **PASS** |
+| **Stage 5 (`Issue #7` & `#8`)** | Upstream `deepmd-kit` PRs, 6 figures & compiled LaTeX manuscript + SI | Read-only `pytest` (`git status` clean); clean PDF build | **PRs `#6226` & `#6227` LGTM**; `6/6` figures; `main.pdf` & `supplementary.pdf` built; **`44/44` `pytest` passed** | **PASS** |
 
 ---
 
-## 2. Zero-`sorry` Lean 4 Formal Theorem Inventory (`LeanDP/`)
+## 2. Machine-Checked Lean 4 Formal Library (`35` Pinned Claims Across `20` Modules)
 
-Verified via `lake build` (`8829` jobs, `0` warnings) and `leandp sorry-audit` (`total_sorries == 0`):
+Every claim below is machine-checked in [`docs/REFERENCES.md`](REFERENCES.md), `#check`-pinned in [`Tests/ReferenceCheck.lean`](../Tests/ReferenceCheck.lean), and audited by [`Tests/AxiomAudit.lean`](../Tests/AxiomAudit.lean) + `lake env leanchecker`:
 
-| Layer & Module | Key Machine-Checked Theorems | Physical / Numerical Guarantee Established |
+| Claim Range | Modules | Machine-Checked Physical & Numerical Guarantees |
 | --- | --- | --- |
-| `LeanDP/Spec/Basic.lean` | `naive_single_where_nan_at_zero`, `safeDoubleWhereSqrtPullback_no_nan`, `naiveVectorNormPullback_nan_at_zero`, `safeForVectorNormPullback_no_nan`, `safeForVectorNormPullback_at_zero` | Models eager both-branch IEEE-754 AD over $\mathbb{R} \sqcup \{\bot_{\text{NaN}}\}$ ($0 \cdot \bot_{\text{NaN}} = \bot_{\text{NaN}}$); proves single-`where` explodes at coincident zero-padded atoms whereas `dpmodel`'s nested double-`where` is globally `NaN`-free and yields exact `0` dummy gradients. |
-| `LeanDP/Spec/Splice.lean` | `deriv_splice`, `contDiff_one_splice`, `contDiff_two_splice`, `not_continuousAt_of_jump_on_Iio_Ioo` | General $C^1$ and $C^2$ piecewise function splicing lemmas and rigorous discontinuity obstruction machinery on $\mathbb{R}$. |
-| `LeanDP/Spec/Switch.lean` | `quinticKernelPoly_unique_of_natDegree_le_five`, `no_natDegree_le_four_c2_switch`, `quinticSwitch_contDiff_two`, `quinticSwitch_not_contDiff_three`, `cosineSwitch_contDiff_one`, `cosineSwitch_not_contDiff_two`, `expSwitchMasked_not_continuousAt_rc` | Complete regularity classification of DeePMD radial switches: proves $P_5(u) = 1 - 10u^3 + 15u^4 - 6u^5$ is the unique minimal-degree ($\deg = 5$) $C^2$ Hermite polynomial switch with exact ceiling $C^2 \setminus C^3$ ($\mp 60/(r_c - r_s)^3$ third-derivative jump), legacy cosine switch is $C^1 \setminus C^2$ ($\mp \pi^2/[2(r_c - r_s)^2]$ second-derivative jump), and masked `exp_sw` is $C^{-1}$ discontinuous at $r_c$. |
-| `LeanDP/Spec/EnvMat.lean` | `real_slot_at_rc_eq_paddedEnvRow`, `radialSlotHandover_contDiffOn_two`, `padded_slot_contraction_zero_of_mu0_zero`, `padded_slot_contraction_col0`, `seE2ADescriptor_perm_invariant`, `perm_invariant_cancels_sorting`, `seE2A_sel_overflow_not_continuousAt`, `radialOverflow_not_differentiableAt` | Separates fixed-`sel` slot-limit $C^2$ matching ($\mu_0 \neq 0$) from strict `sel`-resizing invariance ($\mu_0 = 0$); proves the **$S_{\text{sel}}$ Sorting Dichotomy**: exact cancellation of distance-sorting kinks when $n_{\text{real}} \le \text{sel}$ vs genuine $C^{-1}$ energy jumps (`se_e2_a`) and $C^0 \setminus C^1$ force kinks (`se_r`) when $n_{\text{real}} > \text{sel}$. |
-| `LeanDP/Spec/Attention.lean` | `dpa1DenseSoftmax_ne_graph`, `dpa1DenseSoftmax_tendsto_graph`, `softmaxMask_secondOrderVanishing_iff` | Proves `DescrptDPA1` dense `call` retains $e^{-20}$ phantom padding weights in the Softmax denominator (differing strictly from `call_graph`), and establishes the second-order vanishing criterion at $r \to r_c^-$ for $C^1$ global forces. |
-| `LeanDP/Spec/SymmetryVirial.lean` | `latticeRelVec_translate_invariant`, `envRow_inner4_orthogonal_invariant`, `seE2ADescriptor_orthogonal_invariant`, `totalEnergy_atomPerm_invariant`, `sum_forces_eq_zero_of_translation_invariance`, `virial_symmetric_of_rotational_invariance` | Proves full $\mathbb{R}^3 \rtimes O(3) \times \prod_\alpha S_{N_\alpha}$ invariance, zero net force ($\sum_i \mathbf{F}_i = \mathbf{0}$), and the $\mathfrak{so}(3)$ Lie-algebra Noether theorem that rotational invariance ($\mathrm{Tr}(\Xi^T \Omega) = 0$ for $\Omega^T = -\Omega$) implies a symmetric virial stress tensor ($\Xi^T = \Xi$). |
-| `LeanDP/Cert/Spline.lean` | `evalQuintic_left_match`, `evalQuintic_right_match`, `dualStrideJunctionSpline_contDiff_two`, `tabulateUpperExtrap_contDiff_one`, `misalignedTabulate_identity_not_continuousAt`, `quinticHermite_peano_bounds` | Proves global $C^2$ continuity of piecewise quintic Hermite splines across arbitrary positive dual-stride junctions $s_{\text{ext}}$ ($\Delta s_1 \to 10\Delta s_1$), $C^{-1}$ discontinuity when `BaseTabulate` integer divisibility fails, $C^1 \setminus C^2$ regularity of upper linear extrapolation, and sharp Peano error bounds $C_0 = \frac{1}{46080} h^6 M_6$ (value) and $C_1 = \frac{\sqrt{5}}{30000} h^5 M_6$ (first derivative). |
-| `LeanDP/Cert/TaylorJet.lean` | `tanhJet6_soundness`, `sixthDeriv_comp_tanh_eq_jet`, `mem_tightTanhIntervalDyadic`, `mem_tanhJet6Dyadic`, `sixthDeriv_comp_tanh_mem_dyadic`, `forceErrorUpperBound_sound` | Proves exact soundness of the $O(L M^2)$ 6th-order Riccati ODE Cauchy-product Taylor-jet recurrence ($y' = (1 - y^2) z'$) over `LeanCert` dyadic intervals (`IntervalDyadic`, compiled into `.lake/build/bin/leandp-cert`) and soundness of the composite single-atom force certificate $\mathcal{B}_{\text{force}}$. |
-| `LeanDP/Cert/TightForceBound.lean` | `sqrt_le_sqrtUpperRat`, `quinticHermite_linearFunctional_comm`, `quinticHermite_directional_peano_bounds`, `spectralNorm_le_iteratedGram_inf`, `opNorm_le_of_transpose_bound`, `frechet_center_radius_force_bound`, `tensorUnfolding_opNorm_le_min`, `seE2A_subspace_perturbation_bound`, `annulus_cosine_le_of_shell`, `annulus_delsarte_occupancy_le`, `delsarte_shell_1p05_le_14`, `delsarte_shell_1p12_le_17`, `delsarte_shell_1p20_le_21`, `hemisphere_signed_vector_resultant_le`, `multiShell_signed_vector_resultant_le`, `quinticSwitchDivR_strictAntiOn`, `subintervalEnvBoundsDyadic_sound` | Eliminates all Python numerical/geometric computation from the TCB: proves Hermite linear-functional commutation, $p$-step iterated Gram squaring spectral bounds, center–radius Fréchet backpropagation, `se_e2_a` tensor unfoldings, Delsarte degree-5 solid-harmonic SOS shell capacities + hemisphere vector resultants, and monotone 8-subcell `EnvMat` bounds, compiled into `certifyDPModelStridesDyadic` inside `.lake/build/bin/leandp-cert`. |
-
-### 2.1 Trusted Computing Base (TCB) Audit Boundary (`manifests/v2_tcb_tight_force_audit.json`)
-
-| Component | In TCB? | Formal / Engineering Responsibility |
-| --- | --- | --- |
-| Lean 4 Kernel (`leanprover/lean4:v4.36.0`) | **Yes** | Machine-checks every theorem in `LeanDP/Spec/` and `LeanDP/Cert/` (`0 sorry`, `0` warnings). |
-| `Mathlib4` & `LeanCert` (`IntervalDyadic` / `IntervalRat`) | **Yes** | Verified real calculus (`ContDiff`, `HasDerivAt`, `intervalIntegral`) and outward-rounded dyadic arithmetic. |
-| Native Binary `.lake/build/bin/leandp-cert` (`Main.lean` + `TightForceBound.lean`) | **Yes** | Computes `s_min`/`s_ext`, 256-subinterval 6-Jets, $p=4$ iterated Gram operator norms, center–radius `FittingNet` Jacobians, 4-shell Delsarte/hemisphere vector resultants, and 8-subcell monotone `EnvMat` bounds in compiled Lean 4. |
-| IEEE-754 Exact Dyadic Deserializer (`Fraction.from_float` in `src/leandp/lean_backend.py`) | **Yes** | Losslessly converts binary64 model tensors to exact `(n, d)` rational pairs and rounds returned `Fraction` upper bounds toward $+\infty$ via `np.nextafter`. |
-| Python NumPy Reference Mirror (`src/leandp/dp_audit.py`, `use_lean_kernel=False`) | **No** | Untrusted diagnostic mirror cross-checked against `leandp-cert`. |
-| Probe-Frame Generators, LAMMPS MD Drivers & Plotting Scripts | **No** | Empirical falsification, multi-backend parity measurement, and figure generation. |
+| **`SPEC-01..05`** | `LeanDP/Spec/{Basic,Splice,Switch}.lean` | Eager both-branch `NaN`-absorbing AD over $\mathbb{R} \sqcup \{\bot_{\mathrm{NaN}}\}$ (`safe_for_vector_norm`); minimal-degree $C^2 \setminus C^3$ uniqueness of quintic switch $P_5$; $C^1 \setminus C^2$ cosine switch; $C^{-1}$ cutoff jump of hard-masked `compute_exp_sw`. |
+| **`SPEC-06..11`, `SPEC-16`** | `LeanDP/Spec/{EnvMat,Attention,SymmetryVirial}.lean` | Fixed-`sel` $C^2$ slot-limit matching ($\mu_0 \neq 0$) vs strict `sel`-resizing invariance ($\mu_0 = 0$); $S_{\mathrm{sel}}$ sorting dichotomy ($C^2$ cancellation when $n_{\mathrm{real}} \le \mathrm{sel}$ vs $C^{-1}$ / $C^0 \setminus C^1$ overflow when $n_{\mathrm{real}} > \mathrm{sel}$); `dpa1` dense $e^{-20}$ vs `call_graph` Softmax discrepancy; $E(3)$ invariance, zero net force ($\sum_i \mathbf{F}_i = \mathbf{0}$), and $\mathfrak{so}(3)$ Noether virial symmetry ($\Xi^T = \Xi$). |
+| **`SPEC-12..15`** | `LeanDP/Spec/{C3CutoffClamp,DPA4Smoothness}.lean` | Gen-4 `C3CutoffEnvelope(p=5)` $C^3(\mathbb{R}) \setminus C^4(\mathbb{R})$ exactness; short-range `ContactClamp` $C^4(\mathbb{R})$ splice & frozen core gradient; cascaded post-envelope `RMSNorm` $\Theta(\varepsilon^{-H/2})$ boundary-layer trichotomy; `DPA-4c` graph-native $r_\varepsilon = \sqrt{\|\Delta\mathbf{r}\|^2 + \varepsilon^2}$ smoothness & $5.6 \times 10^{-17}\ \text{\AA}$ bias bound. |
+| **`CERT-01..11`, `EXE-01`** | `LeanDP/Cert/{Spline,TaylorJet,DyadicRoots,MatrixNorms,SphericalPacking,EnvMatBounds,DPModelCertifier,TightForceBound}.lean`, `Main.lean` | Dual-stride quintic Hermite $C^2$ continuity, integer-divisibility $C^{-1}$ necessity, sharp Peano constants ($C_0 = 1/46080, C_1 = \sqrt{5}/30000$), dyadic 6-Jet Riccati ODE propagation, $p=4$ iterated-Gram operator norms, directional Hermite commutation, degree-5 Delsarte SOS spherical shell capacities, and multi-shell hemisphere vector resultants compiled into `.lake/build/bin/leandp-cert`. |
+| **`CERT-12..13`, `CERT-15`, `CERT-17`** | `LeanDP/Cert/{LogisticSwiGLUJet,SiluRBFJet,DPA4CSpline}.lean` | 6-Jet ODE recurrences for `sigmoid`/`silu`/`swiglu` and Bessel/Gaussian radial bases; **`quinticHermite_smoothSubspace_channel_bounds` (`CERT-15`)** proving zero $1/h$ derivative blowup for smooth linear-subspace projections and certifying `DPA-4c` low-rank 3D atomic forces (`0/40` violations). |
+| **`CERT-14`, `CERT-16`, `CERT-18`** | `LeanDP/Cert/SplinePerturbation.lean` | Sharp two-endpoint value & derivative perturbation bounds ($\frac{15}{4}\frac{\epsilon_{32} M_0}{h}$ divided-difference U-curve blowup in stock `BaseTabulate`) paired with $1/h$-free $O(\epsilon_{32} M_1)$ runtime `float32` Horner error bounds for offline `fp64 -> fp32` synthesis (`0/28` violations). |
 
 ---
 
-## 3. Nine Source-Level Audit Findings in Upstream DeePMD-kit v3
+## 3. Dual Constructive Breakthroughs & 33-Model Community Census
 
-During formalization and `.dp` multi-backend verification, `LeanDP` uncovered and cataloged **9 concrete mathematical/implementation pitfalls** in upstream DeePMD-kit v3 (`deepmd-kit 3.1.x–3.2.x`):
+### 3.1 Breakthrough A — Awakening `DPA-4c`'s Dormant Low-Rank Folded CUDA Mega-Kernel (`manifests/v2_dpa4c_cert_and_lowrank.json`)
 
-1. **`BaseTabulate` Non-Divisible Stride $C^{-1}$ Corruption (`deepmd/utils/tabulate.py`)**: `np.arange(s_min, s_ext, stride0)` concatenated with `np.arange(s_ext, s_max, stride1)` diverges from `_build_lower`'s integer-truncated `int((s_ext - s_min) / stride0)` index rule whenever $(s_{\text{ext}} - s_{\min}) / \Delta s_1 \notin \mathbb{N}^+$. On `water_spc_se_e2_a.dp` ($s_{\text{ext}} - s_{\min} = 12$), prime-denominator $\Delta s_1 = 0.07$ triggers an instant **$4.21\ \mathrm{meV}$ $C^{-1}$ energy jump** and **$0.204\ \mathrm{eV/\mathring{A}}$ force cliff** at $s_{\text{ext}}$ (`14,000×` larger than divisible $\Delta s_1^* = 0.01$).
-2. **Masked Exponential Switch $C^{-1}$ Cutoff Jump (`deepmd/dpmodel/utils/env_mat.py`)**: `compute_exp_sw` evaluates $\exp(-\exp(20(r - r_s)/r_s))$, which equals $e^{-e^{20(r_c/r_s - 1)}} > 0$ at $r = r_c$ before hard neighbor-list truncation. For narrow smoothing windows ($r_s = 5.5\ \mathrm{\mathring{A}}, r_c = 6.0\ \mathrm{\mathring{A}}$), the switch jumps by **$2.11 \times 10^{-3}$** at $r_c$, inflating Water NVE secular drift by **`14.1×`** (`0.2325` vs `0.0165 eV/(atom·ns)`).
-3. **Fixed-`sel` Slot-Limit Matching vs `sel`-Resizing Non-Invariance (`se_e2_a.py`)**: When `set_davg_zero=False` ($\mu_0 \neq 0$), padded slots evaluate to $(-\mu_0/\sigma_0, 0, 0, 0)$, smoothly matching $r \to r_c^-$ for fixed `sel` (`Theorem 1A`), but changing `sel` alters $N_c^2 \mathcal{D}^i$ by **`2343.21`** (`3.64e-12` when $\mu_0 = 0$, `Theorem 1B`).
-4. **DPA-1 / `se_atten` Dense vs `call_graph` Phantom-Slot Softmax Discrepancy (`dpa1.py`)**: In `smooth_type_embedding=True` mode, dense `call` masks padded attention logits to $-20.0$ ($e^{-20} \approx 2.06 \times 10^{-9} > 0$), causing a `sel`-dependent `1.15e-9` to `6.58e-9` descriptor discrepancy relative to sparse `call_graph`.
-5. **Equidistant Neighbor Sorting Overflow Dichotomy (`nlist.py` / `env_mat.py`)**: When $n_{\text{real}} \le \text{sel}$, $S_{\text{sel}}$ permutation invariance cancels non-differentiable sorting kinks (`6.74e-10 eV` finite-difference curvature floor); when $n_{\text{real}} > \text{sel}$, tie crossings at $r_{i,\text{sel}} = r_{i,\text{sel}+1} < r_c$ cause a **`21.98 meV` $C^{-1}$ energy jump** on `se_e2_a`, a **`1.610 eV/Å` $C^0 \setminus C^1$ force kink** on `se_r`, and a **`451×` NVE energy drift explosion** (`3.197` vs `0.00708 eV/(atom·ns)`) on FCC Copper (`sel=36 < 42`).
-6. **`float32` Over-Refined Spline Difference-Quotient Explosion (`tabulate_fusion`)**: Reducing $\Delta s_1$ below `0.01` in `float32` compression amplifies $O(\epsilon_{\text{mach}} M_0 / \Delta s_1)$ coefficient cancellation error; `LeanDP-Cert` predicts the exact `float32` U-curve optimum $\Delta s_{1,\text{f32}}^* = 0.025$ on Water.
-7. **Upper Extrapolation Regularity Drop ($C^1 \setminus C^2$ at $s > s_{\max}$)**: Above $s_{\max} = 5 s_{\text{ext}}$ (ultrashort interatomic collisions $r \ll r_{\min}$), `tabulate_fusion` switches from quintic splines to linear tangent extrapolation, dropping PES regularity from $C^2$ to $C^1 \setminus C^2$.
-8. **[NEW] Silent `resnet_dt` Timestep Parameter (`idt`) Omission in `DPTabulate` (`se_e2_a.py:388`, `se_r.py:388`)**: Unlike `DescrptDPA1.enable_compression` (`dpa1.py:1056`), `DescrptSeA.enable_compression` and `DescrptSeR.enable_compression` fail to reject `descriptor.resnet_dt=True`, while `DPTabulate._make_data` silently ignores `NativeLayer.idt` during table generation, corrupting compressed forces by `~45 meV/Å`. `LeanDP-Bridge` (`CompressionSpec.from_exact`) statically blocks this silent corruption.
-9. **[NEW] Legacy TensorFlow `.pb` `dp convert-backend` Multi-Neighbor Precision Leak**: Evaluated across `LeanDP-Bridge`'s 6-manifold Boundary Golden Suite on RTX 5090, DeePMD-kit v3's unified `float64` backends (`dpmodel`, `pytorch` CUDA, `jax` XLA) agree to **`1.78e-15 eV/Å`**, whereas `.dp -> .pb` legacy TensorFlow conversion leaks **`6.30e-9 eV/Å`** on `equidistant_non_overflow_symmetric` and **`4.82e-9 eV/Å`** on `zero_padded_coincident_dummy_ad` (`2.64e-7 eV/Å` on `equidistant_sel_overflow_singularity`).
+Upstream `deepmd-kit v3.2.1` includes a precompiled rank-32 folded CUDA Mega-Kernel (`dpa4c_canonical_compress_energy_force`), yet stock `build_low_rank_table` activates on **`0 / 3` (`0%`)** official `DPA4C-OMol25-100M` checkpoints (`Neo`, `Air`, `Plus`) due to unweighted $[0, r_c]$ column-normalized SVD paired with `_LOW_RANK_TOLERANCE = 1e-8` (and explodes to `1.29–2.65 eV/Å` if forced). Guided by `CERT-15`, `LeanDP`'s physical-domain $[0.90\ \text{\AA}, r_c]$ `C3CutoffEnvelope` Euclidean-$\ell_2$ Sobolev-$H^1$ SVD activates the unmodified Mega-Kernel on **`3 / 3` (`100%`)** models:
 
----
+| Official Checkpoint | Channels & Rank | Stock Low-Rank Active? | Forced Stock SVD Max Force Error | `LeanDP` Sobolev Low-Rank Error ($h^*$) | Stock `0.002 Å` Table | `LeanDP` Active Table | GPU Table Reduction |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `DPA4C-Nano-OMol25-100M` | $C=32$ (full) | N/A ($C \le 32$) | — | `9.4 meV/Å` ($h^* = 0.040\ \text{\AA}$) | `2,311.7 KB` | `117.1 KB` | **`19.74×`** |
+| `DPA4C-Mini-OMol25-100M` | $C=48$ (full) | N/A ($C_0 \le 32$) | — | `11.1 meV/Å` ($h^* = 0.040\ \text{\AA}$) | `3,467.5 KB` | `175.7 KB` | **`19.74×`** |
+| `DPA4C-Neo-OMol25-100M` | $C=64 \to K=32$ | **`False` (`empty()`)** | `2.650 eV/Å` | **`16.5 meV/Å`** ($h^* = 0.025\ \text{\AA}$, `160.6×` lower) | `4,615.7 KB` | **`237.6 KB`** | **`19.43×`** (`29.6×` @ `0.040 Å`) |
+| `DPA4C-Air-OMol25-100M` | $C=64 \to K=32$ | **`False` (`empty()`)** | `2.648 eV/Å` | **`11.8 meV/Å`** ($h^* = 0.040\ \text{\AA}$, `224.5×` lower) | `4,784.6 KB` | **`161.7 KB`** | **`29.59×`** |
+| `DPA4C-Plus-OMol25-100M` | $C=128 \to K=32$ | **`False` (`empty()`)** | `1.656 eV/Å` | **`41.3 meV/Å`** ($h^* = 0.040\ \text{\AA}$, `40.1×` lower) | `9,283.1 KB` | **`196.8 KB`** | **`47.18×`** |
 
-## 4. Quantitative Benchmark Summary Across the Four-Act Arc
+### 3.2 Breakthrough B — Eliminating `BaseTabulate`'s 10-Year `float32` U-Curve & Lifting the `resnet_dt=True` Ban (`manifests/v2_fp32_horner_unlock.json`)
 
-### 4.1 Frozen GPU-Trained `.dp` Benchmark Suite (`datasets/frozen/`, `JobId: 3122`)
-
-| Frozen `.dp` Model | Architecture & Invariants | System Size & `sel` | Force RMSE (`eV/Å`) | Certified `float64` $\Delta s_1^*$ ($\varepsilon_F = 10^{-4}$) | Min `float64` Tightness Ratio |
-| --- | --- | --- | --- | --- | --- |
-| `water_spc_se_e2_a.dp` | `se_e2_a`, `[25, 50, 100]` `tanh`, $\mu_0 \neq 0$ | 48 atoms (`16 H2O`), `[40, 80]` | `0.0775` | `1/250` (`0.004`, `1/400` at $\varepsilon_F = 2.5\times 10^{-5}$) | **`17.06×`** |
-| `copper_fcc_se_e2_a.dp` | `se_e2_a`, `[25, 50, 100]` `tanh`, $\mu_0 = 0$ | 108 atoms (`3×3×3` FCC Cu), `[56]` | `0.0392` | `1/50` (`0.02`) | `4.14e4×` |
-| `copper_fcc_se_r.dp` | `se_r`, `[25, 50, 100]` `tanh`, $\mu_0 = 0$ | 108 atoms (`3×3×3` FCC Cu), `[56]` | `0.0279` | `1/25` (`0.04`) | `1.39e4×` |
-| `malonaldehyde_reactive_se_e2_a.dp` | `se_e2_a`, `[25, 50, 100]` `tanh`, $\mu_0 = 0$ | 9 atoms (`C3H4O2` TS), `[6, 6, 8]` | `0.2338` | `1/200` (`0.005`) | `6.82e5×` |
-
-*Malonaldehyde $C_{2v}$ Transition-State Hessian Fidelity (`manifests/act3_compression_ucurve.json`)*: Raw imaginary reaction-coordinate frequency **`-1830.454742 cm^-1`** vs `LeanDP`-certified compressed **`-1830.454742 cm^-1`**; maximum deviation across all 27 mass-weighted normal modes is **`1.69e-4 cm^-1`**.
-
-### 4.2 Act IV Multi-Backend Parity, RTX 5090 Speedup & 10,000-Step Symplectic NVE (`manifests/act4_multibackend_and_nve.json`, `JobId: 3131`)
-
-- **GPU Hardware & Active Backends**: `node4` (**NVIDIA GeForce RTX 5090**), active backends `['dpmodel', 'pytorch', 'tensorflow', 'jax']`.
-- **Condensed-Phase Inference Throughput (`pytorch` TorchScript CUDA, `float64`, 512 $\mathrm{H_2O}$ = 1,536 atoms)**:
-  - Raw uncompressed `.dp`: **`128.08 ms/step`** (`83.38 µs / atom·step`)
-  - `LeanDP`-certified compressed ($\Delta s_1^* = 1/400 = 0.0025$): **`36.49 ms/step`** (`23.76 µs / atom·step`)
-  - **Measured RTX 5090 GPU Speedup**: **`3.51×`** (`3.5096×`)
-- **10,000-Step Velocity-Verlet Symplectic NVE Secular Drift Comparison**:
-
-| System | Steps & $\Delta t$ | Mean $T$ (K) | Raw Drift (`eV/(atom·ns)`) | Certified Compressed Drift (`eV/(atom·ns)`) | $|\Delta\text{drift}|$ (`eV/(atom·ns)`) | M4 Gate Margin ($\le 10^{-5}$) |
-| --- | --- | --- | --- | --- | --- | --- |
-| Condensed-Phase Water (`48` atoms) | `10,000` (`0.20 fs`, `2.0 ps`) | `69.9 K` | `3.828e-5` | `3.829e-5` | **`9.25e-9`** | **`1,081×` below gate** |
-| FCC Copper (`108` atoms) | `10,000` (`1.00 fs`, `10.0 ps`) | `312.7 K` | `1.626e-4` | `1.626e-4` | **`4.56e-11`** | **`219,000×` below gate** |
-| Gas-Phase Malonaldehyde (`9` atoms) | `10,000` (`0.20 fs`, `2.0 ps`) | `30.1 K` | `1.153e-4` | `1.153e-4` | **`3.99e-12`** | **`2,504,000×` below gate** |
+- **Offline `fp64 -> fp32` Horner Tabulation (`CERT-16` vs `CERT-14`/`CERT-18`)**: Computing quintic Hermite divided differences in `float64` (including exact 0th/1st/2nd derivative propagation through `NativeLayer.idt` to lift the 8-year `resnet_dt=True` ban, submitted upstream as **PR #6227**) and casting only finished Horner coefficients $[a_0..a_5]$ to `float32` collapses the U-curve across all `28/28` stride evaluations (`0` bound violations), achieving up to **`1,327.0×`** force error reduction on frozen benchmark `.dp` models, **`2,480.2×`** (`16.19 meV/Å -> 6.53e-6 eV/Å`) on 192-atom condensed SCAN-DFT water (`stride0 = 0.001 Å`), and **`217.3×`** lower malonaldehyde transition-state normal-mode frequency deviation (**`45.033 -> 0.207 cm⁻¹`** in pure `float32`).
+- **33-Model Cross-Generational Open-Source Census (`manifests/community_corpus_audit.json`)**: Audited `33` public `.pb`, `.pth`, `.pt`, and `.dp` models across Gen-1 (`se_e2_a`/`se_r`), Gen-2 (`DPA-2`), Gen-3 (`DPA-3`), and Gen-4 (`DPA-4`/`DPA-4c`). Exposed `17` finite-`sel` models with $\rho_{\mathrm{crit}}/\rho_{\mathrm{ref}} < 1.35$, including published halide solid-electrolyte `Selvauma/LYC1_pure.pb` (`sel=[25,25,25]`, `set_davg_zero=False`), which suffers **`100.0%` frame neighbor overflow** at `700 K` while $\mu_0 \neq 0$ (`SPEC-07`) locks out post-hoc `sel` widening, and delivered up to **`540.0×`** `fp32` precision gains across `18` compressible community models.
 
 ---
 
-## 5. Reproducibility Commands
+## 4. Stage 4 (`Issue #5`): `9-Manifold × 6-Stack` Parity & Nine `1.00 ns` Native LAMMPS C++/CUDA Trajectories on RTX 5090
+
+### 4.1 `Boundary Golden Suite v2` Across 6 Production Stacks (`manifests/v2_boundary_6stack_parity.json`, `JobId: 26668`)
+
+- **Coverage**: `10,000` thermal configurations hit **`0 / 9`** measure-zero singular manifolds vs **`9 / 9`** by `Boundary Golden Suite v2` (`M1..M9`).
+- **6-Stack Alignment (`dpmodel`, `pytorch .pth`, `pt_expt .pt2`, `jax XLA`, `tensorflow .pb`, native `LAMMPS C++/CUDA`)**:
+  - Unified v3 `float64` cross-backend force parity on well-posed manifolds: **`3.40e-14 eV/Å`**; native LAMMPS C++/CUDA vs `dpmodel`: **`1.50e-12 eV/Å`**.
+  - `DPA4C-Neo` low-rank folded CUDA Mega-Kernel (`19.40×` smaller table): `.pt2` AOTInductor vs native LAMMPS C++/CUDA `dpa4c_canonical_compress_energy_force` agrees to **`5.96e-8`–`1.91e-6 eV/Å`**.
+
+### 4.2 Nine `1.00 ns` (`1,000,000–2,000,000` Steps) Native LAMMPS C++/CUDA Production MD Trajectories (`manifests/v2_lammps_1ns_observables.json`)
+
+| Condensed-Phase DFT System & Variant | Slurm `JobId` (`n1` RTX 5090) | Trajectory & $\Delta t$ | Mean $T$ (K) | `1.00 ns` NVE Drift (`meV/(atom·ns)`) | NVT Heat Work (`meV/(atom·ns)`) | Structure / Overflow Audit | Diffusivity $D$ ($10^{-5}\ \mathrm{cm^2/s}$) | Throughput (`192/240` \| `1,536` atoms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **System 1A: SCAN-DFT Water** — `fp64` uncompressed | `26693` | `1.00 ns` (`2M` steps, `0.5 fs`) | `293.48 K` | **`-0.0007`** | `+14.36` | $g_{\mathrm{OO}}^{\max} = 2.69$ (ref.) | `1.69` | `5.64` \| `0.96 ns/day` |
+| **System 1A: SCAN-DFT Water** — Stock `fp32 dp compress` (`h=0.001`) | `26694` | `1.00 ns` (`2M` steps, `0.5 fs`) | **`345.78 K`** (heats!) | **`+44.1425`** | **`+41.73`** | $g_{\mathrm{OO}}$ RMSE `0.1639` (melted `2.20`) | **`4.52`** (`2.68×` inflated) | `8.21` \| `6.09 ns/day` |
+| **System 1A: SCAN-DFT Water** — **`LeanDP fp64->fp32 Horner`** (pure `fp32`) | `26695` | `1.00 ns` (`2M` steps, `0.5 fs`) | **`295.45 K`** | **`-0.0072`** (**`6,092×` lower**) | **`+4.59`** (`9.1×` lower) | $g_{\mathrm{OO}}$ RMSE **`0.0471`** (`3.48×` better, peak `2.95`) | **`1.14`** (physical) | **`8.15` \| `6.16 ns/day` (`6.38×` vs `fp64`)** |
+| **System 1B: `DPA4C-Neo-OMol25` Water** — Uncompressed `.pt2` | `26662` | `1.00 ns` (`2M` steps, `0.5 fs`) | `280.00 K` | `-0.0004` | — | $g_{\mathrm{OO}}^{\max} = 2.94$ | `0.93` | `22.26` \| `5.14 ns/day` (`15.51` on `Air`) |
+| **System 1B: `DPA4C-Neo-OMol25` Water** — Stock `0.002 Å` `.pt2` (`0%` low-rank) | `26663` | `1.00 ns` (`2M` steps, `0.5 fs`) | `279.51 K` | `-0.0037` | — | $g_{\mathrm{OO}}^{\max} = 2.98$ (`4.61 MB` table) | `1.43` | `42.84` \| `8.62 ns/day` (`38.23` on `Air`) |
+| **System 1B: `DPA4C-Neo-OMol25` Water** — **`LeanDP` Low-Rank `0.025 Å` `.pt2`** | `26664` (`26658`) | `1.00 ns` (`2M` steps, `0.5 fs`) | **`279.93 K`** | **`-0.0029`** | — | $g_{\mathrm{OO}}$ RMSE **`0.0355`** (**`19.4×` smaller `237.6 KB` table**) | **`1.18`** | **`43.89` \| `7.95 ns/day`** (**`42.67` = `2.75×` on `Air`**) |
+| **System 2: `700 K` $\mathrm{Li_3YCl_6}$** — Published `LYC1_pure.pb` (`sel=25`) | `26672` | `1.00 ns` (`1M` steps, `1.0 fs`) | `714.76 K` | `+4.3946` | — | **`100.0%` overflow** (`max_nbor=[33,18,6]`) | `1.11` | `6.35 ns/day` |
+| **System 2: `700 K` $\mathrm{Li_3YCl_6}$** — Overflow twin (`sel=22`) | `26673` | `1.00 ns` (`1M` steps, `1.0 fs`) | **`12,909.4 K`** | **`+1,203.44`** | — | **`100.0%` overflow** (`SPEC-08` blowup) | **`221.62`** | `7.03 ns/day` |
+| **System 2: `700 K` $\mathrm{Li_3YCl_6}$** — **`LeanDP` safe `sel=50` + `fp32` Horner** | `26674` | `1.00 ns` (`1M` steps, `1.0 fs`) | **`695.83 K`** | **`+0.0393`** (**`111.7×` / `30,588×` lower**) | — | **`0.0%` overflow** (`max_nbor=[32,18,6]`) | **`1.01`** | **`7.00 ns/day`** |
+
+---
+
+## 5. Constructive Upstream `deepmodeling/deepmd-kit` Contributions (`manifests/v2_upstream_impact_ledger.json`)
+
+1. **Upstream PR `#6226` (`LGTM`)**: Fixed `DescrptSeAEbd` / `se_e3` `start_index` slicing bug and `BaseTabulate` dual-stride grid alignment edge cases.
+2. **Upstream PR `#6227` (`LGTM`)**: Added exact analytical 0th/1st/2nd `NativeLayer.idt` derivative propagation in `BaseTabulate`, lifting the 8-year `resnet_dt=True` descriptor compression ban across `se_e2_a`, `se_r`, and `dpa1`.
+3. **Constructive Patch 3 (`upstream_patches/0003-fp64-to-fp32-horner-basetabulate.patch`)**: Decouples offline `float64` Hermite divided-difference synthesis from runtime `float32` Horner table storage (`CERT-16`).
+4. **Constructive Patch 4 (`upstream_patches/0004-dpa4c-sobolev-c3-lowrank-table.patch`)**: Replaces unweighted $[0, r_c]$ $10^{-8}$-gated SVD in `DescrptDPA4C.build_low_rank_table` with physical-domain $[r_{\min}, r_c]$ `C3CutoffEnvelope` Sobolev-$H^1$ SVD (`CERT-15`).
+
+---
+
+## 6. Reproducibility Commands (P0 + P1 Full Verification Gate)
 
 ```bash
-# 1. Lean 4 zero-sorry theorem compilation & native dyadic 6-Jet binary self-test
+# 1. Lean 4 build, whole-environment collectAxioms audit, 35-claim traceability & sequential kernel replay
 export PATH="$HOME/.elan/bin:$PATH"
-lake build
+lake build LeanDP leandp-cert && lake build FormalTests
+for mod in LeanDP Main Tests.AxiomAudit Tests.ReferenceCheck; do lake env leanchecker "$mod"; done
 .lake/build/bin/leandp-cert --self-test
-.venv/bin/leandp sorry-audit
 
-# 2. Python static checks & full M1–M4 milestone gate pytest verification
-.venv/bin/ruff check src tests paper
-.venv/bin/ruff format --check src tests paper
-.venv/bin/pytest -v
+# 2. Python static lint, formatting & read-only cross-stack pytest suite (zero dirty git side effects)
+uv run ruff check src tests paper/generate_v2_figures.py paper/sync_latex_metrics.py
+uv run ruff format --check src tests paper/generate_v2_figures.py paper/sync_latex_metrics.py
+uv run pytest
 
-# 3. Regenerate all 4 multi-panel publication figures from archived JSON manifests
-.venv/bin/python paper/generate_figures.py --manifests-dir manifests --figures-dir paper/figures
+# 3. Regenerate all 6 publication vector/raster figures and compile main.pdf + supplementary.pdf
+uv run python paper/generate_v2_figures.py --manifests-dir manifests --out-dir paper/figures
+uv run python paper/sync_latex_metrics.py
+./paper/latex/build.sh
 ```

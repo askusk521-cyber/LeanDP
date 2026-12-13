@@ -945,7 +945,7 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
     # (a) System 1A: 1.00 ns 300 K SCAN-DFT Water NVE conservation
     ax = axes[0, 0]
     for key, lbl, col, ls in (
-        ("fp64_uncompressed", "Uncompressed fp64 reference", C_BLUE, "-"),
+        ("fp64_uncompressed", "Uncompressed fp64 ref.", C_BLUE, "-"),
         ("stock_fp32_compress", "Stock fp32 dp compress ($h=0.001$)", C_ORANGE, "-"),
         ("leandp_fp64_to_fp32_horner", "LeanDP fp64->fp32 Horner (pure fp32)", C_GREEN, "--"),
     ):
@@ -953,12 +953,31 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
         t_ns = np.asarray(nve_d["time_ps_trace"]) / 1000.0
         et_mev = np.asarray(nve_d["etotal_mev_shift_trace"])
         dr = float(nve_d["nve_drift_mev_atom_ns"])
-        ax.plot(t_ns, et_mev, color=col, linestyle=ls, label=f"{lbl} ({dr:+.2f} meV/atom/ns)")
+        ax.plot(t_ns, et_mev, color=col, linestyle=ls, label=f"{lbl} ({dr:+.4f} meV/atom/ns)")
+    dr_st = abs(float(s1a["stock_fp32_compress"]["nve"]["nve_drift_mev_atom_ns"]))
+    dr_ln = max(abs(float(s1a["leandp_fp64_to_fp32_horner"]["nve"]["nve_drift_mev_atom_ns"])), 1e-9)
+    ax.text(
+        0.52,
+        0.16,
+        (
+            f"{dr_st / dr_ln:,.0f}x lower NVE drift in pure fp32\n"
+            f"(Stock heats to {s1a['stock_fp32_compress']['nve']['mean_temp_k']:.1f} K vs. "
+            f"{s1a['leandp_fp64_to_fp32_horner']['nve']['mean_temp_k']:.1f} K)"
+        ),
+        transform=ax.transAxes,
+        fontsize=7.2,
+        bbox={
+            "boxstyle": "round,pad=0.28",
+            "facecolor": "#F4FBF7",
+            "edgecolor": C_GREEN,
+            "alpha": 0.93,
+        },
+    )
     ax.set_title("(a) 1.00 ns SCAN-DFT Liquid Water NVE Conservation (RTX 5090)")
     ax.set_xlabel("LAMMPS simulation time $t$ (ns)")
     ax.set_ylabel("$\\Delta E_{\\mathrm{tot}}(t)$ (meV/atom)")
     ax.grid(True, alpha=0.25)
-    ax.legend(loc="best", framealpha=0.93, fontsize=7.0)
+    ax.legend(loc="upper left", framealpha=0.93, fontsize=6.9)
 
     # (b) 1.00 ns Liquid Water RDF g_OO(r) preservation (SCAN fp32 + DPA4C low-rank)
     ax = axes[0, 1]
@@ -967,7 +986,15 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
         r_w,
         s1a["fp64_uncompressed"]["rdf"]["g_oo"],
         color=C_BLUE,
-        label="SCAN fp64 $g_{\\mathrm{OO}}(r)$",
+        label="SCAN fp64 ref. $g_{\\mathrm{OO}}(r)$",
+    )
+    ax.plot(
+        r_w,
+        s1a["stock_fp32_compress"]["rdf"]["g_oo"],
+        "-.",
+        color=C_ORANGE,
+        linewidth=1.3,
+        label="SCAN Stock fp32 (melted peak)",
     )
     ax.plot(
         r_w,
@@ -979,39 +1006,44 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
     r_d = np.asarray(s1b["stock_0p002_pt2_lowrank_empty"]["rdf"]["r_ang"])
     ax.plot(
         r_d,
-        np.asarray(s1b["stock_0p002_pt2_lowrank_empty"]["rdf"]["g_oo"]) + 1.4,
+        np.asarray(s1b["stock_0p002_pt2_lowrank_empty"]["rdf"]["g_oo"]) + 1.5,
         color=C_SKY,
-        label="DPA4C-Neo stock .pt2 (+1.4)",
+        label="DPA4C-Neo stock .pt2 (+1.5)",
     )
     ax.plot(
         r_d,
-        np.asarray(s1b["leandp_sobolev_lowrank_0p025_pt2"]["rdf"]["g_oo"]) + 1.4,
+        np.asarray(s1b["leandp_sobolev_lowrank_0p025_pt2"]["rdf"]["g_oo"]) + 1.5,
         ":",
         color=C_PURPLE,
         linewidth=2.0,
-        label="DPA4C-Neo LeanDP low-rank (+1.4)",
+        label="DPA4C-Neo LeanDP low-rank (+1.5)",
     )
     d_fp64 = float(s1a["fp64_uncompressed"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"])
+    d_st32 = float(s1a["stock_fp32_compress"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"])
     d_ln32 = float(s1a["leandp_fp64_to_fp32_horner"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"])
     ax.text(
-        0.42,
-        0.08,
-        f"$D_{{\\mathrm{{H_2O}}}}$ (10⁻⁵ cm²/s):\nfp64: {d_fp64:.2f} | LeanDP fp32: {d_ln32:.2f}",
+        0.34,
+        0.06,
+        (
+            f"$D_{{\\mathrm{{H_2O}}}}$ ($10^{{-5}}$ cm²/s): fp64 {d_fp64:.2f} | "
+            f"LeanDP {d_ln32:.2f} | Stock {d_st32:.2f}"
+        ),
         transform=ax.transAxes,
-        fontsize=7.3,
+        fontsize=6.9,
         bbox={
-            "boxstyle": "round,pad=0.28",
+            "boxstyle": "round,pad=0.26",
             "facecolor": "#F4F8FB",
             "edgecolor": C_BLUE,
             "alpha": 0.92,
         },
     )
     ax.set_xlim(1.5, 6.0)
+    ax.set_ylim(-0.15, 4.95)
     ax.set_title("(b) 1.00 ns Liquid Water Structure $g_{\\mathrm{OO}}(r)$ & Self-Diffusion")
     ax.set_xlabel("Pair distance $r$ (Å)")
     ax.set_ylabel("Radial distribution $g_{\\mathrm{OO}}(r)$")
     ax.grid(True, alpha=0.25)
-    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.9)
+    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.6)
 
     # (c) System 1B & 1A RTX 5090 native LAMMPS throughput (`ns/day`)
     ax = axes[1, 0]
@@ -1043,13 +1075,28 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
     ax.set_yscale("log")
     ax.set_xticks(xt)
     ax.set_xticklabels(cats, fontsize=7.1)
-    for xi, v192 in enumerate(ns_192):
-        ax.text(xi - wb / 2, v192 * 1.18, f"{v192:.0f}", ha="center", fontsize=6.7)
-    ax.set_ylim(min(v for v in ns_1536 if v > 0) * 0.4, max(ns_192) * 3.5)
+    for xi, (v192, v1536) in enumerate(zip(ns_192, ns_1536, strict=True)):
+        ax.text(xi - wb / 2, v192 * 1.14, f"{v192:.1f}", ha="center", fontsize=6.4, color=C_DARK)
+        ax.text(xi + wb / 2, v1536 * 1.14, f"{v1536:.1f}", ha="center", fontsize=6.4, color=C_DARK)
+    sp_fp32 = ns_1536[1] / max(ns_1536[0], 1.0e-9)
+    ax.text(
+        0.03,
+        0.82,
+        f"512-H₂O fp32 speedup: {sp_fp32:.2f}x\nDPA4C-Neo table: 19.4x smaller",
+        transform=ax.transAxes,
+        fontsize=7.0,
+        bbox={
+            "boxstyle": "round,pad=0.26",
+            "facecolor": "#F4FBF7",
+            "edgecolor": C_GREEN,
+            "alpha": 0.92,
+        },
+    )
+    ax.set_ylim(min(v for v in ns_1536 if v > 0) * 0.45, max(ns_192) * 3.8)
     ax.set_ylabel("Native LAMMPS C++/CUDA throughput (ns/day)")
     ax.set_title("(c) RTX 5090 Production MD Throughput (ns/day)")
     ax.grid(True, axis="y", alpha=0.25)
-    ax.legend(loc="upper right", framealpha=0.92, fontsize=7.1)
+    ax.legend(loc="upper right", framealpha=0.92, fontsize=7.0)
 
     # (d) System 2: 700 K Superionic Li3YCl6 1.00 ns Li+ MSD & NVE drift
     ax = axes[1, 1]
@@ -1079,14 +1126,14 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
             ),
         )
     ax.set_yscale("symlog", linthresh=10.0)
-    ax.set_ylim(0.0, 4.0e4)
+    ax.set_ylim(0.0, 3.5e5)
     ax.set_title(
         "(d) 1.00 ns 700 K Superionic $\\mathrm{Li_3YCl_6}$ $\\mathrm{Li}^+$ MSD & Overflow"
     )
     ax.set_xlabel("LAMMPS simulation time $t$ (ns)")
     ax.set_ylabel("Unwrapped $\\mathrm{Li}^+$ MSD $\\langle |\\Delta \\mathbf{r}|^2 \\rangle$ (Å²)")
     ax.grid(True, which="both", alpha=0.25)
-    ax.legend(loc="upper left", framealpha=0.92, fontsize=6.6)
+    ax.legend(loc="lower right", framealpha=0.93, fontsize=6.6)
 
     _save_fig(fig, out_dir, "v2_fig6_rtx5090_1ns_lammps_observables")
 
