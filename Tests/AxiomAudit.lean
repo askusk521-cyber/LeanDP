@@ -66,6 +66,21 @@ assert_no_sorry LeanDP.Cert.quinticHornerFp64ToFp32_error_bounds
 assert_no_sorry LeanDP.Cert.certifyDPA4CStridesDyadic -- executable `def` (CERT-17)
 assert_no_sorry LeanDP.Cert.quinticHermite_twoEndpoint_value_perturbation_sharp
 assert_no_sorry LeanDP.Exe.handleCertifyJson -- executable `def` (EXE-01)
+assert_no_sorry LeanDP.Cert.quinticHermite_twoEndpoint_deriv_value_diff_eq
+assert_no_sorry LeanDP.Cert.quinticHermite_twoEndpoint_deriv_perturbation_diff_le
+assert_no_sorry LeanDP.Cert.quinticHermite_twoEndpoint_deriv_value_diff_le
+assert_no_sorry LeanDP.Cert.mvt_double_difference_le
+assert_no_sorry LeanDP.Cert.quinticHermite_fixedStep_coordPerturbation_deriv_le
+assert_no_sorry LeanDP.Cert.quinticHermite_fixedStep_uniformShift_deriv_le
+assert_no_sorry LeanDP.Cert.quinticHermite_fixedStep_alternatingShift_attained
+assert_no_sorry LeanDP.Cert.quinticHermite_variableStep_linear_exact
+assert_no_sorry LeanDP.Cert.quinticHermite_variableStep_quadratic_shifted_exact
+assert_no_sorry LeanDP.Cert.quinticHermite_midpoint_joint_deriv_le
+assert_no_sorry LeanDP.Cert.quinticHermite_midpoint_joint_deriv_attained
+assert_no_sorry LeanDP.Cert.quinticHermite_deriv_envelope_strict_lt_sum
+assert_no_sorry LeanDP.Cert.quinticHermite_multichannel_value_diff_contract
+assert_no_sorry LeanDP.Cert.quinticHermite_multichannel_coherent_split
+assert_no_sorry LeanDP.Cert.quinticHermite_multichannel_coherent_aligned_attained
 
 #assert_trust kernel LeanDP.Spec.ExtReal.safeForVectorNormPullback_no_nan
 #assert_trust kernel LeanDP.Spec.contDiff_two_splice
@@ -104,6 +119,21 @@ assert_no_sorry LeanDP.Exe.handleCertifyJson -- executable `def` (EXE-01)
 #assert_trust kernel LeanDP.Cert.certifyDPA4CStridesDyadic -- executable `def` (CERT-17)
 #assert_trust kernel LeanDP.Cert.quinticHermite_twoEndpoint_value_perturbation_sharp
 #assert_trust kernel LeanDP.Exe.handleCertifyJson -- executable `def` (EXE-01)
+#assert_trust kernel LeanDP.Cert.quinticHermite_twoEndpoint_deriv_value_diff_eq
+#assert_trust kernel LeanDP.Cert.quinticHermite_twoEndpoint_deriv_perturbation_diff_le
+#assert_trust kernel LeanDP.Cert.quinticHermite_twoEndpoint_deriv_value_diff_le
+#assert_trust kernel LeanDP.Cert.mvt_double_difference_le
+#assert_trust kernel LeanDP.Cert.quinticHermite_fixedStep_coordPerturbation_deriv_le
+#assert_trust kernel LeanDP.Cert.quinticHermite_fixedStep_uniformShift_deriv_le
+#assert_trust kernel LeanDP.Cert.quinticHermite_fixedStep_alternatingShift_attained
+#assert_trust kernel LeanDP.Cert.quinticHermite_variableStep_linear_exact
+#assert_trust kernel LeanDP.Cert.quinticHermite_variableStep_quadratic_shifted_exact
+#assert_trust kernel LeanDP.Cert.quinticHermite_midpoint_joint_deriv_le
+#assert_trust kernel LeanDP.Cert.quinticHermite_midpoint_joint_deriv_attained
+#assert_trust kernel LeanDP.Cert.quinticHermite_deriv_envelope_strict_lt_sum
+#assert_trust kernel LeanDP.Cert.quinticHermite_multichannel_value_diff_contract
+#assert_trust kernel LeanDP.Cert.quinticHermite_multichannel_coherent_split
+#assert_trust kernel LeanDP.Cert.quinticHermite_multichannel_coherent_aligned_attained
 
 /-! ## 2. Whole-Library Foundational-Axiom-Only Sweep (`collectAxioms`) -/
 

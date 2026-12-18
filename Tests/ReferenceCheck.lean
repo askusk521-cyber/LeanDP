@@ -55,4 +55,21 @@ public section
 #guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_twoEndpoint_value_perturbation_sharp
 #guard_msgs (drop info) in #check LeanDP.Exe.handleCertifyJson -- executable `def` (EXE-01)
 
+-- Companion `CERT-14` difference-cancellation, coordinate-rounding, joint-bound & rank-1 coherence theorems:
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_twoEndpoint_deriv_value_diff_eq
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_twoEndpoint_deriv_perturbation_diff_le
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_twoEndpoint_deriv_value_diff_le
+#guard_msgs (drop info) in #check LeanDP.Cert.mvt_double_difference_le
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_fixedStep_coordPerturbation_deriv_le
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_fixedStep_uniformShift_deriv_le
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_fixedStep_alternatingShift_attained
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_variableStep_linear_exact
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_variableStep_quadratic_shifted_exact
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_midpoint_joint_deriv_le
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_midpoint_joint_deriv_attained
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_deriv_envelope_strict_lt_sum
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_multichannel_value_diff_contract
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_multichannel_coherent_split
+#guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_multichannel_coherent_aligned_attained
+
 end
