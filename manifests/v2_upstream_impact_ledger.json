@@ -3,7 +3,7 @@
   "benchmark": "LeanDP v2.0 Constructive Upstream Impact Ledger (deepmodeling/deepmd-kit)",
   "philosophy": "Replace defensive rejection gates with zero-kernel-change mathematical syntheses and bug fixes that unlock suppressed simulation regimes.",
   "upstream_repository": "https://github.com/deepmodeling/deepmd-kit",
-  "base_commit_sha": "3df0518",
+  "base_commit_sha": "08585ee232a49a24887e5f21eb767af9368faa6d",
   "entries": [
     {
       "id": "UPSTREAM-01",
@@ -11,8 +11,8 @@
       "pr_number": 6226,
       "pr_url": "https://github.com/deepmodeling/deepmd-kit/pull/6226",
       "head_branch": "fix/tabulate-se-t-and-stride-alignment",
-      "head_commit_sha": "6cef218576d96e3b65669304765008bbb79d8e9e",
-      "review_status": "OPEN (review feedback on zero-coarse-row high tails addressed in 6cef218; pushed for re-review)",
+      "head_commit_sha": "68eca1ac82cc345822839ae42d3dee1342d954d6",
+      "review_status": "OPEN (approved by @njzjz at 68eca1ac; 3/3 checks green)",
       "target_files": [
         "deepmd/utils/tabulate.py",
         "deepmd/dpmodel/utils/tabulate.py",
@@ -22,8 +22,8 @@
         "source/op/pt/dpa1_graph_compress_kernel.cuh"
       ],
       "lean_theorem_origin": "LeanDP.Cert.misalignedTabulate_identity_not_continuousAt & LeanDP.Cert.dualStrideJunctionSpline_contDiff_two",
-      "defect_or_bottleneck": "Two-sided se_e3/se_t spline builder assigned stride0 starting at start_index + 1 instead of start_index, cast grid arange to float32 before knot evaluation, and truncated non-divisible span/stride ratios via int()/floor().",
-      "quantitative_impact": "Eliminates O(1) first-interval quintic Hermite discontinuity on se_e3 tables and O(N * eps_f32) cumulative knot drift across >1,000 float32 spline intervals."
+      "defect_or_bottleneck": "Two-sided se_e3/se_t spline builder assigned stride0 starting at start_index + 1 instead of start_index, cast grid arange to float32 before knot evaluation, truncated non-divisible span/stride ratios via int()/floor(), and lacked zero-coarse-row (table_max == upper) high-tail clamping.",
+      "quantitative_impact": "Eliminates O(1) first-interval quintic Hermite discontinuity on se_e3 tables, prevents zero-coarse-row C++/CUDA OOB reads, and removes O(N * eps_f32) cumulative knot drift across >1,000 float32 spline intervals."
     },
     {
       "id": "UPSTREAM-02",
@@ -32,7 +32,7 @@
       "pr_url": "https://github.com/deepmodeling/deepmd-kit/pull/6227",
       "head_branch": "fix/tabulate-descriptor-resnet-dt",
       "head_commit_sha": "55d785fcfd1dc8599b791fb506fa9b5106da2c1a",
-      "review_status": "OPEN (approved by njzjz; collaborator cleanup & recompression doc note addressed in 55d785f)",
+      "review_status": "OPEN (approved by @njzjz at 55d785fc; collaborator review addressed; 3/3 checks green)",
       "target_files": [
         "deepmd/utils/tabulate_math.py",
         "deepmd/dpmodel/descriptor/dpa1.py",
@@ -40,7 +40,8 @@
         "deepmd/pt/model/descriptor/dpa2.py",
         "deepmd/pt/model/descriptor/se_t_tebd.py",
         "deepmd/pt_expt/descriptor/dpa1.py",
-        "deepmd/pt_expt/descriptor/dpa2.py"
+        "deepmd/pt_expt/descriptor/dpa2.py",
+        "doc/freeze/compress.md"
       ],
       "lean_theorem_origin": "LeanDP.Cert.sixthDeriv_comp_tanh_mem_dyadic",
       "defect_or_bottleneck": "DPTabulate omitted per-layer residual timestep idt when differentiating embedding layers (silently corrupting se_e2_a/se_r forces by ~45 meV/A when resnet_dt=True), while dpa1/dpa2/se_t_tebd raised RuntimeError banning compression altogether.",
@@ -48,36 +49,56 @@
     },
     {
       "id": "UPSTREAM-03",
-      "patch_file": "upstream_patches/0003-cxx-cuda-spline5-switch-fptype-bounds.patch",
-      "pr_number": null,
-      "pr_url": null,
+      "patch_file": "upstream_patches/0003-pr6254-cxx-cuda-spline5-switch-fptype-bounds.patch",
+      "pr_number": 6254,
+      "pr_url": "https://github.com/deepmodeling/deepmd-kit/pull/6254",
       "head_branch": "fix/cxx-cuda-spline5-switch-fptype",
-      "head_commit_sha": null,
-      "review_status": "Verified git apply --check clean against 3df0518 + analytical MWE tested",
+      "head_commit_sha": "54edf818ddfcd50f28248978d3ef5b8373086ead",
+      "review_status": "OPEN (submitted upstream PR #6254 at 54edf818; pre-commit.ci & CodeRabbit green)",
       "target_files": [
         "source/lib/include/switcher.h",
-        "source/lib/src/gpu/prod_env_mat.cu"
+        "source/lib/include/env_mat.h",
+        "source/lib/include/prod_env_mat.h",
+        "source/lib/src/env_mat.cc",
+        "source/lib/src/prod_env_mat.cc",
+        "source/lib/src/gpu/prod_env_mat.cu",
+        "source/lib/tests/test_switcher.cc"
       ],
       "lean_theorem_origin": "LeanDP.Spec.quinticSwitch_contDiff_two",
-      "defect_or_bottleneck": "C++ CPU and CUDA GPU spline5_switch<FPTYPE> templates accept rmin and rmax as const float& instead of const FPTYPE&, rounding non-dyadic cutoffs (e.g., 3.9, 4.8) to single precision even in double-precision simulations.",
-      "quantitative_impact": "Eliminates 6.295e-9 eV/A (~2.8e7x above IEEE-754 binary64 machine epsilon 2.22e-16) force discrepancy between LAMMPS C++/CUDA FPTYPE=double and Python dpmodel/pt/jax."
+      "defect_or_bottleneck": "C++ CPU and CUDA GPU spline5_switch<FPTYPE>, env_mat_{a,r}_cpu<FPTYPE>, and prod_env_mat_{a,r}_{cpu,gpu}<FPTYPE> typed cutoff bounds (rmin, rmax, rcut, rcut_smth) as const float/const float& instead of non-deduced FPTYPE, truncating non-dyadic cutoffs (e.g., 0.8, 3.9, 4.8) to single precision in double-precision simulations.",
+      "quantitative_impact": "Eliminates ~1.6e-7 switch-derivative truncation error (>10^8 * DBL_EPSILON) and 6.295e-9 eV/A force drift on non-dyadic double-precision cutoffs while preserving ABI/deduction compatibility for legacy TensorFlow float-attribute Op callers."
     },
     {
       "id": "UPSTREAM-04",
-      "patch_file": "upstream_patches/0004-constructive-fp64-to-fp32-tabulate-and-dpa4c-sobolev-lowrank.patch",
+      "patch_file": "upstream_patches/0004-pr6255-dpa4c-sobolev-envelope-lowrank.patch",
+      "pr_number": 6255,
+      "pr_url": "https://github.com/deepmodeling/deepmd-kit/pull/6255",
+      "head_branch": "feat/dpa4c-envelope-weighted-low-rank",
+      "head_commit_sha": "cb86697151fa1e1873c8bbc0e66f145932f574a2",
+      "review_status": "OPEN (submitted upstream PR #6255 at cb866971)",
+      "target_files": [
+        "deepmd/pt_expt/kernels/dpa4c/graph_compress.py",
+        "source/tests/pt_expt/descriptor/test_dpa4c_cpu.py"
+      ],
+      "lean_theorem_origin": "LeanDP.Cert.quinticHermite_smoothSubspace_channel_bounds",
+      "defect_or_bottleneck": "DPA-4c build_low_rank_table supported only unweighted [0, r_c] SVD at 1e-8 tolerance, returning empty() (0% activation) on full-width official DPA4C-OMol25-100M models due to singular value mass in the unphysical core (r < r_min) and (1 - r/r_c)^4-damped cutoff tail.",
+      "quantitative_impact": "Adds backward-compatible physical-domain C^3 cutoff-envelope Sobolev-H1 weighted low-rank tabulation (min_nbor_dist, tolerance, envelope_weighted), enabling 0% -> 100% low-rank folded Mega-Kernel activation on DPA4C-OMol25 Neo/Air/Plus with 40.1x-97.0x lower 3D force error than forced unweighted SVD and up to 47.2x smaller active GPU tables."
+    },
+    {
+      "id": "UPSTREAM-05",
+      "patch_file": "upstream_patches/0005-fp64-to-fp32-horner-tabulate.patch",
       "pr_number": null,
       "pr_url": null,
-      "head_branch": "feat/fp64-to-fp32-horner-and-dpa4c-sobolev-lowrank",
+      "head_branch": "feat/fp64-to-fp32-horner-tabulate",
       "head_commit_sha": null,
-      "review_status": "Verified unified diff + full empirical benchmark on frozen models & DPA4C-OMol25-100M",
+      "review_status": "Staged unified diff (stacks on #6226 & #6227 once merged into master)",
       "target_files": [
         "deepmd/utils/tabulate.py",
-        "deepmd/utils/tabulate_math.py",
-        "deepmd/pt_expt/kernels/dpa4c/graph_compress.py"
+        "deepmd/utils/tabulate_math.py"
       ],
-      "lean_theorem_origin": "LeanDP.Cert.quinticHornerFp64ToFp32_error_bounds & LeanDP.Cert.quinticHermite_smoothSubspace_channel_bounds",
-      "defect_or_bottleneck": "(a) BaseTabulate quantized knot values to float32 before computing 1/h^5 divided differences, creating an O(eps_f32 * M0 / h) U-curve force error floor; (b) DPA-4c build_low_rank_table used unweighted [0, r_c] SVD + 1e-8 tolerance, returning empty() (0% activation) on all official DPA4C-OMol25-100M models.",
-      "quantitative_impact": "(a) 23x to 1,207x lower float32 compressed force error with zero C++/CUDA kernel edits; (b) 0% -> 100% low-rank folded Mega-Kernel activation on DPA4C-OMol25 Neo/Air/Plus with 7x-40x lower physical slope error and 25-40x cache-resident table shrinkage."
+      "lean_theorem_origin": "LeanDP.Cert.quinticHornerFp64ToFp32_error_bounds",
+      "defect_or_bottleneck": "BaseTabulate quantized knot values to float32 before computing 1/h^5 quintic Hermite divided differences, creating an O(eps_f32 * M0 / h) U-curve force error floor.",
+      "quantitative_impact": "Reduces float32 compressed force error by 23x to 2,480.2x (6,092x lower 1.00 ns NVE drift on SCAN-DFT liquid water) at identical C++/CUDA float32 runtime speed and memory."
     }
   ]
 }

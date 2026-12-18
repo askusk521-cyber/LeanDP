@@ -1,5 +1,5 @@
 diff --git a/deepmd/dpmodel/utils/tabulate.py b/deepmd/dpmodel/utils/tabulate.py
-index b5bf2f3..4407630 100644
+index b5bf2f33..4407630b 100644
 --- a/deepmd/dpmodel/utils/tabulate.py
 +++ b/deepmd/dpmodel/utils/tabulate.py
 @@ -34,7 +34,8 @@ def tabulate_fusion(
@@ -29,7 +29,7 @@ index b5bf2f3..4407630 100644
      dx = xp.where(
          xx < lower,
 diff --git a/deepmd/pt_expt/kernels/cuda/dpa1/graph_compress.py b/deepmd/pt_expt/kernels/cuda/dpa1/graph_compress.py
-index 360e04f..4c0164f 100644
+index 360e04f9..4c0164f6 100644
 --- a/deepmd/pt_expt/kernels/cuda/dpa1/graph_compress.py
 +++ b/deepmd/pt_expt/kernels/cuda/dpa1/graph_compress.py
 @@ -331,7 +331,7 @@ def _cpu_tabulate_fusion(
@@ -58,7 +58,7 @@ index 360e04f..4c0164f 100644
      dx = torch.where(
          xx < lower,
 diff --git a/deepmd/utils/tabulate.py b/deepmd/utils/tabulate.py
-index 92497a5..9c569ed 100644
+index 92497a52..9c569edc 100644
 --- a/deepmd/utils/tabulate.py
 +++ b/deepmd/utils/tabulate.py
 @@ -97,14 +97,8 @@ class BaseTabulate(ABC):
@@ -322,7 +322,7 @@ index 92497a5..9c569ed 100644
          else:
              raise RuntimeError("Unsupported descriptor")
 diff --git a/source/lib/src/gpu/tabulate.cu b/source/lib/src/gpu/tabulate.cu
-index a2ce1c7..b39a0da 100644
+index a2ce1c7a..b39a0dad 100644
 --- a/source/lib/src/gpu/tabulate.cu
 +++ b/source/lib/src/gpu/tabulate.cu
 @@ -76,8 +76,11 @@ __forceinline__ __device__ int locate_high_tail_xx(const FPTYPE& lower,
@@ -450,7 +450,7 @@ index a2ce1c7..b39a0da 100644
    }
  }
 diff --git a/source/lib/src/tabulate.cc b/source/lib/src/tabulate.cc
-index ff01186..2813e9a 100644
+index ff011868..2813e9a1 100644
 --- a/source/lib/src/tabulate.cc
 +++ b/source/lib/src/tabulate.cc
 @@ -24,8 +24,11 @@ inline int locate_high_tail_xx(const FPTYPE& lower,
@@ -530,10 +530,10 @@ index ff01186..2813e9a 100644
    }
  }
 diff --git a/source/lib/tests/test_tabulate_extrapolate.cc b/source/lib/tests/test_tabulate_extrapolate.cc
-index a231a84..8552f27 100644
+index a231a847..924417b7 100644
 --- a/source/lib/tests/test_tabulate_extrapolate.cc
 +++ b/source/lib/tests/test_tabulate_extrapolate.cc
-@@ -909,6 +909,48 @@ TEST(TabulateExtrapolate, SeTTebdUsesC1LinearTails) {
+@@ -909,6 +909,47 @@ TEST(TabulateExtrapolate, SeTTebdUsesC1LinearTails) {
                       locate_se_t(kMax + 0.25));
  }
  
@@ -566,8 +566,7 @@ index a231a84..8552f27 100644
 +  // dx from the fine-row origin lower + last_idx * stride0.
 +  const std::vector<double> info_zero_extrap = {0.0, 1.0, 1.0, 0.5, 1.0, -1.0};
 +  const std::vector<double> id_table = {
-+      0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
-+      0.5, 1.0, 0.0, 0.0, 0.0, 0.0,
++      0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0,
 +  };
 +  for (const double probe : {0.75, 1.0, 1.25}) {
 +    std::vector<double> out(1, 0.0);
@@ -583,7 +582,7 @@ index a231a84..8552f27 100644
  TEST(TabulateExtrapolate, SeAGpuUsesC1LinearTails) {
    expect_linear_tail(se_a_value_gpu, se_a_grad_gpu, kLower - 0.25,
 diff --git a/source/op/pt/dpa1_graph_compress_kernel.cuh b/source/op/pt/dpa1_graph_compress_kernel.cuh
-index 50c38c8..d54086a 100644
+index 50c38c8b..d54086a4 100644
 --- a/source/op/pt/dpa1_graph_compress_kernel.cuh
 +++ b/source/op/pt/dpa1_graph_compress_kernel.cuh
 @@ -91,8 +91,12 @@ struct TableLocation {
@@ -623,7 +622,7 @@ index 50c38c8..d54086a 100644
    }
    return location;
 diff --git a/source/tests/common/dpmodel/test_model_compression.py b/source/tests/common/dpmodel/test_model_compression.py
-index 8599d3e..12deae3 100644
+index 8599d3e5..12deae39 100644
 --- a/source/tests/common/dpmodel/test_model_compression.py
 +++ b/source/tests/common/dpmodel/test_model_compression.py
 @@ -17,6 +17,12 @@ from deepmd.dpmodel.descriptor.se_e2_a import (

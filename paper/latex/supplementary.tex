@@ -180,20 +180,21 @@ Table~\ref{tab:corpus33} provides the complete per-checkpoint SHA-256 digest, sm
 
 \section{Constructive Upstream \texttt{deepmd-kit} Contributions}
 
-Table~\ref{tab:upstream} summarizes the four constructive upstream contributions archived in \texttt{upstream\_patches/} and regression-tested by \texttt{tests/test\_upstream\_patches.py}.
+Table~\ref{tab:upstream} summarizes the five constructive upstream contributions archived in \texttt{upstream\_patches/} and regression-tested by \texttt{tests/test\_upstream\_patches.py}.
 
 \begin{table}[h!]
 \centering
 \caption{Constructive upstream \texttt{deepmd-kit} pull requests and patches derived from \textsc{LeanDP} proofs.}\label{tab:upstream}
 \small
-\begin{tabular}{@{}p{2.2cm}p{3.0cm}p{4.3cm}p{6.2cm}@{}}
+\begin{tabular}{@{}p{2.2cm}p{3.1cm}p{4.2cm}p{6.2cm}@{}}
 \toprule
 \textbf{ID} & \textbf{Upstream Status} & \textbf{Originating Theorem} & \textbf{Constructive Engineering Fix \& Impact} \\
 \midrule
-\texttt{UPSTREAM-01} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6226}{PR \#6226} (open, under review) & \texttt{CERT-01}, \texttt{CERT-02} & Fixes \texttt{se\_e3} \texttt{start\_index + 1} off-by-one bug, \texttt{float32} knot \texttt{arange} drift, non-divisible stride truncation, and zero-coarse-row tail bounds. \\
-\texttt{UPSTREAM-02} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6227}{PR \#6227} (open, under review) & \texttt{CERT-04}, \texttt{CERT-11} & Propagates \texttt{idt} 0/1/2-order derivatives across \texttt{DPTabulate}, lifting the 8-year \texttt{resnet\_dt=True} compression ban across \texttt{dpa1}/\texttt{dpa2}/\texttt{se\_e2\_a}. \\
-\texttt{UPSTREAM-03} & \texttt{Patch 0003} (staged) & \texttt{SPEC-03} & Fixes C++/CUDA \texttt{switcher.h:64--65} \texttt{const float\&} truncation of non-dyadic \texttt{double} cutoffs ($6.30\times 10^{-9}\ \mathrm{eV/\Ang} \to 10^{-16}\ \mathrm{eV/\Ang}$). \\
-\texttt{UPSTREAM-04} & \texttt{Patch 0004} (staged) & \texttt{CERT-15}, \texttt{CERT-16} & Decouples offline \texttt{float64} divided differences from \texttt{float32} Horner tables ($1,327\times$ accuracy gain) and enables physical Sobolev-$H^1$ \texttt{DPA-4c} low-rank SVD ($0/3 \to 3/3$ activation). \\
+\texttt{UPSTREAM-01} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6226}{PR \#6226} (open, maintainer approved) & \texttt{CERT-01}, \texttt{CERT-02} & Fixes \texttt{se\_e3} \texttt{start\_index + 1} off-by-one bug, \texttt{float32} knot \texttt{arange} drift, non-divisible stride truncation, and zero-coarse-row tail bounds. \\
+\texttt{UPSTREAM-02} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6227}{PR \#6227} (open, maintainer approved) & \texttt{CERT-04}, \texttt{CERT-11} & Propagates \texttt{idt} 0/1/2-order derivatives across \texttt{DPTabulate}, lifting the 8-year \texttt{resnet\_dt=True} compression ban across \texttt{dpa1}/\texttt{dpa2}/\texttt{se\_e2\_a}. \\
+\texttt{UPSTREAM-03} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6254}{PR \#6254} (open, checks green) & \texttt{SPEC-03} & Preserves non-deduced \texttt{FPTYPE} cutoff precision across C++/CUDA \texttt{spline5\_switch}, \texttt{env\_mat}, and \texttt{prod\_env\_mat} on non-dyadic \texttt{double} cutoffs ($6.30\times 10^{-9}\ \mathrm{eV/\Ang} \to 10^{-16}\ \mathrm{eV/\Ang}$). \\
+\texttt{UPSTREAM-04} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6255}{PR \#6255} (open, checks green) & \texttt{CERT-15} & Adds physical $C^3$-envelope Sobolev-$H^1$ low-rank radial tabulation in \texttt{DPA-4c}, unlocking $0/3 \to 3/3$ Mega-Kernel activation ($40.1\times\text{--}97.0\times$ lower 3D force error, up to $47.2\times$ smaller GPU tables). \\
+\texttt{UPSTREAM-05} & \texttt{Patch 0005} (staged on \#6226/\#6227) & \texttt{CERT-16}, \texttt{CERT-18} & Decouples offline \texttt{float64} Hermite divided differences from runtime \texttt{float32} Horner tables ($1,327\times\text{--}2,480.2\times$ force accuracy gain, $6,092\times$ lower 1.00~ns water NVE drift). \\
 \bottomrule
 \end{tabular}
 \end{table}

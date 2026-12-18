@@ -33,7 +33,7 @@ Rather than acting as punitive "boolean math police" adding `RuntimeError` rejec
 | **Native `leandp-cert` TCB** | Fail-closed JSON dyadic 6-Jet + Delsarte force bounds on frozen `.dp` models | `0` violations, tightness `≤ 25×` | **`0 / 96` violations**, **`20.41×`** min `float64` tightness | **PASS** |
 | **Gen-4 `DPA-4` / `DPA-4c` Spec** | `C3CutoffEnvelope` ($C^3 \setminus C^4$), `ContactClamp` ($C^4$), cascaded `RMSNorm` trichotomy | Exact jump match & cutoff-transit NVE | **`11,609×`** NVE drift suppression (`DPA-4c` vs `DPA-4 v1.0`) | **PASS** |
 | **Breakthroughs A & B** | `DPA4C-OMol25` low-rank Mega-Kernel unlock & `fp64->fp32` Horner L-curve | `3/3` adopted, `0` bound violations | **`3/3` (`100%`)**, **`47.2×`** smaller table, **`1,327.0×`** (`2,480.2×` SCAN water) `fp32` gain | **PASS** |
-| **33-Model Community Census** | Cross-generational open-source `.pb`/`.pth`/`.pt`/`.dp` audit + upstream PRs | `≥ 30` checkpoints, constructive PRs | **`33` models** (incl. `LYC1_pure.pb` overflow); **open PRs `#6226` & `#6227`** | **PASS** |
+| **33-Model Community Census** | Cross-generational open-source `.pb`/`.pth`/`.pt`/`.dp` audit + upstream PRs | `≥ 30` checkpoints, constructive PRs | **`33` models** (incl. `LYC1_pure.pb` overflow); **4 open PRs `#6226`, `#6227`, `#6254`, `#6255`** | **PASS** |
 | **6-Stack & `≥ 1.00 ns` LAMMPS** | 9-manifold × 6-stack parity + RTX 5090 native LAMMPS `≥ 1.00 ns` production MD | `9/9` manifolds, `≥ 1.00 ns` NVE/RDF/MSD | **`9/9` (`0/9` random)** across `dpmodel`/`pth`/`pt2`/`jax`/`pb`/`lmp` + 1 ns MD | **PASS** |
 
 ---

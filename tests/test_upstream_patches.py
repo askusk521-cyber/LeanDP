@@ -72,21 +72,21 @@ def test_upstream_patch_archive_and_ledger_integrity() -> None:
 
     ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
     entries = ledger["entries"]
-    assert len(entries) == 4
+    assert len(entries) == 5
 
     pr_numbers = {e["pr_number"] for e in entries if e["pr_number"] is not None}
-    assert pr_numbers == {6226, 6227}
+    assert pr_numbers == {6226, 6227, 6254, 6255}
 
     for entry in entries:
         patch_path = REPO_ROOT / entry["patch_file"]
         assert patch_path.is_file(), f"Missing patch file: {patch_path}"
         text = patch_path.read_text(encoding="utf-8")
         assert "diff --git " in text
-        assert "\n--- a/" in text
+        assert "\n--- " in text
         assert "\n+++ b/" in text
         assert "\n@@ " in text
         for target_rel in entry["target_files"]:
-            assert f"a/{target_rel}" in text, f"{target_rel} missing from {patch_path.name}"
+            assert f"b/{target_rel}" in text, f"{target_rel} missing from {patch_path.name}"
 
     refs_text = (REPO_ROOT / "docs" / "REFERENCES.md").read_text(encoding="utf-8")
     for entry in entries:

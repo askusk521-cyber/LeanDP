@@ -22,7 +22,7 @@
 | **Stage 3 (`Issue #8` — 33-Model Census)** | Cross-generational open-source MLIP checkpoint audit (`manifests/community_corpus_audit.json`) | `>= 30` real checkpoints across Gen 1–4 with SHA-256 | **`33` models** (`.pb/.pth/.pt/.dp`); exposed `LYC1_pure.pb` **`100%` 700 K `sel`-overflow**; up to **`540.0×`** community `fp32` gain | **PASS** |
 | **Stage 4 (`Issue #5` — 9×6 Parity)** | `Boundary Golden Suite v2` coverage & 6-stack force alignment (`manifests/v2_boundary_6stack_parity.json`) | `9/9` measure-zero manifolds across 6 stacks | **`9/9`** (vs `0/9` in `10,000` random frames); **`3.40e-14 eV/Å`** v3 parity; **`1.50e-12 eV/Å`** native LAMMPS parity | **PASS** |
 | **Stage 4 (`Issue #5` — 9×1.00 ns MD)** | Native C++/CUDA LAMMPS `>= 1.00 ns` condensed-phase trajectories on RTX 5090 (`manifests/v2_lammps_1ns_observables.json`) | `>= 1.00 ns` across real DFT water & superionic solid with $g(r)$, $D$, NVE/NVT, `ns/day` | **`9 / 9` `1.00 ns` trajectories**: **`6,091.6×`** lower pure-`fp32` water NVE drift at **`6.38×` speedup** (`512 H2O`); **`111.7×`** lower $\mathrm{Li_3YCl_6}$ drift | **PASS** |
-| **Stage 5 (`Issue #7` & `#8`)** | Upstream `deepmd-kit` PRs, 6 figures & compiled LaTeX manuscript + SI | Read-only `pytest` (`git status` clean); clean PDF build | **Open PRs `#6226` & `#6227`**; `6/6` figures; `main.pdf` & `supplementary.pdf` built; **`44/44` `pytest` passed** | **PASS** |
+| **Stage 5 (`Issue #7` & `#8`)** | Upstream `deepmd-kit` PRs, 6 figures & compiled LaTeX manuscript + SI | Read-only `pytest` (`git status` clean); clean PDF build | **4 open PRs (`#6226`, `#6227`, `#6254`, `#6255`)**; `6/6` figures; `main.pdf` & `supplementary.pdf` built; **`44/44` `pytest` passed** | **PASS** |
 
 ---
 
@@ -91,10 +91,11 @@ Upstream `deepmd-kit v3.2.1` includes a precompiled rank-32 folded CUDA Mega-Ker
 
 ## 5. Constructive Upstream `deepmodeling/deepmd-kit` Contributions (`manifests/v2_upstream_impact_ledger.json`)
 
-1. **Upstream PR `#6226` (open, `6cef218`)**: Fixed `DescrptSeAEbd` / `se_e3` `start_index` slicing bug, `BaseTabulate` dual-stride grid alignment edge cases, and zero-coarse-row (`table_max == upper`) high-tail OOB safety across Python and C++/CUDA.
-2. **Upstream PR `#6227` (open, `55d785f`)**: Added exact analytical 0th/1st/2nd `NativeLayer.idt` derivative propagation in `DPTabulate`, lifting the 8-year `resnet_dt=True` descriptor compression ban across `se_e2_a`, `se_r`, `dpa1`, and `dpa2`.
-3. **Constructive Patch 3 (`upstream_patches/0003-cxx-cuda-spline5-switch-fptype-bounds.patch`)**: Changes `const float& rmin, rmax` to `const FPTYPE&` in C++/CUDA `spline5_switch` templates (`source/lib/include/switcher.h:64-65`, `source/lib/src/gpu/prod_env_mat.cu:63`), eliminating `6.30e-9 eV/Å` cutoff-truncation drift (`SPEC-03`).
-4. **Constructive Patch 4 (`upstream_patches/0004-constructive-fp64-to-fp32-tabulate-and-dpa4c-sobolev-lowrank.patch`)**: Combines (a) offline `float64` Hermite divided-difference synthesis with runtime `float32` Horner table storage (`CERT-16`) and (b) physical-domain $[r_{\min}, r_c]$ `C3CutoffEnvelope` Sobolev-$H^1$ SVD in `DescrptDPA4C.build_low_rank_table` (`CERT-15`).
+1. **Upstream PR `#6226` (open, approved by `@njzjz`, `68eca1a`)**: Fixed `DescrptSeAEbd` / `se_e3` `start_index` slicing bug, `BaseTabulate` dual-stride grid alignment edge cases, and zero-coarse-row (`table_max == upper`) high-tail OOB safety across Python and C++/CUDA.
+2. **Upstream PR `#6227` (open, approved by `@njzjz`, `55d785f`)**: Added exact analytical 0th/1st/2nd `NativeLayer.idt` derivative propagation in `DPTabulate`, lifting the 8-year `resnet_dt=True` descriptor compression ban across `se_e2_a`, `se_r`, `dpa1`, and `dpa2`.
+3. **Upstream PR `#6254` (open, `54edf81`)**: Uses non-deduced `typename std::common_type<FPTYPE>::type` across C++/CUDA `spline5_switch`, `env_mat_{a,r}_cpu`, and `prod_env_mat_{a,r}_{cpu,gpu}`, eliminating `~1.6e-7` switch-derivative truncation error and `6.30e-9 eV/Å` cutoff-truncation force drift (`SPEC-03`).
+4. **Upstream PR `#6255` (open, `cb86697`)**: Adds backward-compatible physical-domain $[r_{\min}, r_c]$ `C3CutoffEnvelope` Sobolev-$H^1$ SVD in `DPA-4c` `build_low_rank_table` (`CERT-15`), enabling `0% -> 100%` low-rank Mega-Kernel activation on official `DPA4C-OMol25-100M` models.
+5. **Constructive Patch 5 (`upstream_patches/0005-fp64-to-fp32-horner-tabulate.patch`, staged on `#6226`/`#6227`)**: Decouples offline `float64` Hermite divided-difference synthesis from runtime `float32` Horner table storage (`CERT-16`).
 
 ---
 

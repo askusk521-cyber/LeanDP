@@ -1,0 +1,738 @@
+diff --git a/source/lib/include/env_mat.h b/source/lib/include/env_mat.h
+index 84701b75..671fcf99 100644
+--- a/source/lib/include/env_mat.h
++++ b/source/lib/include/env_mat.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ #pragma once
+ 
++#include <type_traits>
+ #include <vector>
+ 
+ namespace deepmd {
+@@ -14,8 +15,8 @@ void env_mat_a_cpu(std::vector<FPTYPE>& descrpt_a,
+                    const int& i_idx,
+                    const std::vector<int>& fmt_nlist,
+                    const std::vector<int>& sec,
+-                   const float& rmin,
+-                   const float& rmax);
++                   const typename std::common_type<FPTYPE>::type& rmin,
++                   const typename std::common_type<FPTYPE>::type& rmax);
+ 
+ template <typename FPTYPE>
+ void env_mat_r_cpu(std::vector<FPTYPE>& descrpt_a,
+@@ -26,8 +27,8 @@ void env_mat_r_cpu(std::vector<FPTYPE>& descrpt_a,
+                    const int& i_idx,
+                    const std::vector<int>& fmt_nlist_a,
+                    const std::vector<int>& sec_a,
+-                   const float& rmin,
+-                   const float& rmax);
++                   const typename std::common_type<FPTYPE>::type& rmin,
++                   const typename std::common_type<FPTYPE>::type& rmax);
+ 
+ }  // namespace deepmd
+ 
+diff --git a/source/lib/include/prod_env_mat.h b/source/lib/include/prod_env_mat.h
+index a64605b8..8cc4155f 100644
+--- a/source/lib/include/prod_env_mat.h
++++ b/source/lib/include/prod_env_mat.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ #pragma once
++#include <type_traits>
+ #include <vector>
+ 
+ #include "device.h"
+@@ -21,28 +22,29 @@ void prod_env_mat_a_cpu(FPTYPE* em,
+                         const int nloc,
+                         const int nall,
+                         const int nframes,
+-                        const float rcut,
+-                        const float rcut_smth,
++                        const typename std::common_type<FPTYPE>::type rcut,
++                        const typename std::common_type<FPTYPE>::type rcut_smth,
+                         const std::vector<int> sec,
+                         const int* f_type = NULL);
+ 
+ template <typename FPTYPE>
+-inline void prod_env_mat_a_cpu(FPTYPE* em,
+-                               FPTYPE* em_deriv,
+-                               FPTYPE* rij,
+-                               int* nlist,
+-                               const FPTYPE* coord,
+-                               const int* type,
+-                               const InputNlist& inlist,
+-                               const int max_nbor_size,
+-                               const FPTYPE* avg,
+-                               const FPTYPE* std,
+-                               const int nloc,
+-                               const int nall,
+-                               const float rcut,
+-                               const float rcut_smth,
+-                               const std::vector<int> sec,
+-                               const int* f_type = NULL) {
++inline void prod_env_mat_a_cpu(
++    FPTYPE* em,
++    FPTYPE* em_deriv,
++    FPTYPE* rij,
++    int* nlist,
++    const FPTYPE* coord,
++    const int* type,
++    const InputNlist& inlist,
++    const int max_nbor_size,
++    const FPTYPE* avg,
++    const FPTYPE* std,
++    const int nloc,
++    const int nall,
++    const typename std::common_type<FPTYPE>::type rcut,
++    const typename std::common_type<FPTYPE>::type rcut_smth,
++    const std::vector<int> sec,
++    const int* f_type = NULL) {
+   prod_env_mat_a_cpu(em, em_deriv, rij, nlist, coord, type, inlist,
+                      max_nbor_size, avg, std, nloc, nall, 1, rcut, rcut_smth,
+                      sec, f_type);
+@@ -62,26 +64,27 @@ void prod_env_mat_r_cpu(FPTYPE* em,
+                         const int nloc,
+                         const int nall,
+                         const int nframes,
+-                        const float rcut,
+-                        const float rcut_smth,
++                        const typename std::common_type<FPTYPE>::type rcut,
++                        const typename std::common_type<FPTYPE>::type rcut_smth,
+                         const std::vector<int> sec);
+ 
+ template <typename FPTYPE>
+-inline void prod_env_mat_r_cpu(FPTYPE* em,
+-                               FPTYPE* em_deriv,
+-                               FPTYPE* rij,
+-                               int* nlist,
+-                               const FPTYPE* coord,
+-                               const int* type,
+-                               const InputNlist& inlist,
+-                               const int max_nbor_size,
+-                               const FPTYPE* avg,
+-                               const FPTYPE* std,
+-                               const int nloc,
+-                               const int nall,
+-                               const float rcut,
+-                               const float rcut_smth,
+-                               const std::vector<int> sec) {
++inline void prod_env_mat_r_cpu(
++    FPTYPE* em,
++    FPTYPE* em_deriv,
++    FPTYPE* rij,
++    int* nlist,
++    const FPTYPE* coord,
++    const int* type,
++    const InputNlist& inlist,
++    const int max_nbor_size,
++    const FPTYPE* avg,
++    const FPTYPE* std,
++    const int nloc,
++    const int nall,
++    const typename std::common_type<FPTYPE>::type rcut,
++    const typename std::common_type<FPTYPE>::type rcut_smth,
++    const std::vector<int> sec) {
+   prod_env_mat_r_cpu(em, em_deriv, rij, nlist, coord, type, inlist,
+                      max_nbor_size, avg, std, nloc, nall, 1, rcut, rcut_smth,
+                      sec);
+@@ -104,30 +107,31 @@ void prod_env_mat_a_gpu(FPTYPE* em,
+                         const int nloc,
+                         const int nall,
+                         const int nframes,
+-                        const float rcut,
+-                        const float rcut_smth,
++                        const typename std::common_type<FPTYPE>::type rcut,
++                        const typename std::common_type<FPTYPE>::type rcut_smth,
+                         const std::vector<int> sec,
+                         const int* f_type = NULL);
+ 
+ template <typename FPTYPE>
+-inline void prod_env_mat_a_gpu(FPTYPE* em,
+-                               FPTYPE* em_deriv,
+-                               FPTYPE* rij,
+-                               int* nlist,
+-                               const FPTYPE* coord,
+-                               const int* type,
+-                               const InputNlist& gpu_inlist,
+-                               int* array_int,
+-                               unsigned long long* array_longlong,
+-                               const int max_nbor_size,
+-                               const FPTYPE* avg,
+-                               const FPTYPE* std,
+-                               const int nloc,
+-                               const int nall,
+-                               const float rcut,
+-                               const float rcut_smth,
+-                               const std::vector<int> sec,
+-                               const int* f_type = NULL) {
++inline void prod_env_mat_a_gpu(
++    FPTYPE* em,
++    FPTYPE* em_deriv,
++    FPTYPE* rij,
++    int* nlist,
++    const FPTYPE* coord,
++    const int* type,
++    const InputNlist& gpu_inlist,
++    int* array_int,
++    unsigned long long* array_longlong,
++    const int max_nbor_size,
++    const FPTYPE* avg,
++    const FPTYPE* std,
++    const int nloc,
++    const int nall,
++    const typename std::common_type<FPTYPE>::type rcut,
++    const typename std::common_type<FPTYPE>::type rcut_smth,
++    const std::vector<int> sec,
++    const int* f_type = NULL) {
+   prod_env_mat_a_gpu(em, em_deriv, rij, nlist, coord, type, gpu_inlist,
+                      array_int, array_longlong, max_nbor_size, avg, std, nloc,
+                      nall, 1, rcut, rcut_smth, sec, f_type);
+@@ -149,28 +153,29 @@ void prod_env_mat_r_gpu(FPTYPE* em,
+                         const int nloc,
+                         const int nall,
+                         const int nframes,
+-                        const float rcut,
+-                        const float rcut_smth,
++                        const typename std::common_type<FPTYPE>::type rcut,
++                        const typename std::common_type<FPTYPE>::type rcut_smth,
+                         const std::vector<int> sec);
+ 
+ template <typename FPTYPE>
+-inline void prod_env_mat_r_gpu(FPTYPE* em,
+-                               FPTYPE* em_deriv,
+-                               FPTYPE* rij,
+-                               int* nlist,
+-                               const FPTYPE* coord,
+-                               const int* type,
+-                               const InputNlist& gpu_inlist,
+-                               int* array_int,
+-                               unsigned long long* array_longlong,
+-                               const int max_nbor_size,
+-                               const FPTYPE* avg,
+-                               const FPTYPE* std,
+-                               const int nloc,
+-                               const int nall,
+-                               const float rcut,
+-                               const float rcut_smth,
+-                               const std::vector<int> sec) {
++inline void prod_env_mat_r_gpu(
++    FPTYPE* em,
++    FPTYPE* em_deriv,
++    FPTYPE* rij,
++    int* nlist,
++    const FPTYPE* coord,
++    const int* type,
++    const InputNlist& gpu_inlist,
++    int* array_int,
++    unsigned long long* array_longlong,
++    const int max_nbor_size,
++    const FPTYPE* avg,
++    const FPTYPE* std,
++    const int nloc,
++    const int nall,
++    const typename std::common_type<FPTYPE>::type rcut,
++    const typename std::common_type<FPTYPE>::type rcut_smth,
++    const std::vector<int> sec) {
+   prod_env_mat_r_gpu(em, em_deriv, rij, nlist, coord, type, gpu_inlist,
+                      array_int, array_longlong, max_nbor_size, avg, std, nloc,
+                      nall, 1, rcut, rcut_smth, sec);
+diff --git a/source/lib/include/switcher.h b/source/lib/include/switcher.h
+index 0d7f08ad..1b027f86 100644
+--- a/source/lib/include/switcher.h
++++ b/source/lib/include/switcher.h
+@@ -2,6 +2,7 @@
+ #pragma once
+ 
+ #include <cmath>
++#include <type_traits>
+ 
+ namespace deepmd {
+ 
+@@ -58,11 +59,12 @@ inline void spline3_switch(double& vv,
+ }
+ 
+ template <typename FPTYPE>
+-inline void spline5_switch(FPTYPE& vv,
+-                           FPTYPE& dd,
+-                           const FPTYPE& xx,
+-                           const float& rmin,
+-                           const float& rmax) {
++inline void spline5_switch(
++    FPTYPE& vv,
++    FPTYPE& dd,
++    const FPTYPE& xx,
++    const typename std::common_type<FPTYPE>::type& rmin,
++    const typename std::common_type<FPTYPE>::type& rmax) {
+   if (xx < rmin) {
+     dd = (FPTYPE)0.;
+     vv = (FPTYPE)1.;
+diff --git a/source/lib/src/env_mat.cc b/source/lib/src/env_mat.cc
+index d4487e3c..6d608b67 100644
+--- a/source/lib/src/env_mat.cc
++++ b/source/lib/src/env_mat.cc
+@@ -121,16 +121,17 @@ void env_mat_a(std::vector<double>& descrpt_a,
+ }
+ 
+ template <typename FPTYPE>
+-void deepmd::env_mat_a_cpu(std::vector<FPTYPE>& descrpt_a,
+-                           std::vector<FPTYPE>& descrpt_a_deriv,
+-                           std::vector<FPTYPE>& rij_a,
+-                           const std::vector<FPTYPE>& posi,
+-                           const std::vector<int>& type,
+-                           const int& i_idx,
+-                           const std::vector<int>& fmt_nlist_a,
+-                           const std::vector<int>& sec_a,
+-                           const float& rmin,
+-                           const float& rmax) {
++void deepmd::env_mat_a_cpu(
++    std::vector<FPTYPE>& descrpt_a,
++    std::vector<FPTYPE>& descrpt_a_deriv,
++    std::vector<FPTYPE>& rij_a,
++    const std::vector<FPTYPE>& posi,
++    const std::vector<int>& type,
++    const int& i_idx,
++    const std::vector<int>& fmt_nlist_a,
++    const std::vector<int>& sec_a,
++    const typename std::common_type<FPTYPE>::type& rmin,
++    const typename std::common_type<FPTYPE>::type& rmax) {
+   // compute the diff of the neighbors
+   rij_a.resize(sec_a.back() * 3);
+   fill(rij_a.begin(), rij_a.end(), (FPTYPE)0.0);
+@@ -300,16 +301,17 @@ void env_mat_r(std::vector<double>& descrpt,
+ }
+ 
+ template <typename FPTYPE>
+-void deepmd::env_mat_r_cpu(std::vector<FPTYPE>& descrpt_a,
+-                           std::vector<FPTYPE>& descrpt_a_deriv,
+-                           std::vector<FPTYPE>& rij_a,
+-                           const std::vector<FPTYPE>& posi,
+-                           const std::vector<int>& type,
+-                           const int& i_idx,
+-                           const std::vector<int>& fmt_nlist,
+-                           const std::vector<int>& sec,
+-                           const float& rmin,
+-                           const float& rmax) {
++void deepmd::env_mat_r_cpu(
++    std::vector<FPTYPE>& descrpt_a,
++    std::vector<FPTYPE>& descrpt_a_deriv,
++    std::vector<FPTYPE>& rij_a,
++    const std::vector<FPTYPE>& posi,
++    const std::vector<int>& type,
++    const int& i_idx,
++    const std::vector<int>& fmt_nlist,
++    const std::vector<int>& sec,
++    const typename std::common_type<FPTYPE>::type& rmin,
++    const typename std::common_type<FPTYPE>::type& rmax) {
+   // compute the diff of the neighbors
+   rij_a.resize(sec.back() * 3);
+   fill(rij_a.begin(), rij_a.end(), (FPTYPE)0.0);
+@@ -373,8 +375,8 @@ template void deepmd::env_mat_a_cpu<double>(
+     const int& i_idx,
+     const std::vector<int>& fmt_nlist,
+     const std::vector<int>& sec,
+-    const float& rmin,
+-    const float& rmax);
++    const double& rmin,
++    const double& rmax);
+ 
+ template void deepmd::env_mat_a_cpu<float>(std::vector<float>& descrpt_a,
+                                            std::vector<float>& descrpt_a_deriv,
+@@ -396,8 +398,8 @@ template void deepmd::env_mat_r_cpu<double>(
+     const int& i_idx,
+     const std::vector<int>& fmt_nlist,
+     const std::vector<int>& sec,
+-    const float& rmin,
+-    const float& rmax);
++    const double& rmin,
++    const double& rmax);
+ 
+ template void deepmd::env_mat_r_cpu<float>(std::vector<float>& descrpt_r,
+                                            std::vector<float>& descrpt_r_deriv,
+diff --git a/source/lib/src/gpu/prod_env_mat.cu b/source/lib/src/gpu/prod_env_mat.cu
+index 66ee7d15..b3b1d3d6 100644
+--- a/source/lib/src/gpu/prod_env_mat.cu
++++ b/source/lib/src/gpu/prod_env_mat.cu
+@@ -9,6 +9,8 @@ namespace cub = hipcub;
+ #error "should not touch here"
+ #endif
+ 
++#include <type_traits>
++
+ #include "device.h"
+ #include "fmt_nlist.h"
+ #include "prod_env_mat.h"
+@@ -60,7 +62,11 @@ __device__ inline FPTYPE dev_dot(FPTYPE* arr1, FPTYPE* arr2) {
+ 
+ template <typename FPTYPE>
+ __device__ inline void spline5_switch(
+-    FPTYPE& vv, FPTYPE& dd, FPTYPE& xx, const float& rmin, const float& rmax) {
++    FPTYPE& vv,
++    FPTYPE& dd,
++    const FPTYPE& xx,
++    const typename std::common_type<FPTYPE>::type& rmin,
++    const typename std::common_type<FPTYPE>::type& rmax) {
+   if (xx < rmin) {
+     dd = (FPTYPE)0.;
+     vv = (FPTYPE)1.;
+@@ -400,8 +406,8 @@ __global__ void compute_env_mat_a(FPTYPE* em,
+                                   const int* type,
+                                   const int* nlist,
+                                   const int nnei,
+-                                  const float rmin,
+-                                  const float rmax,
++                                  const FPTYPE rmin,
++                                  const FPTYPE rmax,
+                                   const int nloc,
+                                   const int nall) {
+   // <<<nframes * nloc, TPB>>>
+@@ -541,8 +547,8 @@ __global__ void compute_env_mat_r(FPTYPE* em,
+                                   const int* type,
+                                   const int* nlist,
+                                   const int nnei,
+-                                  const float rmin,
+-                                  const float rmax,
++                                  const FPTYPE rmin,
++                                  const FPTYPE rmax,
+                                   const int nloc,
+                                   const int nall) {
+   // <<<nframes * nloc, TPB>>>
+@@ -694,8 +700,8 @@ void prod_env_mat_a_gpu(FPTYPE* em,
+                         const int nloc,
+                         const int nall,
+                         const int nframes,
+-                        const float rcut,
+-                        const float rcut_smth,
++                        const typename std::common_type<FPTYPE>::type rcut,
++                        const typename std::common_type<FPTYPE>::type rcut_smth,
+                         const std::vector<int> sec,
+                         const int* f_type) {
+   DPErrcheck(gpuGetLastError());
+@@ -741,8 +747,8 @@ void prod_env_mat_r_gpu(FPTYPE* em,
+                         const int nloc,
+                         const int nall,
+                         const int nframes,
+-                        const float rcut,
+-                        const float rcut_smth,
++                        const typename std::common_type<FPTYPE>::type rcut,
++                        const typename std::common_type<FPTYPE>::type rcut_smth,
+                         const std::vector<int> sec) {
+   DPErrcheck(gpuGetLastError());
+   DPErrcheck(gpuDeviceSynchronize());
+@@ -817,8 +823,8 @@ template void prod_env_mat_a_gpu<double>(double* em,
+                                          const int nloc,
+                                          const int nall,
+                                          const int nframes,
+-                                         const float rcut,
+-                                         const float rcut_smth,
++                                         const double rcut,
++                                         const double rcut_smth,
+                                          const std::vector<int> sec,
+                                          const int* f_type);
+ template void prod_env_mat_r_gpu<float>(float* em,
+@@ -854,8 +860,8 @@ template void prod_env_mat_r_gpu<double>(double* em,
+                                          const int nloc,
+                                          const int nall,
+                                          const int nframes,
+-                                         const float rcut,
+-                                         const float rcut_smth,
++                                         const double rcut,
++                                         const double rcut_smth,
+                                          const std::vector<int> sec);
+ template void format_nbor_list_gpu<float>(int* nlist,
+                                           const float* coord,
+diff --git a/source/lib/src/prod_env_mat.cc b/source/lib/src/prod_env_mat.cc
+index cb79aa9b..49de33a5 100644
+--- a/source/lib/src/prod_env_mat.cc
++++ b/source/lib/src/prod_env_mat.cc
+@@ -12,23 +12,24 @@
+ using namespace deepmd;
+ 
+ template <typename FPTYPE>
+-void deepmd::prod_env_mat_a_cpu(FPTYPE* em,
+-                                FPTYPE* em_deriv,
+-                                FPTYPE* rij,
+-                                int* nlist,
+-                                const FPTYPE* coord,
+-                                const int* type,
+-                                const InputNlist& inlist,
+-                                const int max_nbor_size,
+-                                const FPTYPE* avg,
+-                                const FPTYPE* std,
+-                                const int nloc,
+-                                const int nall,
+-                                const int nframes,
+-                                const float rcut,
+-                                const float rcut_smth,
+-                                const std::vector<int> sec,
+-                                const int* f_type) {
++void deepmd::prod_env_mat_a_cpu(
++    FPTYPE* em,
++    FPTYPE* em_deriv,
++    FPTYPE* rij,
++    int* nlist,
++    const FPTYPE* coord,
++    const int* type,
++    const InputNlist& inlist,
++    const int max_nbor_size,
++    const FPTYPE* avg,
++    const FPTYPE* std,
++    const int nloc,
++    const int nall,
++    const int nframes,
++    const typename std::common_type<FPTYPE>::type rcut,
++    const typename std::common_type<FPTYPE>::type rcut_smth,
++    const std::vector<int> sec,
++    const int* f_type) {
+   if (f_type == NULL) {
+     f_type = type;
+   }
+@@ -132,22 +133,23 @@ void deepmd::prod_env_mat_a_cpu(FPTYPE* em,
+ }
+ 
+ template <typename FPTYPE>
+-void deepmd::prod_env_mat_r_cpu(FPTYPE* em,
+-                                FPTYPE* em_deriv,
+-                                FPTYPE* rij,
+-                                int* nlist,
+-                                const FPTYPE* coord,
+-                                const int* type,
+-                                const InputNlist& inlist,
+-                                const int max_nbor_size,
+-                                const FPTYPE* avg,
+-                                const FPTYPE* std,
+-                                const int nloc,
+-                                const int nall,
+-                                const int nframes,
+-                                const float rcut,
+-                                const float rcut_smth,
+-                                const std::vector<int> sec) {
++void deepmd::prod_env_mat_r_cpu(
++    FPTYPE* em,
++    FPTYPE* em_deriv,
++    FPTYPE* rij,
++    int* nlist,
++    const FPTYPE* coord,
++    const int* type,
++    const InputNlist& inlist,
++    const int max_nbor_size,
++    const FPTYPE* avg,
++    const FPTYPE* std,
++    const int nloc,
++    const int nall,
++    const int nframes,
++    const typename std::common_type<FPTYPE>::type rcut,
++    const typename std::common_type<FPTYPE>::type rcut_smth,
++    const std::vector<int> sec) {
+   const int nnei = sec.back();
+   const int nem = nnei * 1;
+   assert(nframes * nloc == inlist.inum);
+@@ -258,8 +260,8 @@ template void deepmd::prod_env_mat_a_cpu<double>(double* em,
+                                                  const int nloc,
+                                                  const int nall,
+                                                  const int nframes,
+-                                                 const float rcut,
+-                                                 const float rcut_smth,
++                                                 const double rcut,
++                                                 const double rcut_smth,
+                                                  const std::vector<int> sec,
+                                                  const int* f_type);
+ 
+@@ -294,8 +296,8 @@ template void deepmd::prod_env_mat_r_cpu<double>(double* em,
+                                                  const int nloc,
+                                                  const int nall,
+                                                  const int nframes,
+-                                                 const float rcut,
+-                                                 const float rcut_smth,
++                                                 const double rcut,
++                                                 const double rcut_smth,
+                                                  const std::vector<int> sec);
+ 
+ template void deepmd::prod_env_mat_r_cpu<float>(float* em,
+diff --git a/source/lib/tests/test_switcher.cc b/source/lib/tests/test_switcher.cc
+new file mode 100644
+index 00000000..7e2a5a9c
+--- /dev/null
++++ b/source/lib/tests/test_switcher.cc
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++#include <gtest/gtest.h>
++
++#include <cmath>
++#include <vector>
++
++#include "env_mat.h"
++#include "prod_env_mat.h"
++#include "soft_min_switch.h"
++#include "switcher.h"
++
++namespace {
++
++void reference_spline5_double(double& vv,
++                              double& dd,
++                              const double xx,
++                              const double rmin,
++                              const double rmax) {
++  if (xx < rmin) {
++    vv = 1.0;
++    dd = 0.0;
++  } else if (xx < rmax) {
++    const double uu = (xx - rmin) / (rmax - rmin);
++    const double du = 1.0 / (rmax - rmin);
++    vv = uu * uu * uu * (-6.0 * uu * uu + 15.0 * uu - 10.0) + 1.0;
++    dd = (3.0 * uu * uu * (-6.0 * uu * uu + 15.0 * uu - 10.0) +
++          uu * uu * uu * (-12.0 * uu + 15.0)) *
++         du;
++  } else {
++    vv = 0.0;
++    dd = 0.0;
++  }
++}
++
++}  // namespace
++
++TEST(TestSpline5Switch, DoublePreservesNonDyadicCutoffPrecision) {
++  // Non-dyadic cutoffs (3.9 and 4.8) round upward by ~9.5e-8 and ~1.9e-7 when
++  // narrowed through float32. Verify FPTYPE=double retains full binary64
++  // bounds.
++  const double rmin = 3.9;
++  const double rmax = 4.8;
++
++  double vv = 0.0;
++  double dd = -1.0;
++  deepmd::spline5_switch(vv, dd, 3.85, rmin, rmax);
++  EXPECT_DOUBLE_EQ(vv, 1.0);
++  EXPECT_DOUBLE_EQ(dd, 0.0);
++
++  deepmd::spline5_switch(vv, dd, rmin, rmin, rmax);
++  EXPECT_DOUBLE_EQ(vv, 1.0);
++  EXPECT_DOUBLE_EQ(dd, 0.0);
++
++  // Point strictly inside (rmin, static_cast<double>(3.9f)): float-narrowed
++  // rmin previously misclassified this interior point into the xx < rmin
++  // branch.
++  const double xx_just_above_rmin = 3.90000005;
++  ASSERT_GT(xx_just_above_rmin, rmin);
++  ASSERT_LT(xx_just_above_rmin, static_cast<double>(static_cast<float>(rmin)));
++  double vv_ref = 0.0;
++  double dd_ref = 0.0;
++  reference_spline5_double(vv_ref, dd_ref, xx_just_above_rmin, rmin, rmax);
++  deepmd::spline5_switch(vv, dd, xx_just_above_rmin, rmin, rmax);
++  EXPECT_NEAR(vv, vv_ref, 1e-15);
++  EXPECT_NEAR(dd, dd_ref, 1e-15);
++  EXPECT_LT(dd, 0.0);
++
++  for (int i = 1; i < 64; ++i) {
++    const double xx = rmin + (rmax - rmin) * (static_cast<double>(i) / 64.0);
++    reference_spline5_double(vv_ref, dd_ref, xx, rmin, rmax);
++    deepmd::spline5_switch(vv, dd, xx, rmin, rmax);
++    EXPECT_NEAR(vv, vv_ref, 1e-15);
++    EXPECT_NEAR(dd, dd_ref, 1e-15);
++  }
++
++  deepmd::spline5_switch(vv, dd, rmax, rmin, rmax);
++  EXPECT_DOUBLE_EQ(vv, 0.0);
++  EXPECT_DOUBLE_EQ(dd, 0.0);
++
++  deepmd::spline5_switch(vv, dd, 4.95, rmin, rmax);
++  EXPECT_DOUBLE_EQ(vv, 0.0);
++  EXPECT_DOUBLE_EQ(dd, 0.0);
++}
++
++TEST(TestSpline5Switch, MixedFloatBoundsDeduceFromFptypeArguments) {
++  // Callers such as env_mat_a_cpu<double> pass double (vv, dd, xx) alongside
++  // float (rmin, rmax); non-deduced bound parameters must keep deduction clean.
++  const float rmin_f = 3.9f;
++  const float rmax_f = 4.8f;
++
++  double vv_d = 0.0;
++  double dd_d = 0.0;
++  const double xx_d = 4.25;
++  deepmd::spline5_switch(vv_d, dd_d, xx_d, rmin_f, rmax_f);
++  double vv_ref = 0.0;
++  double dd_ref = 0.0;
++  reference_spline5_double(vv_ref, dd_ref, xx_d, static_cast<double>(rmin_f),
++                           static_cast<double>(rmax_f));
++  EXPECT_NEAR(vv_d, vv_ref, 1e-15);
++  EXPECT_NEAR(dd_d, dd_ref, 1e-15);
++
++  float vv_f = 0.0f;
++  float dd_f = 0.0f;
++  const float xx_f = 4.25f;
++  deepmd::spline5_switch(vv_f, dd_f, xx_f, rmin_f, rmax_f);
++  EXPECT_NEAR(static_cast<double>(vv_f), vv_ref, 1e-6);
++  EXPECT_NEAR(static_cast<double>(dd_f), dd_ref, 1e-6);
++}
++
++TEST(TestSpline5Switch, SoftMinSwitchCpuDoublePreservesCutoffBounds) {
++  const double rmin = 3.9;
++  const double rmax = 4.8;
++  const double dist = 4.25;
++  const double alpha = 0.5;
++  const std::vector<double> rij = {dist, 0.0, 0.0};
++  const std::vector<int> nlist = {0};
++  double sw_value = 0.0;
++  std::vector<double> sw_deriv(3, 0.0);
++
++  deepmd::soft_min_switch_cpu(&sw_value, sw_deriv.data(), rij.data(),
++                              nlist.data(), 1, 1, alpha, rmin, rmax);
++
++  double vv_ref = 0.0;
++  double dd_ref = 0.0;
++  reference_spline5_double(vv_ref, dd_ref, dist, rmin, rmax);
++  EXPECT_NEAR(sw_value, vv_ref, 1e-15);
++  // For a single neighbor along +x, smin == r and dsmin/dx == 1, so
++  // soft_min_switch_cpu produces d(sw)/dr along rij / r.
++  EXPECT_NEAR(sw_deriv[0], dd_ref, 1e-15);
++  EXPECT_DOUBLE_EQ(sw_deriv[1], 0.0);
++  EXPECT_DOUBLE_EQ(sw_deriv[2], 0.0);
++}
++
++TEST(TestSpline5Switch, EnvMatAndProdEnvMatDoublePreserveNonDyadicCutoffs) {
++  const double rmin = 3.9;
++  const double rmax = 4.8;
++  const double dist = 4.25;
++  const std::vector<double> posi = {0.0, 0.0, 0.0, dist, 0.0, 0.0};
++  const std::vector<int> type = {0, 0};
++  const std::vector<int> fmt_nlist = {1, -1};
++  const std::vector<int> sec = {0, 2};
++
++  SimulationRegion<double> region;
++  std::vector<double> em_legacy, em_deriv_legacy, rij_legacy;
++  env_mat_a(em_legacy, em_deriv_legacy, rij_legacy, posi, 1, type, region,
++            false, 0, fmt_nlist, sec, rmin, rmax);
++
++  std::vector<double> em_cpu, em_deriv_cpu, rij_cpu;
++  deepmd::env_mat_a_cpu<double>(em_cpu, em_deriv_cpu, rij_cpu, posi, type, 0,
++                                fmt_nlist, sec, rmin, rmax);
++  ASSERT_EQ(em_cpu.size(), em_legacy.size());
++  ASSERT_EQ(em_deriv_cpu.size(), em_deriv_legacy.size());
++  for (size_t i = 0; i < em_cpu.size(); ++i) {
++    EXPECT_NEAR(em_cpu[i], em_legacy[i], 1e-15);
++  }
++  for (size_t i = 0; i < em_deriv_cpu.size(); ++i) {
++    EXPECT_NEAR(em_deriv_cpu[i], em_deriv_legacy[i], 1e-15);
++  }
++
++  int ilist_arr[2] = {0, 1};
++  int numneigh_arr[2] = {1, 0};
++  int neigh0[1] = {1};
++  int* firstneigh_arr[2] = {neigh0, nullptr};
++  deepmd::InputNlist inlist(2, ilist_arr, numneigh_arr, firstneigh_arr);
++  const std::vector<double> avg(8, 0.0);
++  const std::vector<double> std_ones(8, 1.0);
++  std::vector<double> prod_em(16, 0.0);
++  std::vector<double> prod_deriv(48, 0.0);
++  std::vector<double> prod_rij(12, 0.0);
++  std::vector<int> prod_nlist(4, -1);
++  deepmd::prod_env_mat_a_cpu(prod_em.data(), prod_deriv.data(), prod_rij.data(),
++                             prod_nlist.data(), posi.data(), type.data(),
++                             inlist, 2, avg.data(), std_ones.data(), 2, 2, rmax,
++                             rmin, sec);
++  for (size_t i = 0; i < em_legacy.size(); ++i) {
++    EXPECT_NEAR(prod_em[i], em_legacy[i], 1e-15);
++  }
++  for (size_t i = 0; i < em_deriv_legacy.size(); ++i) {
++    EXPECT_NEAR(prod_deriv[i], em_deriv_legacy[i], 1e-15);
++  }
++}

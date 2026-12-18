@@ -911,14 +911,17 @@ def plot_v2_fig5_9manifold_6stack_and_upstream_prs(manifests_dir: Path, out_dir:
     ax.set_yscale("log")
     ax.set_xticks(xmk)
     ax.set_xticklabels([mk_lbl_map.get(r["manifold_id"], r["manifold_id"]) for r in mk_recs])
-    n_prs = sum(1 for e in up["entries"] if e.get("pr_number"))
+    pr_nums = [f"#{e['pr_number']}" for e in up["entries"] if e.get("pr_number")]
+    n_prs = len(pr_nums)
+    n_staged = len(up["entries"]) - n_prs
+    staged_lbl = "patch" if n_staged == 1 else "patches"
     ax.text(
         0.03,
         0.81,
         (
             f"Upstream deepmd-kit impact:\n"
-            f"{n_prs} open PRs (#6226, #6227)\n"
-            f"+ {len(up['entries']) - n_prs} constructive patches"
+            f"{n_prs} open PRs ({', '.join(pr_nums)})\n"
+            f"+ {n_staged} stacked fp32 {staged_lbl}"
         ),
         transform=ax.transAxes,
         fontsize=7.1,
