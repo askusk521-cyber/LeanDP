@@ -104,7 +104,7 @@ Upstream `deepmd-kit v3.2.1` includes a precompiled rank-32 folded CUDA Mega-Ker
 # 1. Lean 4 build, whole-environment collectAxioms audit, 35-claim traceability & sequential kernel replay
 export PATH="$HOME/.elan/bin:$PATH"
 lake build LeanDP leandp-cert && lake build FormalTests
-for mod in LeanDP Main Tests.AxiomAudit Tests.ReferenceCheck; do lake env leanchecker "$mod"; done
+for f in LeanDP/Spec/*.lean LeanDP/Cert/*.lean Main.lean Tests/*.lean; do lake env leanchecker "$(echo "${f%.lean}" | tr '/' '.')"; done
 .lake/build/bin/leandp-cert --self-test
 
 # 2. Python static lint, formatting & read-only cross-stack pytest suite (zero dirty git side effects)

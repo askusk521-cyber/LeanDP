@@ -43,7 +43,9 @@ jobs:
           export PATH="$HOME/.elan/bin:$PATH"
           lake build LeanDP leandp-cert
           lake build FormalTests
-          for mod in LeanDP Main Tests.AxiomAudit Tests.ReferenceCheck; do
+          for f in LeanDP/Spec/*.lean LeanDP/Cert/*.lean Main.lean Tests/*.lean; do
+            mod="$(echo "${f%.lean}" | tr '/' '.')"
+            echo "Replaying $mod"
             lake env leanchecker "$mod"
           done
 

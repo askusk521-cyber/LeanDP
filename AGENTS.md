@@ -34,8 +34,8 @@ This repository implements the three-layer formal mathematical specification (`L
 
 ## 4. Lean, Cross-Stack CI & GPU Execution
 
-- Run Lean 4 build, environment-level axiom audit, traceability check, and sequential kernel `.olean` replay (avoiding multi-process RAM spikes on 7 GB CI runners) via:
-  `lake exe cache get && lake build LeanDP leandp-cert && lake build FormalTests && for mod in LeanDP Main Tests.AxiomAudit Tests.ReferenceCheck; do lake env leanchecker "$mod"; done`.
+- Run Lean 4 build, environment-level axiom audit, traceability check, and sequential per-leaf-module kernel `.olean` replay (passing exact leaf modules rather than the `LeanDP` prefix so `leanchecker` stays under `~3 GB` RSS on 7 GB CI runners) via:
+  `lake exe cache get && lake build LeanDP leandp-cert && lake build FormalTests && for f in LeanDP/Spec/*.lean LeanDP/Cert/*.lean Main.lean Tests/*.lean; do lake env leanchecker "$(echo "${f%.lean}" | tr '/' '.')"; done`.
 - Run Python lint, format, and cross-stack `leandp-cert` bridge tests locally via:
   `uv run ruff check src tests paper/generate_v2_figures.py paper/sync_latex_metrics.py`, `uv run ruff format --check src tests paper/generate_v2_figures.py paper/sync_latex_metrics.py`, and `uv run pytest` (verifying `git status --porcelain` stays clean afterward).
 - Run any real-GPU multi-backend MD drift or large `.dp` benchmark suites via Slurm `srun` with an explicit finite `--time` and without modifying `CUDA_VISIBLE_DEVICES`.

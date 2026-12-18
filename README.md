@@ -80,8 +80,8 @@ leanDP/
 export PATH="$HOME/.elan/bin:$PATH"
 lake exe cache get
 lake build LeanDP leandp-cert && lake build FormalTests
-for mod in LeanDP Main Tests.AxiomAudit Tests.ReferenceCheck; do
-  lake env leanchecker "$mod"
+for f in LeanDP/Spec/*.lean LeanDP/Cert/*.lean Main.lean Tests/*.lean; do
+  lake env leanchecker "$(echo "${f%.lean}" | tr '/' '.')"
 done
 .lake/build/bin/leandp-cert --self-test
 
