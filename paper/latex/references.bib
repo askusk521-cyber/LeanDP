@@ -1,3 +1,19 @@
+% Verified bibliography for LeanDP manuscript and Supplementary Information.
+% Every entry below has been verified against primary publisher records,
+% arXiv, or local repository metadata (e.g., LeanCert CITATION.cff).
+
+% --- Machine-Learning Interatomic Potentials & DeePMD-kit ---
+
+@article{behler2007generalized,
+  title   = {Generalized Neural-Network Representation of High-Dimensional Potential-Energy Surfaces},
+  author  = {Behler, J{\"o}rg and Parrinello, Michele},
+  journal = {Physical Review Letters},
+  volume  = {98},
+  pages   = {146401},
+  year    = {2007},
+  doi     = {10.1103/PhysRevLett.98.146401}
+}
+
 @article{zhang2018deepmd,
   title   = {Deep Potential Molecular Dynamics: A Scalable Model with the Accuracy of Quantum Mechanics},
   author  = {Zhang, Linfeng and Han, Jiequn and Wang, Han and Car, Roberto and E, Weinan},
@@ -9,17 +25,27 @@
   doi     = {10.1103/PhysRevLett.120.143001}
 }
 
-@article{zhang2018endtoend,
-  title   = {End-to-end Symmetry Preserving Inter-atomic Potential Energy Model for Finite and Extended Systems},
-  author  = {Zhang, Linfeng and Han, Jiequn and Wang, Han and Saidi, Wissam A. and Car, Roberto and E, Weinan},
-  journal = {Advances in Neural Information Processing Systems},
-  volume  = {31},
-  pages   = {4436--4446},
-  year    = {2018}
+@inproceedings{zhang2018endtoend,
+  title     = {End-to-end Symmetry Preserving Inter-atomic Potential Energy Model for Finite and Extended Systems},
+  author    = {Zhang, Linfeng and Han, Jiequn and Wang, Han and Saidi, Wissam A. and Car, Roberto and E, Weinan},
+  booktitle = {Advances in Neural Information Processing Systems},
+  volume    = {31},
+  pages     = {4436--4446},
+  year      = {2018}
+}
+
+@article{wang2018deepmdkit,
+  title   = {{DeePMD-kit}: A deep learning package for many-body potential energy representation and molecular dynamics},
+  author  = {Wang, Han and Zhang, Linfeng and Han, Jiequn and E, Weinan},
+  journal = {Computer Physics Communications},
+  volume  = {228},
+  pages   = {178--184},
+  year    = {2018},
+  doi     = {10.1016/j.cpc.2018.03.016}
 }
 
 @article{zeng2023deepmdv2,
-  title   = {{DeePMD-kit v2}: A software package for deep potential models},
+  title   = {{DeePMD-kit v2}: A software package for {Deep Potential} models},
   author  = {Zeng, Jinzhe and Zhang, Duo and Lu, Denghui and Mo, Pinghui and Li, Zeyu and Chen, Yixiao and Rynik, Mari{\'a}n and Huang, Li'ang and Li, Ziyao and Shi, Shaochen and others},
   journal = {The Journal of Chemical Physics},
   volume  = {159},
@@ -31,7 +57,7 @@
 
 @article{zeng2025deepmdv3,
   title   = {{DeePMD-kit v3}: A Multiple-Backend Framework for Machine Learning Potentials},
-  author  = {Zeng, Jinzhe and Zhang, Duo and Peng, Anyang and Zhang, Xiangyu and He, Sensen and Wang, Yan and Liu, Xinzijian and Bi, Han and Li, Yifan and Cai, Chun and others},
+  author  = {Zeng, Jinzhe and Zhang, Duo and Peng, Anyang and Zhang, Xiangyu and He, Sensen and Wang, Yan and Liu, Xinzijian and Bi, Hangrui and Li, Yifan and Cai, Chun and others},
   journal = {Journal of Chemical Theory and Computation},
   volume  = {21},
   number  = {9},
@@ -41,7 +67,7 @@
 }
 
 @article{lu2022dpcompress,
-  title   = {DP Compress: A Model Compression Scheme for Generating Efficient Deep Potential Models},
+  title   = {{DP Compress}: A Model Compression Scheme for Generating Efficient {Deep Potential} Models},
   author  = {Lu, Denghui and Jiang, Wanrun and Chen, Yixiao and Zhang, Linfeng and Jia, Weile and Wang, Han and Chen, Mohan},
   journal = {Journal of Chemical Theory and Computation},
   volume  = {18},
@@ -51,9 +77,19 @@
   doi     = {10.1021/acs.jctc.2c00102}
 }
 
+@article{zhang2024dpa1,
+  title   = {Pretraining of attention-based deep learning potential model for molecular simulation},
+  author  = {Zhang, Duo and Bi, Hangrui and Dai, Fu-Zhi and Jiang, Wanrun and Liu, Xinzijian and Zhang, Linfeng and Wang, Han},
+  journal = {npj Computational Materials},
+  volume  = {10},
+  pages   = {94},
+  year    = {2024},
+  doi     = {10.1038/s41524-024-01278-7}
+}
+
 @article{zhang2024dpa2,
-  title   = {{DPA-2}: a large atomic model as a multi-task foundation model for molecular Simulation},
-  author  = {Zhang, Duo and Liu, Xinzijian and Zhang, Xiangyu and Zhang, Chengqian and Cai, Chun and Bi, Han and Du, Yiming and Qin, Xuejian and Peng, Anyang and Huang, Jiameng and others},
+  title   = {{DPA-2}: a large atomic model as a multi-task learner},
+  author  = {Zhang, Duo and Liu, Xinzijian and Zhang, Xiangyu and Zhang, Chengqian and Cai, Chun and others},
   journal = {npj Computational Materials},
   volume  = {10},
   pages   = {293},
@@ -62,11 +98,201 @@
 }
 
 @article{zhang2025dpa3,
-  title   = {Graph neural network for multi-task atomic simulations with line-graph message passing ({DPA-3})},
-  author  = {Zhang, Duo and Peng, Anyang and Cai, Chun and Li, Wentao and Zhou, Yuanchang and Zeng, Jinzhe and Guo, Mingyu and Zhang, Chengqian and Li, Bowen and Jiang, Hong and others},
-  journal = {arXiv preprint arXiv:2501.01686},
+  title   = {A Graph Neural Network for the Era of Large Atomistic Models},
+  author  = {Zhang, Duo and Peng, Anyang and Cai, Chun and Li, Wentao and Zhou, Yuanchang and Zeng, Jinzhe and Guo, Mingyu and Zhang, Chengqian and Li, Bowen and Jiang, Hong and Zhu, Tong and Jia, Weile and Zhang, Linfeng and Wang, Han},
+  journal = {arXiv preprint arXiv:2506.01686},
   year    = {2025}
 }
+
+@article{li2026dpa4,
+  title   = {{DPA4}: Pushing the Accuracy--Cost Frontier of Interatomic Potentials with {EMFA} {SO(2)} Convolution},
+  author  = {Li, Tiancheng and Li, Wentao and Peng, Anyang and Xue, Jianming and Zhang, Linfeng and Zhang, Duo and Wang, Han},
+  journal = {arXiv preprint arXiv:2606.02419},
+  year    = {2026}
+}
+
+@article{batzner2022nequip,
+  title   = {{E(3)}-equivariant graph neural networks for data-efficient and accurate interatomic potentials},
+  author  = {Batzner, Simon and Musaelian, Albert and Sun, Lixin and Geiger, Mario and Mailoa, Jonathan P. and Kornbluth, Mordechai and Molinari, Nicola and Smidt, Tess E. and Kozinsky, Boris},
+  journal = {Nature Communications},
+  volume  = {13},
+  pages   = {2453},
+  year    = {2022},
+  doi     = {10.1038/s41467-022-29939-5}
+}
+
+@inproceedings{batatia2022mace,
+  title     = {{MACE}: Higher Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields},
+  author    = {Batatia, Ilyes and Kov{\'a}cs, D{\'a}vid P{\'e}ter and Simm, Gregor and Ortner, Christoph and Cs{\'a}nyi, G{\'a}bor},
+  booktitle = {Advances in Neural Information Processing Systems},
+  volume    = {35},
+  pages     = {11423--11436},
+  year      = {2022}
+}
+
+@article{levine2025omol25,
+  title   = {The {Open Molecules 2025 (OMol25)} Dataset, Evaluations, and Models},
+  author  = {Levine, Daniel S. and others},
+  journal = {arXiv preprint arXiv:2505.08762},
+  year    = {2025}
+}
+
+@article{barrosoluque2024omat24,
+  title   = {{Open Materials 2024 (OMat24)} Inorganic Materials Dataset and Models},
+  author  = {Barroso-Luque, Luis and others},
+  journal = {arXiv preprint arXiv:2410.12771},
+  year    = {2024}
+}
+
+@article{fu2023forces,
+  title   = {Forces are not Enough: Benchmark and Critical Evaluation for Machine Learning Force Fields with Molecular Simulations},
+  author  = {Fu, Xiang and Wu, Zhenghao and Wang, Wujie and Xie, Tian and Keten, Sinan and G{\'o}mez-Bombarelli, Rafael and Jaakkola, Tommi S.},
+  journal = {Transactions on Machine Learning Research},
+  year    = {2023},
+  note    = {arXiv:2210.07237}
+}
+
+@inproceedings{bigi2025dark,
+  title     = {The dark side of the forces: assessing non-conservative force models for atomistic machine learning},
+  author    = {Bigi, Filippo and Langer, Marcel F. and Ceriotti, Michele},
+  booktitle = {Proceedings of the 42nd International Conference on Machine Learning (ICML)},
+  year      = {2025},
+  note      = {arXiv:2412.11569}
+}
+
+% --- Molecular Dynamics, Geometric Integration & Physical Systems ---
+
+@article{verlet1967computer,
+  title   = {Computer ``Experiments'' on Classical Fluids. {I}. Thermodynamical Properties of {Lennard-Jones} Molecules},
+  author  = {Verlet, Loup},
+  journal = {Physical Review},
+  volume  = {159},
+  pages   = {98--103},
+  year    = {1967},
+  doi     = {10.1103/PhysRev.159.98}
+}
+
+@article{swope1982computer,
+  title   = {A computer simulation method for the calculation of equilibrium constants for the formation of physical clusters of molecules: Application to small water clusters},
+  author  = {Swope, William C. and Andersen, Hans C. and Berens, Peter H. and Wilson, Kent R.},
+  journal = {The Journal of Chemical Physics},
+  volume  = {76},
+  pages   = {637--649},
+  year    = {1982},
+  doi     = {10.1063/1.442716}
+}
+
+@book{frenkel2002understanding,
+  title     = {Understanding Molecular Simulation: From Algorithms to Applications},
+  author    = {Frenkel, Daan and Smit, Berend},
+  edition   = {2nd},
+  publisher = {Academic Press},
+  year      = {2002}
+}
+
+@book{hairer2006geometric,
+  title     = {Geometric Numerical Integration: Structure-Preserving Algorithms for Ordinary Differential Equations},
+  author    = {Hairer, Ernst and Lubich, Christian and Wanner, Gerhard},
+  edition   = {2nd},
+  publisher = {Springer},
+  year      = {2006}
+}
+
+@article{yeh2004systemsize,
+  title   = {System-Size Dependence of Diffusion Coefficients and Viscosities from Molecular Dynamics Simulations with Periodic Boundary Conditions},
+  author  = {Yeh, In-Chul and Hummer, Gerhard},
+  journal = {The Journal of Physical Chemistry B},
+  volume  = {108},
+  number  = {40},
+  pages   = {15873--15879},
+  year    = {2004},
+  doi     = {10.1021/jp0477147}
+}
+
+@article{thompson2022lammps,
+  title   = {{LAMMPS} - a flexible simulation tool for particle-based materials modeling at the atomic, meso, and continuum scales},
+  author  = {Thompson, Aidan P. and Aktulga, H. Metin and Berger, Richard and Bolintineanu, Dan S. and Brown, W. Michael and Crozier, Paul S. and in 't Veld, Pieter J. and Kohlmeyer, Axel and Moore, Stan G. and Nguyen, Trung Dac and others},
+  journal = {Computer Physics Communications},
+  volume  = {271},
+  pages   = {108171},
+  year    = {2022},
+  doi     = {10.1016/j.cpc.2021.108171}
+}
+
+@article{sun2015scan,
+  title   = {Strongly Constrained and Appropriately Normed Semilocal Density Functional},
+  author  = {Sun, Jianwei and Ruzsinszky, Adrienn and Perdew, John P.},
+  journal = {Physical Review Letters},
+  volume  = {115},
+  number  = {3},
+  pages   = {036402},
+  year    = {2015},
+  doi     = {10.1103/PhysRevLett.115.036402}
+}
+
+@article{chen2017abinitio,
+  title   = {Ab initio theory and modeling of water},
+  author  = {Chen, Mohan and Ko, Hsin-Yu and Remsing, Richard C. and Calegari Andrade, Marcos F. and Santra, Biswajit and Sun, Zhaoru and Selloni, Annabella and Car, Roberto and Klein, Michael L. and Perdew, John P. and Wu, Xifan},
+  journal = {Proceedings of the National Academy of Sciences},
+  volume  = {114},
+  number  = {41},
+  pages   = {10846--10851},
+  year    = {2017},
+  doi     = {10.1073/pnas.1712499114}
+}
+
+@article{zhang2021phase,
+  title   = {Phase Diagram of a {Deep Potential} Water Model},
+  author  = {Zhang, Linfeng and Wang, Han and Car, Roberto and E, Weinan},
+  journal = {Physical Review Letters},
+  volume  = {126},
+  number  = {23},
+  pages   = {236001},
+  year    = {2021},
+  doi     = {10.1103/PhysRevLett.126.236001}
+}
+
+@article{asano2018li3ycl6,
+  title   = {Solid Halide Electrolytes with High Lithium-Ion Conductivity for Application in {4 V} Class Bulk-Type All-Solid-State Batteries},
+  author  = {Asano, Tetsuya and Sakai, Akihiro and Ouchi, Satoru and Sakaida, Masashi and Miyazaki, Akinobu and Hasegawa, Shinya},
+  journal = {Advanced Materials},
+  volume  = {30},
+  number  = {44},
+  pages   = {1803075},
+  year    = {2018},
+  doi     = {10.1002/adma.201803075}
+}
+
+% --- Numerical Analysis, Packing & Floating-Point Standards ---
+
+@article{delsarte1977spherical,
+  title   = {Spherical codes and designs},
+  author  = {Delsarte, Philippe and Goethals, Jean-Marie and Seidel, Johan Jacob},
+  journal = {Geometriae Dedicata},
+  volume  = {6},
+  number  = {3},
+  pages   = {363--388},
+  year    = {1977}
+}
+
+@book{higham2002accuracy,
+  title     = {Accuracy and Stability of Numerical Algorithms},
+  author    = {Higham, Nicholas J.},
+  edition   = {2nd},
+  publisher = {Society for Industrial and Applied Mathematics},
+  address   = {Philadelphia},
+  year      = {2002},
+  isbn      = {978-0-898715-21-7}
+}
+
+@misc{ieee754_2019,
+  title        = {{IEEE} Standard for Floating-Point Arithmetic},
+  author       = {{IEEE}},
+  howpublished = {IEEE Std 754-2019 (Revision of IEEE 754-2008)},
+  year         = {2019}
+}
+
+% --- Interactive Theorem Provers, SMT & Hybrid Systems ---
 
 @inproceedings{moura2021lean4,
   title     = {The {Lean 4} Theorem Prover and Programming Language},
@@ -89,66 +315,221 @@
   doi       = {10.1145/3372885.3373824}
 }
 
-@misc{leancert2025,
-  title        = {{LeanCert}: Verified Dyadic and Rational Interval Arithmetic for {Lean 4}},
-  author       = {Rad, Alen},
+@misc{radisic2026leancert,
+  title        = {{LeanCert}: verified numerical computation for {Lean 4}},
+  author       = {Radisic, Alejandro},
   howpublished = {\url{https://github.com/alerad/leancert}},
-  year         = {2025}
+  year         = {2026},
+  note         = {Version 4.33.0, DOI: 10.5281/zenodo.21681348 (repository CITATION.cff and README.md); pinned in LeanDP at commit fe6aa490}
 }
 
-@book{hairer2006geometric,
-  title     = {Geometric Numerical Integration: Structure-Preserving Algorithms for Ordinary Differential Equations},
-  author    = {Hairer, Ernst and Lubich, Christian and Wanner, Gerhard},
-  edition   = {2nd},
+@book{bertot2004coqart,
+  title     = {Interactive Theorem Proving and Program Development: {Coq'Art}: The Calculus of Inductive Constructions},
+  author    = {Bertot, Yves and Cast{\'e}ran, Pierre},
   publisher = {Springer},
-  year      = {2006}
+  year      = {2004}
 }
 
-@article{thompson2022lammps,
-  title   = {{LAMMPS} - a flexible simulation tool for particle-based materials modeling at the atomic, meso, and continuum scales},
-  author  = {Thompson, Aidan P. and Aktulga, H. Metin and Berger, Richard and Bolintineanu, Dan S. and Brown, W. Michael and Crozier, Paul S. and in 't Veld, Pieter J. and Kohlmeyer, Axel and Moore, Stan G. and Nguyen, Trung Dac and others},
-  journal = {Computer Physics Communications},
-  volume  = {271},
-  pages   = {108171},
-  year    = {2022},
-  doi     = {10.1016/j.cpc.2021.108171}
+@article{leroy2009compcert,
+  title   = {Formal Verification of a Realistic Compiler},
+  author  = {Leroy, Xavier},
+  journal = {Communications of the ACM},
+  volume  = {52},
+  number  = {7},
+  pages   = {107--115},
+  year    = {2009}
 }
 
-@article{asano2018li3ycl6,
-  title   = {Solid Halide Electrolytes with High Lithium-Ion Conductivity for Application in {4 V} Class Bulk-Type All-Solid-State Batteries},
-  author  = {Asano, Tetsuya and Sakai, Akihiro and Ouchi, Satoru and Sakaida, Masashi and Miyazaki, Akinobu and Hasegawa, Shinya},
-  journal = {Advanced Materials},
-  volume  = {30},
-  number  = {44},
-  pages   = {1803075},
+@book{nipkow2002isabelle,
+  title     = {{Isabelle/HOL}: A Proof Assistant for Higher-Order Logic},
+  author    = {Nipkow, Tobias and Paulson, Lawrence C. and Wenzel, Markus},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {2283},
+  publisher = {Springer-Verlag},
+  year      = {2002},
+  isbn      = {978-3-540-43376-7}
+}
+
+@inproceedings{swamy2016fstar,
+  title     = {Dependent Types and Multi-Monadic Effects in {F*}},
+  author    = {Swamy, Nikhil and Hri{\c{t}}cu, C{\u{a}}t{\u{a}}lin and Keller, Chantal and Rastogi, Aseem and Delignat-Lavaud, Antoine and Forest, Simon and Bhargavan, Karthikeyan and Fournet, C{\'e}dric and Strub, Pierre-Yves and Kohlweiss, Markulf and Zinzindohoue, Jean-Karim and Zanella-B{\'e}guelin, Santiago},
+  booktitle = {Proceedings of the 43rd Annual ACM SIGPLAN-SIGACT Symposium on Principles of Programming Languages (POPL 2016)},
+  pages     = {256--270},
+  year      = {2016},
+  doi       = {10.1145/2914770.2837655}
+}
+
+@inproceedings{demoura2008z3,
+  title     = {{Z3}: An Efficient {SMT} Solver},
+  author    = {de Moura, Leonardo and Bj{\o}rner, Nikolaj},
+  booktitle = {Tools and Algorithms for the Construction and Analysis of Systems (TACAS 2008)},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {4963},
+  pages     = {337--340},
+  publisher = {Springer},
+  year      = {2008}
+}
+
+@inproceedings{gao2013dreal,
+  title     = {{dReal}: An {SMT} Solver for Nonlinear Theories over the Reals},
+  author    = {Gao, Sicun and Kong, Soonho and Clarke, Edmund M.},
+  booktitle = {Automated Deduction -- CADE-24},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {7898},
+  pages     = {208--214},
+  publisher = {Springer},
+  year      = {2013}
+}
+
+@inproceedings{fulton2015keymaerax,
+  title     = {{KeYmaera X}: An Axiomatic Tactical Theorem Prover for Hybrid Systems},
+  author    = {Fulton, Nathan and Mitsch, Stefan and Quesel, Jan-David and V{\"o}lp, Marcus and Platzer, Andr{\'e}},
+  booktitle = {Automated Deduction -- CADE-25},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {9195},
+  pages     = {527--538},
+  publisher = {Springer},
+  year      = {2015}
+}
+
+% --- Verified Floating-Point, Interval Arithmetic & Scientific Computing ---
+
+@inproceedings{boldo2011flocq,
+  title     = {{Flocq}: A Unified Library for Proving Floating-Point Algorithms in {Coq}},
+  author    = {Boldo, Sylvie and Melquiond, Guillaume},
+  booktitle = {Proceedings of the 20th IEEE Symposium on Computer Arithmetic (ARITH 2011)},
+  pages     = {243--252},
+  year      = {2011},
+  doi       = {10.1109/ARITH.2011.40}
+}
+
+@article{daumas2010gappa,
+  title   = {Certification of bounds on expressions involving rounded operators},
+  author  = {Daumas, Marc and Melquiond, Guillaume},
+  journal = {ACM Transactions on Mathematical Software},
+  volume  = {37},
+  number  = {1},
+  pages   = {1--20},
+  year    = {2010},
+  doi     = {10.1145/1644001.1644003},
+  note    = {Article 3}
+}
+
+@article{martindorel2016coqinterval,
+  title   = {Proving Tight Bounds on Univariate Expressions with Elementary Functions in {Coq}},
+  author  = {Martin-Dorel, {\'E}rik and Melquiond, Guillaume},
+  journal = {Journal of Automated Reasoning},
+  volume  = {57},
+  number  = {3},
+  pages   = {187--217},
+  year    = {2016},
+  doi     = {10.1007/s10817-015-9350-4}
+}
+
+@inproceedings{ramananandro2016vcfloat,
+  title     = {A Unified {Coq} Framework for Verifying {C} Programs with Floating-Point Computations},
+  author    = {Ramananandro, Tahina and Mountcastle, Paul and Meister, Benoit and Lethin, Richard},
+  booktitle = {Proceedings of the 5th ACM SIGPLAN Conference on Certified Programs and Proofs (CPP 2016)},
+  year      = {2016}
+}
+
+@inproceedings{appel2024vcfloat2,
+  title     = {{VCFloat2}: Floating-Point Error Analysis in {Coq}},
+  author    = {Appel, Andrew W. and Kellison, Ariel E.},
+  booktitle = {Proceedings of the 13th ACM SIGPLAN International Conference on Certified Programs and Proofs (CPP '24)},
+  pages     = {14--29},
+  year      = {2024},
+  doi       = {10.1145/3636501.3636953}
+}
+
+@article{solovyev2018fptaylor,
+  title   = {Rigorous Estimation of Floating-Point Round-Off Errors with Symbolic {Taylor} Expansions},
+  author  = {Solovyev, Alexey and Baranowski, Marek S. and Briggs, Ian and Jacobsen, Charles and Rakamari{\'c}, Zvonimir and Gopalakrishnan, Ganesh},
+  journal = {ACM Transactions on Programming Languages and Systems},
+  volume  = {41},
+  number  = {1},
   year    = {2018},
-  doi     = {10.1002/adma.201803075}
+  note    = {Article 2}
 }
 
-@article{sun2015scan,
-  title   = {Strongly Constrained and Appropriately Normed Semilocal Density Functional},
-  author  = {Sun, Jianwei and Ruzsinszky, Adrienn and Perdew, John P.},
-  journal = {Physical Review Letters},
-  volume  = {115},
-  number  = {3},
-  pages   = {036402},
-  year    = {2015},
-  doi     = {10.1103/PhysRevLett.115.036402}
+@article{boldo2013wave,
+  title   = {Wave Equation Numerical Resolution: a Comprehensive Mechanized Proof of a {C} Program},
+  author  = {Boldo, Sylvie and Cl{\'e}ment, Fran{\c{c}}ois and Filli{\^a}tre, Jean-Christophe and Mayero, Micaela and Melquiond, Guillaume and Weis, Pierre},
+  journal = {Journal of Automated Reasoning},
+  volume  = {50},
+  number  = {4},
+  pages   = {423--456},
+  year    = {2013},
+  doi     = {10.1007/s10817-012-9255-4}
 }
 
-@article{delsarte1977spherical,
-  title   = {Spherical codes and designs},
-  author  = {Delsarte, Philippe and Goethals, Jean-Marie and Seidel, Johan Jacob},
-  journal = {Geometriae Dedicata},
-  volume  = {6},
-  number  = {3},
-  pages   = {363--388},
-  year    = {1977}
+@misc{benet_intervalarithmetic,
+  title        = {{IntervalArithmetic.jl}},
+  author       = {Benet, Luis and H{\'e}not, Olivier and Richard, Beno{\^i}t and Sanders, David P.},
+  howpublished = {\url{https://github.com/JuliaIntervals/IntervalArithmetic.jl}},
+  doi          = {10.5281/zenodo.3336308},
+  note         = {Zenodo concept DOI}
 }
 
-@article{bigi2025dark,
-  title   = {The dark side of the forces: assessing non-conservative force models for atomistic machine learning},
-  author  = {Bigi, Filippo and Langer, Marcel and Ceriotti, Michele},
-  journal = {arXiv preprint arXiv:2412.11569},
-  year    = {2025}
+@manual{mpmath,
+  key    = {mpmath},
+  title  = {mpmath: a {Python} library for arbitrary-precision floating-point arithmetic (version 1.4.0)},
+  author = {{The mpmath development team}},
+  note   = {\url{http://mpmath.org/}},
+  year   = {2026}
+}
+
+@article{meurer2017sympy,
+  title   = {{SymPy}: symbolic computing in {Python}},
+  author  = {Meurer, Aaron and Smith, Christopher P. and Paprocki, Mateusz and {\v{C}}ert{\'i}k, Ond{\v{r}}ej and Kirpichev, Sergey B. and Rocklin, Matthew and Kumar, Amit and Ivanov, Sergiu and Moore, Jason K. and others},
+  journal = {PeerJ Computer Science},
+  volume  = {3},
+  pages   = {e103},
+  year    = {2017},
+  doi     = {10.7717/peerj-cs.103}
+}
+
+% --- Neural Network Verification & Formal Physics/ML in Lean ---
+
+@inproceedings{katz2019marabou,
+  title     = {The {Marabou} Framework for Verification and Analysis of Deep Neural Networks},
+  author    = {Katz, Guy and Huang, Derek A. and Ibeling, Duligur and Julian, Kyle and Lazarus, Christopher and Lim, Rachel and Shah, Parth and Thakoor, Shantanu and Wu, Haoze and Zelji{\'c}, Aleksandar and Dill, David L. and Kochenderfer, Mykel J. and Barrett, Clark},
+  booktitle = {Computer Aided Verification (CAV 2019)},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {11561},
+  pages     = {443--452},
+  publisher = {Springer},
+  year      = {2019},
+  doi       = {10.1007/978-3-030-25540-4_26}
+}
+
+@inproceedings{wang2021betacrown,
+  title     = {{Beta-CROWN}: Efficient Bound Propagation with Per-neuron Split Constraints for Neural Network Robustness Verification},
+  author    = {Wang, Shiqi and Zhang, Huan and Xu, Kaidi and Lin, Xue and Jana, Suman and Hsieh, Cho-Jui and Kolter, J. Zico},
+  booktitle = {Advances in Neural Information Processing Systems},
+  volume    = {34},
+  pages     = {29909--29921},
+  year      = {2021}
+}
+
+@article{george2026torchlean,
+  title   = {{TorchLean}: Formalizing Neural Networks in {Lean}},
+  author  = {George, Robert Joseph and Cruden, Jennifer and Adkisson, Will and Zhong, Xiangru and Zhang, Huan and Anandkumar, Anima},
+  journal = {arXiv preprint arXiv:2602.22631},
+  year    = {2026}
+}
+
+@article{toobysmith2024heplean,
+  title   = {{HepLean}: Digitalising high energy physics},
+  author  = {Tooby-Smith, Joseph},
+  journal = {arXiv preprint arXiv:2405.08863},
+  year    = {2024},
+  note    = {Subsequently expanded into Physlib}
+}
+
+@misc{safeverify,
+  title        = {{SafeVerify}: Robust verification of {Lean 4} proofs and implementations against specifications},
+  author       = {{SafeVerify Contributors}},
+  howpublished = {\url{https://github.com/GasStationManager/SafeVerify}},
+  note         = {GitHub repository}
 }

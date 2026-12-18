@@ -1,21 +1,21 @@
-"""Generate the 6 Nature Computational Science main figures for LeanDP v2.0 from JSON manifests.
+"""Generate the 6 main publication figures for LeanDP v2.0 directly from JSON manifests.
 
-Reads directly from archived versioned manifests in `manifests/`:
-- Fig. 1 (`v2_fig1_controlled_approx_overview`): Controlled approximation vs. uncontrolled operator
-  amplification ledger (`act1_continuum_gap.json`, `v2_fp32_horner_unlock.json`,
-  `v2_dpa4c_cert_and_lowrank.json`).
-- Fig. 2 (`v2_fig2_smoothness_and_dpa4_rmsnorm`): Four-generation smoothness ($C^1 \\to C^4$)
-  and DPA-4 cascaded RMSNorm envelope-cancellation trichotomy (`v2_dpa4_smoothness.json`).
-- Fig. 3 (`v2_fig3_tcb_and_dual_unlocks`): Native Lean 4 leandp-cert tight force enclosures &
-  the two constructive breakthroughs (`v2_tcb_tight_force_audit.json`, `v2_fp32_horner_unlock.json`,
-  `v2_dpa4c_cert_and_lowrank.json`).
-- Fig. 4 (`v2_fig4_community_corpus_33models`): 33-model cross-generational open-source MLIP health
-  & unlock census (`community_corpus_audit.json`).
-- Fig. 5 (`v2_fig5_9manifold_6stack_and_upstream_prs`): 9-manifold x 6-stack parity, O-H cutoff
-  dissociation & constructive upstream PR impact (`v2_boundary_6stack_parity.json`,
-  `v2_upstream_impact_ledger.json`).
-- Fig. 6 (`v2_fig6_rtx5090_1ns_lammps_observables`): RTX 5090 >=1.00 ns native LAMMPS C++/CUDA
-  production dynamics observables & throughput (`v2_lammps_1ns_observables.json`).
+Reads directly from archived versioned manifests in `manifests/` (failing loudly on missing files
+or keys rather than substituting stale fallback numbers):
+- Fig. 1 (`v2_fig1_controlled_approx_overview`): Perturbation spectrum, cutoff/splice regularity,
+  finite-`sel` sorting phase transition, and short-horizon water NVE conservation.
+- Fig. 2 (`v2_fig2_smoothness_and_dpa4_rmsnorm`): Envelope regularity (with exact E_5'''(u)) and
+  weightless cascaded RMSNorm boundary-layer scaling (`SPEC-14`) on a 320-step 1D toy dimer.
+- Fig. 3 (`v2_fig3_tcb_and_dual_unlocks`): Per-model dyadic bound tightness across all 4 frozen
+  models, offline fp64->fp32 Horner synthesis, DPA-4c Sobolev-H^1 low-rank sweep, and GPU spline
+  table footprint (KiB).
+- Fig. 4 (`v2_fig4_community_corpus_33models`): 33-checkpoint cross-generational audit separating
+  external community models, deepmodeling fixtures, and the authors' 4 frozen analytical-toy models.
+- Fig. 5 (`v2_fig5_9manifold_6stack_and_upstream_prs`): DPA-4c dpmodel-vs-pt2 energy parity,
+  9-manifold x 6-stack se_e2_a force heatmap, MLIP O-H cutoff force profile, and DPA-4c Mega-Kernel
+  LAMMPS parity (including M9 inner clamp).
+- Fig. 6 (`v2_fig6_rtx5090_1ns_lammps_observables`): RTX 5090 1.00 ns native LAMMPS C++/CUDA MD
+  observables and throughput (excluding the confounded unrescaled sel=22 twin).
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ import numpy as np
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
 
 # Okabe-Ito colorblind-safe palette
 C_BLUE = "#0072B2"
@@ -42,18 +43,18 @@ C_DARK = "#2B2B2B"
 C_GRAY = "#7F7F7F"
 
 
-def _apply_ncs_style() -> None:
+def _apply_style() -> None:
     plt.rcParams.update(
         {
             "font.family": "sans-serif",
             "font.sans-serif": ["DejaVu Sans"],
             "font.size": 8.6,
-            "axes.titlesize": 9.5,
+            "axes.titlesize": 9.3,
             "axes.titleweight": "bold",
-            "axes.labelsize": 8.8,
-            "xtick.labelsize": 7.8,
-            "ytick.labelsize": 7.8,
-            "legend.fontsize": 7.3,
+            "axes.labelsize": 8.7,
+            "xtick.labelsize": 7.7,
+            "ytick.labelsize": 7.7,
+            "legend.fontsize": 7.0,
             "axes.linewidth": 0.85,
             "lines.linewidth": 1.6,
             "axes.spines.top": False,
@@ -71,11 +72,14 @@ def _save_fig(fig: plt.Figure, out_dir: Path, stem: str) -> None:
 
 
 def _load_json(manifests_dir: Path, name: str) -> dict[str, Any]:
-    return json.loads((manifests_dir / name).read_text(encoding="utf-8"))
+    path = manifests_dir / name
+    if not path.is_file():
+        raise FileNotFoundError(f"Required manifest missing: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 # ---------------------------------------------------------------------------
-# Figure 1: Controlled Approximation vs. Uncontrolled Operator Amplification
+# Figure 1: Operator Perturbation Spectrum & Continuity Contracts
 # ---------------------------------------------------------------------------
 
 
@@ -84,52 +88,51 @@ def plot_v2_fig1_controlled_approx_overview(manifests_dir: Path, out_dir: Path) 
     fp32 = _load_json(manifests_dir, "v2_fp32_horner_unlock.json")
     dpa4c = _load_json(manifests_dir, "v2_dpa4c_cert_and_lowrank.json")
 
-    fig, axes = plt.subplots(2, 2, figsize=(11.8, 8.1), constrained_layout=True)
+    fig, axes = plt.subplots(2, 2, figsize=(12.2, 8.2), constrained_layout=True)
 
-    # (a) Controlled vs. uncontrolled simulation perturbation spectrum
+    # (a) Characteristic perturbation / error spectrum (consistent eV/A units; max vs RMSE labeled)
     ax = axes[0, 0]
     w_rows = fp32["models"]["water_spc_se_e2_a"]["stride_sweep"]
     finest_w = min(w_rows, key=lambda r: r["stride0"])
+    def_w = min(w_rows, key=lambda r: abs(r["stride0"] - 0.01))
     air_d = dpa4c["models"]["DPA4C-Air-OMol25-100M-v20260820"]
     air_opt_h = float(air_d["cache_optimal_stride_angstrom"])
     air_row = min(air_d["stride_sweep"], key=lambda r: abs(r["stride_angstrom"] - air_opt_h))
 
     labels = [
-        "Stock se_e2_a idt omission\n(silent corruption, non-C²)",
-        "Forced stock DPA-4c SVD\n(unweighted [0, r_c] rank-32)",
-        "Epistemic MLIP vs. DFT\n(conservative C² Hamiltonian)",
-        "LeanDP DPA-4c Sobolev SVD\n(29.6x cache fit, C³ conservative)",
-        "Stock fp32 BaseTabulate\n(h=0.0005, O(eps32/h) noise)",
-        "LeanDP fp64->fp32 Horner\n(h=0.0005, pure fp32 runtime)",
+        "Stock se_e2_a idt omission\n(MWE max ΔF, PR #6227)",
+        "Forced stock DPA-4c SVD\n(max ΔF, unweighted [0, r_c])",
+        "Typical MLIP vs. DFT\n(illustrative RMSE, C²)",
+        "DPA-4c Air Sobolev SVD\n(max ΔF, rank-32 at h*)",
+        "Stock fp32 water (s₀=0.0005)\n(max ΔF, fine-stride 1/h)",
+        "Stock fp32 water (s₀=0.01)\n(max ΔF, default stride)",
+        "fp64→fp32 Horner (s₀=0.0005)\n(max ΔF, pure fp32 runtime)",
     ]
     vals = [
         float(fp32["resnet_dt_unlock_audit"]["se_e2_a_stock_silent_corruption_force_err_ev_a"]),
-        float(dpa4c.get("forced_stock_svd_max_force_error_ev_ang", 2.65)),
+        float(dpa4c["forced_stock_svd_max_force_error_ev_ang"]),
         0.035,
         float(air_row["empirical_active_max_force_error"]),
         float(finest_w["stock_f32_max_force_error"]),
+        float(def_w["stock_f32_max_force_error"]),
         float(finest_w["leandp_fp64_to_f32_max_force_error"]),
     ]
-    colors = [C_ORANGE, C_ORANGE, C_SKY, C_GREEN, C_PURPLE, C_BLUE]
+    colors = [C_ORANGE, C_ORANGE, C_SKY, C_GREEN, C_PURPLE, C_AMBER, C_BLUE]
     y_pos = np.arange(len(labels))
     ax.barh(y_pos, vals, color=colors, height=0.60, edgecolor=C_DARK, linewidth=0.5)
     ax.set_xscale("log")
     ax.set_yticks(y_pos)
-    ax.set_yticklabels(labels, fontsize=7.6)
+    ax.set_yticklabels(labels, fontsize=7.3)
     ax.invert_yaxis()
-    ax.axvline(1.0e-4, color=C_GRAY, linestyle="--", linewidth=0.9, label="10⁻⁴ eV/Å spline budget")
+    ax.axvline(
+        1.0e-4, color=C_GRAY, linestyle="--", linewidth=0.9, label="10⁻⁴ eV/Å reference line"
+    )
     for yi, vv in enumerate(vals):
-        ax.text(
-            vv * 1.35,
-            yi,
-            f"{vv:.2e}" if vv < 1e-2 else f"{vv:.3f} eV/Å",
-            va="center",
-            fontsize=7.3,
-            color=C_DARK,
-        )
-    ax.set_xlim(1.0e-8, 45.0)
-    ax.set_xlabel("Characteristic force perturbation / error scale (eV/Å)")
-    ax.set_title("(a) Controlled Simulation Perturbations vs. Operator Defects")
+        txt = f"{vv:.2e} eV/Å" if vv < 1.0e-2 else f"{vv:.3f} eV/Å"
+        ax.text(vv * 1.30, yi, txt, va="center", fontsize=6.9, color=C_DARK)
+    ax.set_xlim(1.0e-8, 120.0)
+    ax.set_xlabel("Force perturbation scale (eV/Å; max ΔF except illustrative RMSE)")
+    ax.set_title("(a) Representative Operator Errors vs. Typical MLIP RMSE")
     ax.grid(True, axis="x", alpha=0.25)
     ax.legend(loc="lower right", framealpha=0.92)
 
@@ -140,22 +143,43 @@ def plot_v2_fig1_controlled_approx_overview(manifests_dir: Path, out_dir: Path) 
     e_e_raw = np.asarray(act1["cutoff_scan"]["narrow_exp_sw_energy_ev"])
     e_q = (e_q_raw - e_q_raw[-1]) * 1000.0
     e_e = (e_e_raw - e_e_raw[-1]) * 1000.0
-    ax.plot(r_cut, e_q, color=C_BLUE, label="Quintic switch ($r_s=5.0, r_c=6.0$ Å, $C^2$)")
+    ax.plot(
+        r_cut,
+        e_q,
+        color=C_BLUE,
+        label="Quintic switch ($r_s=5.0, r_c=6.0$ Å, $C^2 \\setminus C^3$)",
+    )
     ax.plot(
         r_cut,
         e_e,
         color=C_ORANGE,
         linestyle="--",
-        label="Narrow exp_sw ($r_s=5.5, r_c=6.0$ Å, $C^{-1}$)",
+        label="Masked exp_sw ($r_s=5.5, r_c=6.0$ Å, $C^{-1}$)",
     )
     ax.axvline(6.0, color=C_GRAY, linestyle=":", linewidth=1.0)
+    idx_before = int(np.where(r_cut < 6.0)[0][-1])
+    jump_mev = float(abs(e_e[idx_before] - e_e[idx_before + 1]))
+    ax.annotate(
+        f"$r_c$ step: {jump_mev:.2e} meV\n(non-zero, SPEC-05)",
+        xy=(6.0, 0.2),
+        xytext=(5.72, 3.6),
+        fontsize=6.7,
+        color=C_ORANGE,
+        arrowprops={"arrowstyle": "->", "color": C_ORANGE, "lw": 0.9},
+        bbox={
+            "boxstyle": "round,pad=0.2",
+            "facecolor": "white",
+            "edgecolor": C_ORANGE,
+            "alpha": 0.9,
+        },
+    )
     ax.set_title("(b) Outer Cutoff Handover ($r \\to r_c$) & $s_{\\mathrm{ext}}$ Splice")
     ax.set_xlabel("Pair separation $r_{ij}$ (Å)")
     ax.set_ylabel("Energy shift $\\Delta E(r)$ (meV)")
     ax.grid(True, alpha=0.25)
     ax.legend(loc="lower left", framealpha=0.92)
 
-    ax_ins = ax.inset_axes([0.50, 0.47, 0.47, 0.45])
+    ax_ins = ax.inset_axes([0.50, 0.49, 0.47, 0.43])
     r_sx = np.asarray(act1["sext_dual_grid_scan"]["r_ang"])
     r_star = float(act1["sext_dual_grid_scan"]["r_sext_ang"])
     f_div = np.asarray(act1["sext_dual_grid_scan"]["divisible_0p01_force_ev_ang"])
@@ -164,11 +188,13 @@ def plot_v2_fig1_controlled_approx_overview(manifests_dir: Path, out_dir: Path) 
     ax_ins.plot(dx_m, (f_mis - f_div) * 1000.0, color=C_ORANGE, linewidth=1.3)
     ax_ins.axhline(0.0, color=C_BLUE, linestyle="--", linewidth=1.1)
     ax_ins.axvline(0.0, color=C_GRAY, linestyle=":", linewidth=0.8)
-    ax_ins.set_title("$s=s_{\\mathrm{ext}}$ non-divisible jump (meV/Å)", fontsize=7.0)
-    ax_ins.tick_params(labelsize=6.6)
+    ax_ins.set_title("$s=s_{\\mathrm{ext}}$ misaligned jump (CERT-02)", fontsize=6.8)
+    ax_ins.set_xlabel("$r - r^*$ (mÅ)", fontsize=6.4, labelpad=1)
+    ax_ins.set_ylabel("$\\Delta F$ (meV/Å)", fontsize=6.4, labelpad=1)
+    ax_ins.tick_params(labelsize=6.2)
     ax_ins.grid(True, alpha=0.25)
 
-    # (c) Equidistant neighbor sorting dichotomy (SPEC-06 vs SPEC-08)
+    # (c) Equidistant neighbor sorting phase transition (SPEC-06 vs SPEC-08)
     ax = axes[1, 0]
     d_tie = np.asarray(act1["sel_overflow_tie_scan"]["delta_tie_ang"]) * 1000.0
     e_comp = np.asarray(act1["sel_overflow_tie_scan"]["compliant_sel4_energy_ev"])
@@ -178,15 +204,13 @@ def plot_v2_fig1_controlled_approx_overview(manifests_dir: Path, out_dir: Path) 
         d_tie,
         (e_comp - e_comp[0]) * 1000.0,
         color=C_BLUE,
-        label=(
-            "Compliant ($n_{\\mathrm{real}} \\leq \\mathrm{sel}$, $\\prod S_{\\mathrm{sel}}$ $C^2$)"
-        ),
+        label="Compliant ($n_{\\mathrm{real}} \\leq \\mathrm{sel}$, $C^2$)",
     )
     ax.plot(
         d_tie,
         (e_ova - e_ova[0]) * 1000.0,
         color=C_ORANGE,
-        label="Overflow se_e2_a ($n_{\\mathrm{real}} > \\mathrm{sel}$, $C^{-1}$ jump)",
+        label="Overflow se_e2_a energy ($C^{-1}$ jump)",
     )
     ax2 = ax.twinx()
     ax2.spines["top"].set_visible(False)
@@ -196,7 +220,7 @@ def plot_v2_fig1_controlled_approx_overview(manifests_dir: Path, out_dir: Path) 
         f_ovr,
         color=C_GREEN,
         linestyle="-.",
-        label="Overflow se_r force ($C^0 \\setminus C^1$ kink)",
+        label="Overflow se_r force ($C^{-1}$ jump; $E \\in C^0 \\setminus C^1$)",
     )
     ax2.set_ylabel("se_r force $F_x$ (eV/Å)", color=C_GREEN)
     ax.set_ylim(-15.0, 355.0)
@@ -210,46 +234,40 @@ def plot_v2_fig1_controlled_approx_overview(manifests_dir: Path, out_dir: Path) 
     l2, lb2 = ax2.get_legend_handles_labels()
     ax.legend(l1 + l2, lb1 + lb2, loc="upper left", framealpha=0.93)
 
-    # (d) Secular NVE drift under structural defects vs flat shadow-Hamiltonian conservation
+    # (d) Short-horizon (80 fs, 160 steps) water NVE conservation (real fs axis; excludes
+    # confounded unrescaled copper_defect_overflow_sel36)
     ax = axes[1, 1]
     nve = act1["nve_trajectories"]
     series = [
-        (
-            "copper_defect_overflow_sel36",
-            "Overflow sel=36 ($C^{-1}$ tie jump, secular drift)",
-            C_ORANGE,
-            "-",
-        ),
-        ("copper_compliant_sel56", "Compliant sel=56 ($C^2$ conservative)", C_SKY, "-"),
-        ("water_raw_dpmodel", "Water raw .dp (RMSE 77 meV/Å, $C^2$ conservative)", C_BLUE, "-"),
-        ("water_certified_compressed_f64", "Water LeanDP certified spline ($C^2$)", C_GREEN, "--"),
+        ("water_reference_spcfw", "Analytical SPC/Fw reference", C_GRAY, ":"),
+        ("water_raw_dpmodel", "Water raw .dp ($C^2$ conservative)", C_BLUE, "-"),
+        ("water_certified_compressed_f64", "Water fp64 spline ($C^2$ conservative)", C_GREEN, "--"),
+        ("water_defect_narrow_exp_sw", "Narrow masked exp_sw ($C^{-1}$)", C_ORANGE, "-."),
     ]
     for key, lbl, col, ls in series:
         if key in nve:
             tr = nve[key]
-            # Normalize time to fraction of trajectory [0, 1] so all systems compare cleanly
-            t_arr = np.asarray(tr["time_ps_series"], dtype=np.float64)
-            t_norm = t_arr / max(float(t_arr[-1]), 1.0e-12)
+            t_fs = np.asarray(tr["time_ps_series"], dtype=np.float64) * 1000.0
             de_mev = np.asarray(tr["delta_e_ev_atom_series"], dtype=np.float64) * 1000.0
-            ax.plot(t_norm, de_mev, color=col, linestyle=ls, label=lbl)
-    ax.set_ylim(-1.05, 0.25)
-    ax.set_title("(d) Epistemic RMSE vs. Structural NVE Conservation")
-    ax.set_xlabel("Normalized NVE trajectory progress $t / t_{\\max}$")
+            ax.plot(t_fs, de_mev, color=col, linestyle=ls, label=lbl)
+    ax.set_ylim(-0.02, 0.25)
+    ax.set_title("(d) Short-Horizon Water NVE (80 fs, 160 steps, $\\Delta t = 0.5$ fs)")
+    ax.set_xlabel("Simulation time $t$ (fs)")
     ax.set_ylabel("Total energy shift $\\Delta E_{\\mathrm{tot}}(t)$ (meV/atom)")
     ax.grid(True, alpha=0.25)
-    ax.legend(loc="center right", framealpha=0.93)
+    ax.legend(loc="upper right", framealpha=0.93)
 
     _save_fig(fig, out_dir, "v2_fig1_controlled_approx_overview")
 
 
 # ---------------------------------------------------------------------------
-# Figure 2: Four-Generation Smoothness & DPA-4 Cascaded RMSNorm Trichotomy
+# Figure 2: Envelope Regularity & Weightless Cascaded RMSNorm Scaling
 # ---------------------------------------------------------------------------
 
 
 def plot_v2_fig2_smoothness_and_dpa4_rmsnorm(manifests_dir: Path, out_dir: Path) -> None:
     dpa4 = _load_json(manifests_dir, "v2_dpa4_smoothness.json")
-    fig, axes = plt.subplots(2, 2, figsize=(11.8, 8.1), constrained_layout=True)
+    fig, axes = plt.subplots(2, 2, figsize=(12.2, 8.2), constrained_layout=True)
 
     # (a) Analytical smoothness ladder: Gen-1 quintic C^2 vs Gen-4 C3CutoffEnvelope(p=5) C^3
     ax = axes[0, 0]
@@ -257,8 +275,12 @@ def plot_v2_fig2_smoothness_and_dpa4_rmsnorm(manifests_dir: Path, out_dir: Path)
     w_q = 1.0 - 10.0 * u**3 + 15.0 * u**4 - 6.0 * u**5
     v = 1.0 - u
     w_c3 = (v**4) * (1.0 + 4.0 * u + 10.0 * u**2 + 20.0 * u**3 + 35.0 * u**4)
-    d3_q = np.abs(-60.0 + 360.0 * u - 360.0 * u**2) / 60.0
-    d3_c3 = np.abs(-840.0 * (u**2) * v * (6.0 - 16.0 * u + 10.0 * u**2)) / 840.0
+    d3_q_raw = np.abs(-60.0 + 360.0 * u - 360.0 * u**2)
+    d3_q = d3_q_raw / float(np.max(d3_q_raw))
+    # Exact E_5'''(u) for E_5(u) = (1-u)^4 (1 + 4u + 10u^2 + 20u^3 + 35u^4):
+    # E_5'(u) = -280 u^4 (1-u)^3 => E_5'''(u) = -1680 u^2 (1-u) (2 - 8u + 7u^2).
+    d3_c3_raw = np.abs(-1680.0 * (u**2) * v * (2.0 - 8.0 * u + 7.0 * u**2))
+    d3_c3 = d3_c3_raw / float(np.max(d3_c3_raw))
     ax.plot(u, w_q, color=C_BLUE, label="Gen-1/2 quintic switch ($C^2 \\setminus C^3$)")
     ax.plot(u, w_c3, color=C_GREEN, label="Gen-4 C3CutoffEnvelope(p=5) ($C^3 \\setminus C^4$)")
     ax.plot(
@@ -266,22 +288,25 @@ def plot_v2_fig2_smoothness_and_dpa4_rmsnorm(manifests_dir: Path, out_dir: Path)
         d3_q * 0.35,
         color=C_BLUE,
         linestyle=":",
-        label="Scaled $|w'''_{\\mathrm{quintic}}(u)|$ ($\\neq 0$ at $u=1^-$)",
+        label=(
+            f"0.35× $|w'''_{{\\mathrm{{quintic}}}}(u)| / {np.max(d3_q_raw):.0f}$ "
+            "($\\neq 0$ at $u=1^-$)"
+        ),
     )
     ax.plot(
         u,
         d3_c3 * 0.35,
         color=C_GREEN,
         linestyle="--",
-        label="Scaled $|E_5'''(u)|$ ($= 0$ at $u=1^-$)",
+        label=f"0.35× $|E_5'''(u)| / {np.max(d3_c3_raw):.0f}$ ($= 0$ at $u=1^-$)",
     )
-    ax.set_title("(a) Four-Generation Envelope Regularity ($C^2 \\to C^3 / C^4$)")
+    ax.set_title("(a) Cutoff Envelope Regularity ($C^2 \\setminus C^3 \\to C^3 \\setminus C^4$)")
     ax.set_xlabel("Normalized radial coordinate $u = r / r_c$ (or $(r-r_s)/(r_c-r_s)$)")
-    ax.set_ylabel("Envelope value & scaled 3rd derivative")
+    ax.set_ylabel("Envelope value & 0.35× max-normalized $|d^3/du^3|$")
     ax.grid(True, alpha=0.25)
     ax.legend(loc="upper right", framealpha=0.93)
 
-    # (b) Cascaded RMSNorm boundary-layer scaling across depth H=1, 2, 3
+    # (b) Cascaded RMSNorm boundary-layer scaling across depth H=1, 2, 3 (weightless model)
     ax = axes[0, 1]
     rms = dpa4["radial_mlp_rmsnorm_scaling"]
     hs = ["H=1", "H=2", "H=3"]
@@ -295,19 +320,19 @@ def plot_v2_fig2_smoothness_and_dpa4_rmsnorm(manifests_dir: Path, out_dir: Path)
         d2_norm_t,
         width=w_bar,
         color=C_ORANGE,
-        label="radial_norm=True ($\\Theta(\\varepsilon^{-H/2})$)",
+        label="radial_norm=True (post-envelope)",
     )
     ax.bar(x_h, d2_comp, width=w_bar, color=C_SKY, label="Post-$(1-u)^4$ envelope gated")
-    ax.bar(x_h + w_bar, d2_norm_f, width=w_bar, color=C_GREEN, label="radial_norm=False ($O(1)$)")
+    ax.bar(x_h + w_bar, d2_norm_f, width=w_bar, color=C_GREEN, label="radial_norm=False")
     ax.set_yscale("log")
     ax.set_xticks(x_h)
     ax.set_xticklabels(["Depth $H=1$", "Depth $H=2$", "Depth $H=3$"])
     ax.set_ylabel("Max radial curvature $\\|d^2 g / dr^2\\|_{\\infty}$")
-    ax.set_title("(b) Cascaded RMSNorm Boundary Amplification (SPEC-14)")
+    ax.set_title("(b) Cascaded RMSNorm Curvature Scaling (SPEC-14)")
     ax.grid(True, axis="y", alpha=0.25)
     ax.legend(loc="upper left", framealpha=0.93)
 
-    # (c) DPA-4 v1.0 vs v1.5 vs DPA-4c near-cutoff curvature |d^2E/dr^2|
+    # (c) 1D toy dimer near-cutoff curvature |d^2E/dr^2|
     ax = axes[1, 0]
     dm = dpa4["dpa4_vs_dpa4c_dimer_and_nve"]
     cfg_keys = [
@@ -324,15 +349,15 @@ def plot_v2_fig2_smoothness_and_dpa4_rmsnorm(manifests_dir: Path, out_dir: Path)
     )
     ax.set_yscale("log")
     ax.set_xticks(xc)
-    ax.set_xticklabels([lbl for _, lbl, _ in cfg_keys], fontsize=7.5)
+    ax.set_xticklabels([lbl for _, lbl, _ in cfg_keys], fontsize=7.2)
     for xi, cv in enumerate(curvs):
-        ax.text(xi, cv * 1.45, f"{cv:.1e}", ha="center", fontsize=7.2)
-    ax.set_ylim(1.5e-4, max(curvs) * 10.0)
+        ax.text(xi, cv * 1.45, f"{cv:.1e}", ha="center", fontsize=6.9)
+    ax.set_ylim(1.5e-4, max(curvs) * 12.0)
     ax.set_ylabel("Near-cutoff curvature $|d^2 E / dr^2|$ (eV/Å²)")
-    ax.set_title("(c) Envelope-Cancellation Trichotomy Near $r \\to r_c^-$")
+    ax.set_title("(c) 1D Toy Dimer Near-Cutoff Curvature (random weights)")
     ax.grid(True, axis="y", alpha=0.25)
 
-    # (d) NVE cutoff-transit energy jump reduction (11,612x)
+    # (d) 320-step 1D toy dimer harmonic-trap cutoff-transit NVE
     ax = axes[1, 1]
     jumps = [
         float(dm[k]["nve_cutoff_transit"]["max_abs_total_energy_drift"]) * 1000.0
@@ -341,22 +366,29 @@ def plot_v2_fig2_smoothness_and_dpa4_rmsnorm(manifests_dir: Path, out_dir: Path)
     ax.bar(
         xc, jumps, color=[c for _, _, c in cfg_keys], width=0.58, edgecolor=C_DARK, linewidth=0.5
     )
+    ax.axhline(
+        2.205e-3,
+        color=C_GRAY,
+        linestyle="--",
+        linewidth=1.0,
+        label="Harmonic-trap Verlet floor (2.21×10⁻³ meV)",
+    )
     ax.set_yscale("log")
     ax.set_xticks(xc)
-    ax.set_xticklabels([lbl for _, lbl, _ in cfg_keys], fontsize=7.5)
-    ratio_gain = jumps[0] / max(jumps[-1], 1.0e-15)
+    ax.set_xticklabels([lbl for _, lbl, _ in cfg_keys], fontsize=7.2)
     for xi, jv in enumerate(jumps):
-        ax.text(xi, jv * 1.40, f"{jv:.2e}", ha="center", fontsize=7.1)
-    ax.set_ylim(min(jumps) * 0.25, max(jumps) * 10.0)
-    ax.set_ylabel("Cutoff-transit NVE $\\max |\\Delta E_{\\mathrm{tot}}|$ (meV)")
-    ax.set_title(f"(d) Cutoff-Transit NVE Conservation ({ratio_gain:,.0f}x Drift Reduction)")
+        ax.text(xi, jv * 1.40, f"{jv:.2e}", ha="center", fontsize=6.9)
+    ax.set_ylim(min(jumps) * 0.25, max(jumps) * 12.0)
+    ax.set_ylabel("Cutoff-transit $\\max |\\Delta E_{\\mathrm{tot}}|$ (meV)")
+    ax.set_title("(d) 320-Step 1D Toy Dimer NVE (2–3 crossings)")
     ax.grid(True, axis="y", alpha=0.25)
+    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.7)
 
     _save_fig(fig, out_dir, "v2_fig2_smoothness_and_dpa4_rmsnorm")
 
 
 # ---------------------------------------------------------------------------
-# Figure 3: Native Lean 4 TCB Tight Force Bounds & Dual Constructive Unlocks
+# Figure 3: Per-Model Bound Tightness & Offline Table Synthesis
 # ---------------------------------------------------------------------------
 
 
@@ -365,193 +397,196 @@ def plot_v2_fig3_tcb_and_dual_unlocks(manifests_dir: Path, out_dir: Path) -> Non
     fp32 = _load_json(manifests_dir, "v2_fp32_horner_unlock.json")
     dpa4c = _load_json(manifests_dir, "v2_dpa4c_cert_and_lowrank.json")
 
-    fig, axes = plt.subplots(2, 2, figsize=(11.8, 8.2), constrained_layout=True)
+    fig, axes = plt.subplots(2, 2, figsize=(12.2, 8.3), constrained_layout=True)
 
-    # (a) Native Lean 4 TCB tight force bound vs naive spectral bound vs empirical (float64)
+    # (a) Per-model tightness ratio (bound / empirical) across ALL 4 frozen toy models (float64)
     ax = axes[0, 0]
-    w_f64 = sorted(tcb["models"]["water_spc_se_e2_a"]["float64_sweep"], key=lambda r: r["stride0"])
-    s_f64 = [r["stride0"] for r in w_f64]
-    emp_f64 = [r["empirical_max_force_error"] for r in w_f64]
-    cert_f64 = [r["lean_certified_force_bound"] for r in w_f64]
-    naive_f64 = [r["lean_naive_spectral_force_bound"] for r in w_f64]
-    ax.loglog(
-        s_f64,
-        naive_f64,
-        "s:",
-        color=C_GRAY,
-        markersize=4.4,
-        label="Naive spectral bound ($\\sim 10^5\\times$ loose)",
-    )
-    ax.loglog(
-        s_f64,
-        cert_f64,
-        "o-",
-        color=C_BLUE,
-        markersize=4.8,
-        label="Native leandp-cert TCB (0/96 violations)",
-    )
-    ax.loglog(
-        s_f64,
-        emp_f64,
-        "^--",
-        color=C_GREEN,
-        markersize=4.8,
-        label="Empirical worst-case $\\Delta F_{\\max}$ (fp64)",
-    )
-    ax.axhline(1.0e-4, color=C_DARK, linestyle=":", linewidth=0.9)
-    min_tr = float(tcb["min_float64_tightness_ratio_all_strides"])
+    model_specs = [
+        ("copper_fcc_se_r", "Cu se_r (radial)", C_GREEN, "o"),
+        ("copper_fcc_se_e2_a", "Cu se_e2_a (angular)", C_BLUE, "s"),
+        ("malonaldehyde_reactive_se_e2_a", "Malonaldehyde se_e2_a", C_PURPLE, "^"),
+        ("water_spc_se_e2_a", "Water se_e2_a", C_ORANGE, "D"),
+    ]
+    for mk, lbl, col, marker in model_specs:
+        rows = sorted(tcb["models"][mk]["float64_sweep"], key=lambda r: r["stride0"])
+        ss = [float(r["stride0"]) for r in rows]
+        ratios = [
+            float(
+                r.get(
+                    "tightness_ratio",
+                    float(r["lean_certified_force_bound"])
+                    / max(float(r["empirical_max_force_error"]), 1.0e-30),
+                )
+            )
+            for r in rows
+        ]
+        ax.loglog(
+            ss,
+            ratios,
+            marker=marker,
+            linestyle="-",
+            color=col,
+            markersize=4.3,
+            label=f"{lbl} (min {min(ratios):.1e}×)"
+            if min(ratios) >= 1000
+            else f"{lbl} (min {min(ratios):.1f}×)",
+        )
+    ax.axhline(1.0, color=C_DARK, linestyle=":", linewidth=0.9, label="Exact tightness (1×)")
+    n_eval = int(tcb["total_stride_evaluations"])
+    n_viol = int(tcb["bound_violation_count"])
     ax.text(
-        0.44,
-        0.16,
-        f"Tightness: {min_tr:.1f}x (<= 25x gate)\n0 sorry, foundational axioms",
+        0.03,
+        0.58,
+        (
+            f"leandp-cert (sub={tcb['subdivisions']})\n"
+            f"{n_viol}/{n_eval} violations (executable\n"
+            "dyadic driver; not end-to-end proved)"
+        ),
         transform=ax.transAxes,
-        fontsize=7.3,
+        fontsize=6.6,
         bbox={
-            "boxstyle": "round,pad=0.28",
+            "boxstyle": "round,pad=0.25",
             "facecolor": "#F4F8FB",
             "edgecolor": C_BLUE,
             "alpha": 0.93,
         },
     )
-    ax.set_title("(a) Native Lean 4 TCB Force Bound (CERT-05 to CERT-11)")
+    ax.set_ylim(0.5, 1.0e11)
+    ax.set_title("(a) Per-Model fp64 Bound-to-Empirical Tightness Ratio")
     ax.set_xlabel("Fine spline stride $\\Delta s_1$ (dimensionless)")
-    ax.set_ylabel("Atomic force error / bound (eV/Å)")
+    ax.set_ylabel("Ratio $\\mathcal{B}_{\\mathrm{force}} / \\Delta F_{\\max}$ (×)")
     ax.grid(True, which="both", alpha=0.22)
-    ax.legend(loc="upper left", framealpha=0.93)
+    ax.legend(loc="upper left", framealpha=0.93, fontsize=6.5)
 
-    # (b) Breakthrough B: Eliminating BaseTabulate's 10-year float32 U-curve
+    # (b) Offline fp64->fp32 Horner vs stock fp32 across strides
     ax = axes[0, 1]
-    for sys_k, lbl, col, mk in (
-        ("water_spc_se_e2_a", "Water se_e2_a", C_BLUE, "o"),
-        ("malonaldehyde_reactive_se_e2_a", "Malonaldehyde TS", C_PURPLE, "s"),
+    for sys_k, lbl, col_s, col_l, mk in (
+        ("water_spc_se_e2_a", "Water se_e2_a", C_ORANGE, C_BLUE, "o"),
+        ("malonaldehyde_reactive_se_e2_a", "Malonaldehyde se_e2_a", C_AMBER, C_PURPLE, "s"),
     ):
         rows = sorted(fp32["models"][sys_k]["stride_sweep"], key=lambda r: r["stride0"])
-        ss = [r["stride0"] for r in rows]
-        st_e = [r["stock_f32_max_force_error"] for r in rows]
-        ln_e = [r["leandp_fp64_to_f32_max_force_error"] for r in rows]
+        ss = [float(r["stride0"]) for r in rows]
+        st_e = [float(r["stock_f32_max_force_error"]) for r in rows]
+        ln_e = [float(r["leandp_fp64_to_f32_max_force_error"]) for r in rows]
         ax.loglog(
             ss,
             st_e,
             marker=mk,
             linestyle="--",
-            color=C_ORANGE if sys_k.startswith("w") else C_AMBER,
-            markersize=4.6,
-            label=f"Stock fp32 {lbl} (U-curve)",
+            color=col_s,
+            markersize=4.4,
+            label=f"Stock fp32 {lbl} (1/h)",
         )
         ax.loglog(
             ss,
             ln_e,
             marker=mk,
             linestyle="-",
-            color=col,
-            markersize=4.8,
-            label=f"LeanDP fp64->fp32 {lbl} (L-curve)",
+            color=col_l,
+            markersize=4.6,
+            label=f"fp64→fp32 Horner {lbl}",
         )
+    ax.axvline(
+        0.01,
+        color=C_GRAY,
+        linestyle=":",
+        linewidth=1.0,
+        label="Default stride $\\Delta s_1 = 0.01$",
+    )
+    d01_min = float(fp32["min_default_0p01_precision_gain_factor"])
+    d01_max = float(fp32["max_default_0p01_precision_gain_factor"])
+    opt_min = float(fp32["min_optimal_vs_optimal_precision_gain_factor"])
+    opt_max = float(fp32["max_optimal_vs_optimal_precision_gain_factor"])
     max_g = float(fp32["max_fp32_precision_gain_factor"])
-    ts_st = float(
-        fp32["malonaldehyde_ts_hessian_fp32_stride_0p002"]["stock_fp32_max_mode_deviation_cm1"]
-    )
-    ts_ln = float(
-        fp32["malonaldehyde_ts_hessian_fp32_stride_0p002"][
-            "leandp_fp64_to_fp32_max_mode_deviation_cm1"
-        ]
-    )
-    ax.set_ylim(2.5e-7, 2.0e-2)
+    ax.set_ylim(2.5e-7, 2.5e-2)
     ax.text(
-        0.04,
-        0.06,
+        0.03,
+        0.05,
         (
-            f"Up to {max_g:,.0f}x lower fp32 force error\n"
-            f"TS modes: {ts_st:.1f} -> {ts_ln:.2f} cm⁻¹ (pure fp32!)"
+            f"All 4 models — default 0.01: {d01_min:.1f}–{d01_max:.0f}×\n"
+            f"Opt-vs-opt stride: {opt_min:.1f}–{opt_max:.1f}×\n"
+            f"Peak at 0.0005: up to {max_g:,.0f}×"
         ),
         transform=ax.transAxes,
-        fontsize=7.3,
+        fontsize=6.7,
         bbox={
-            "boxstyle": "round,pad=0.28",
+            "boxstyle": "round,pad=0.25",
             "facecolor": "#FFF7F2",
             "edgecolor": C_ORANGE,
             "alpha": 0.93,
         },
     )
-    ax.set_title("(b) Breakthrough B: Eliminating float32 Divided-Diff U-Curve")
-    ax.set_xlabel("Fine spline stride $\\Delta s_1$")
+    ax.set_title("(b) Offline fp64→fp32 Horner vs. Stock fp32 (CERT-14/16)")
+    ax.set_xlabel("Fine spline stride $\\Delta s_1$ (dimensionless)")
     ax.set_ylabel("Runtime float32 max force error (eV/Å)")
     ax.grid(True, which="both", alpha=0.22)
-    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.9)
+    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.4)
 
-    # (c) Breakthrough A: DPA-4c smooth Sobolev low-rank vs forced stock SVD & full-rank fp32
+    # (c) DPA-4c Sobolev-H^1 low-rank (unscaled & PR #6255) vs forced stock SVD & full-rank fp32
     ax = axes[1, 0]
     for m_key, lbl, col, mk in (
-        ("DPA4C-Neo-OMol25-100M-v20260820", "DPA4C-Neo (C=64, rank-32)", C_BLUE, "o"),
-        ("DPA4C-Air-OMol25-100M-v20260820", "DPA4C-Air (C=64, rank-32)", C_GREEN, "s"),
-        ("DPA4C-Plus-OMol25-100M-v20260820", "DPA4C-Plus (C=128, rank-32)", C_PURPLE, "^"),
+        ("DPA4C-Neo-OMol25-100M-v20260820", "Neo (64→32)", C_BLUE, "o"),
+        ("DPA4C-Air-OMol25-100M-v20260820", "Air (64→32)", C_GREEN, "s"),
+        ("DPA4C-Plus-OMol25-100M-v20260820", "Plus (128→32)", C_PURPLE, "^"),
     ):
         rows = sorted(dpa4c["models"][m_key]["stride_sweep"], key=lambda r: r["stride_angstrom"])
-        hs = [r["stride_angstrom"] for r in rows]
-        emp_lr = [r["empirical_active_max_force_error"] for r in rows]
+        hs = [float(r["stride_angstrom"]) for r in rows]
+        emp_lr = [float(r["empirical_active_max_force_error"]) for r in rows]
         ax.loglog(
             hs,
             emp_lr,
             marker=mk,
             linestyle="-",
             color=col,
-            markersize=4.8,
-            label=f"{lbl} LeanDP Sobolev",
+            markersize=4.3,
+            label=f"{lbl} unscaled Sobolev",
         )
-        if m_key == "DPA4C-Air-OMol25-100M-v20260820":
-            emp_fr = [r["empirical_fullrank_fp32_max_force_error"] for r in rows]
+        pr_pairs = [
+            (float(r["stride_angstrom"]), float(r["empirical_pr6255_svd_max_force_error"]))
+            for r in rows
+            if r.get("empirical_pr6255_svd_max_force_error") is not None
+        ]
+        if pr_pairs:
+            ax.loglog(
+                [p[0] for p in pr_pairs],
+                [p[1] for p in pr_pairs],
+                marker=mk,
+                linestyle="--",
+                color=col,
+                linewidth=1.15,
+                markersize=3.2,
+                alpha=0.82,
+                label="PR #6255 (dashed, adopted strides)"
+                if m_key == "DPA4C-Neo-OMol25-100M-v20260820"
+                else None,
+            )
+        if m_key == "DPA4C-Neo-OMol25-100M-v20260820":
+            emp_fr = [float(r["empirical_fullrank_fp32_max_force_error"]) for r in rows]
             ax.loglog(
                 hs,
                 emp_fr,
                 linestyle=":",
                 color=C_SKY,
                 linewidth=1.6,
-                label="DPA4C-Air full-rank fp32 spline",
+                label="Neo full-rank fp32",
             )
-    # Show forced stock unweighted [0, r_c] SVD force error floor from manifest
-    f_min = float(dpa4c.get("forced_stock_svd_min_force_error_ev_ang", 1.29))
-    f_max = float(dpa4c.get("forced_stock_svd_max_force_error_ev_ang", 2.65))
-    g_min = float(dpa4c.get("min_sobolev_vs_forced_stock_3d_force_gain", 40.1))
-    g_max = float(dpa4c.get("max_sobolev_vs_forced_stock_3d_force_gain", 224.5))
+    f_min = float(dpa4c["forced_stock_svd_min_force_error_ev_ang"])
+    f_max = float(dpa4c["forced_stock_svd_max_force_error_ev_ang"])
     ax.axhspan(
         f_min,
         f_max,
         color=C_ORANGE,
         alpha=0.14,
-        label=f"Forced stock [0, r_c] SVD ({f_min:.2f}–{f_max:.2f} eV/Å)",
+        label=f"Forced stock [0, r_c] SVD @ 0.025 Å ({f_min:.2f}–{f_max:.2f} eV/Å)",
     )
-    ax.axhline(
-        0.035,
-        color=C_GRAY,
-        linestyle="--",
-        linewidth=0.9,
-        label="MLIP statistical RMSE (~35 meV/Å)",
-    )
-    ax.text(
-        0.04,
-        0.14,
-        (
-            f"{g_min:.1f}x–{g_max:.1f}x lower 3D force error\n"
-            "than forced stock [0, r_c] SVD;\n"
-            "0/40 leandp-cert bound violations"
-        ),
-        transform=ax.transAxes,
-        fontsize=7.2,
-        bbox={
-            "boxstyle": "round,pad=0.28",
-            "facecolor": "#F4FBF7",
-            "edgecolor": C_GREEN,
-            "alpha": 0.93,
-        },
-    )
-    ax.set_ylim(5.0e-5, max(8.0, f_max * 2.5))
-    ax.set_title("(c) Breakthrough A: DPA-4c Smooth Low-Rank L-Curve (CERT-15)")
+    ax.set_ylim(1.0e-6, max(1.8, f_max * 3.0))
+    ax.set_title("(c) DPA-4c Rank-32 Sobolev SVD vs. Full-Rank fp32")
     ax.set_xlabel("Uniform radial spline stride $h$ (Å)")
-    ax.set_ylabel("Empirical 3D atomic force error (eV/Å)")
+    ax.set_ylabel("Empirical 3D max force error (eV/Å)")
     ax.grid(True, which="both", alpha=0.22)
-    ax.legend(loc="lower right", framealpha=0.92, fontsize=6.8)
+    ax.legend(loc="center left", bbox_to_anchor=(0.01, 0.34), framealpha=0.93, fontsize=6.1, ncol=1)
 
-    # (d) DPA-4c GPU active table cache reduction (MB -> KB) & 0/3 -> 3/3 low-rank activation
+    # (d) DPA-4c GPU active table footprint (KiB)
     ax = axes[1, 1]
     m_specs = [
         ("DPA4C-Nano-OMol25-100M-v20260820", "Nano"),
@@ -562,61 +597,57 @@ def plot_v2_fig3_tcb_and_dual_unlocks(manifests_dir: Path, out_dir: Path) -> Non
     ]
     m_list = [(k, f"{short}\n(C={int(dpa4c['models'][k]['channels'])})") for k, short in m_specs]
     xm = np.arange(len(m_list))
-    stock_kb = [
+    stock_kib = [
         float(dpa4c["models"][k]["stock_default_0p002_table_bytes"]) / 1024.0 for k, _ in m_list
     ]
-    lean_kb = [
+    lean_kib = [
         float(dpa4c["models"][k]["cache_optimal_active_table_bytes"]) / 1024.0 for k, _ in m_list
     ]
     reds = [float(dpa4c["models"][k]["cache_optimal_memory_reduction_factor"]) for k, _ in m_list]
     wb = 0.34
-    ax.bar(
-        xm - wb / 2, stock_kb, width=wb, color=C_ORANGE, label="Stock 0.002 Å (0/3 low-rank active)"
-    )
-    ax.bar(
-        xm + wb / 2,
-        lean_kb,
-        width=wb,
-        color=C_GREEN,
-        label="LeanDP Sobolev low-rank + $h^*$ (3/3 active*)",
-    )
+    ax.bar(xm - wb / 2, stock_kib, width=wb, color=C_ORANGE, label="Stock 0.002 Å (0/3 low-rank)")
+    ax.bar(xm + wb / 2, lean_kib, width=wb, color=C_GREEN, label="Sobolev + $h^*$ (3/3 low-rank*)")
     ax.axhline(
-        128.0, color=C_BLUE, linestyle="--", linewidth=0.9, label="RTX 5090 L1/SMEM (128 KB/SM)"
+        128.0,
+        color=C_BLUE,
+        linestyle="--",
+        linewidth=0.9,
+        label="L1/SMEM (128 KiB/SM; L2 = 96 MiB)",
     )
     ax.set_yscale("log")
     ax.set_xticks(xm)
     ax.set_xticklabels([lbl for _, lbl in m_list])
-    for xi, (lk, rk) in enumerate(zip(lean_kb, reds, strict=True)):
-        if rk > 1.05:
-            ax.text(
-                xi + wb / 2,
-                lk * 1.30,
-                f"{rk:.1f}x",
-                ha="center",
-                fontsize=7.3,
-                fontweight="bold",
-                color=C_DARK,
-            )
-    ax.set_ylim(25.0, 28000.0)
-    ax.set_ylabel("Active GPU spline table size (KB)")
-    ax.set_title("(d) DPA-4c GPU Cache Footprint (Up to 47.2x Reduction)")
+    for xi, (lk, rk) in enumerate(zip(lean_kib, reds, strict=True)):
+        ax.text(
+            xi + wb / 2,
+            lk * 1.28,
+            f"{rk:.1f}×",
+            ha="center",
+            fontsize=6.9,
+            fontweight="bold",
+            color=C_DARK,
+        )
+    ax.set_ylim(20.0, 35000.0)
+    ax.set_ylabel("Active GPU spline table size (KiB)")
+    ax.set_title("(d) DPA-4c Table Footprint (Stride + Rank-32)")
     ax.grid(True, axis="y", alpha=0.25)
-    ax.legend(loc="upper left", framealpha=0.92, fontsize=7.0)
+    ax.legend(loc="upper left", framealpha=0.92, fontsize=6.6)
 
     _save_fig(fig, out_dir, "v2_fig3_tcb_and_dual_unlocks")
 
 
 # ---------------------------------------------------------------------------
-# Figure 4: 33-Model Cross-Generational Open-Source MLIP Health & Unlock Census
+# Figure 4: 33-Checkpoint Cross-Generational Audit
 # ---------------------------------------------------------------------------
 
 
 def plot_v2_fig4_community_corpus_33models(manifests_dir: Path, out_dir: Path) -> None:
     corpus = _load_json(manifests_dir, "community_corpus_audit.json")
     models = corpus["models"]
-    fig, axes = plt.subplots(2, 2, figsize=(11.8, 8.2), constrained_layout=True)
+    stats = corpus["summary_statistics"]
+    fig, axes = plt.subplots(2, 2, figsize=(12.2, 8.3), constrained_layout=True)
 
-    # (a) 33-model breakdown by generation
+    # (a) 33-model breakdown by generation AND source_group (stacked)
     ax = axes[0, 0]
     gens = [
         "Gen-1 (se_e2_a/se_r)",
@@ -632,83 +663,91 @@ def plot_v2_fig4_community_corpus_33models(manifests_dir: Path, out_dir: Path) -
         "Gen-4a\nDPA-4",
         "Gen-4b\nDPA-4c",
     ]
-    cnt_tot = [sum(1 for m in models if m["generation"] == g) for g in gens]
-    cnt_strict_sel = [
-        sum(1 for m in models if m["generation"] == g and m["strict_sel_invariance"]) for g in gens
-    ]
-    cnt_comp = [
-        sum(1 for m in models if m["generation"] == g and m["compressible_with_leandp"])
-        for g in gens
+    groups = [
+        ("community_external", "External community", C_BLUE),
+        ("deepmodeling_fixture", "deepmd-kit fixtures", C_SKY),
+        ("authors_frozen_toy", "Authors' frozen toy .dp", C_AMBER),
     ]
     xg = np.arange(len(gens))
-    wb = 0.26
-    ax.bar(
-        xg - wb, cnt_tot, width=wb, color=C_BLUE, label=f"Audited checkpoints ($N={len(models)}$)"
-    )
-    ax.bar(xg, cnt_strict_sel, width=wb, color=C_SKY, label="Strict sel-invariant / graph-native")
-    ax.bar(
-        xg + wb, cnt_comp, width=wb, color=C_GREEN, label="Tabulated spline compressible ($N=18$)"
-    )
+    bottom = np.zeros(len(gens))
+    for gkey, glbl, gcol in groups:
+        cnt = np.array(
+            [
+                sum(1 for m in models if m["generation"] == g and m["source_group"] == gkey)
+                for g in gens
+            ]
+        )
+        n_grp = int(stats["source_group_counts"][gkey])
+        ax.bar(
+            xg,
+            cnt,
+            bottom=bottom,
+            width=0.58,
+            color=gcol,
+            edgecolor=C_DARK,
+            linewidth=0.45,
+            label=f"{glbl} ($N={n_grp}$)",
+        )
+        bottom += cnt
     ax.set_xticks(xg)
     ax.set_xticklabels(gen_short)
-    ax.set_ylabel("Number of public checkpoints")
-    ax.set_title("(a) 33-Model Open-Source Corpus Across 4 Generations")
+    ax.set_ylabel("Number of audited checkpoints")
+    ax.set_title(f"(a) {len(models)}-Checkpoint Corpus by Generation & Provenance")
     ax.grid(True, axis="y", alpha=0.25)
     ax.legend(loc="upper right", framealpha=0.92)
 
-    # (b) High-T / high-P `sel`-overflow critical density safety margin on finite-`sel` models
+    # (b) High-T / high-P sel-overflow critical density ratio (lowest 12 of finite-sel)
     ax = axes[0, 1]
-    finite_sel = [
+    all_finite = [
         m
         for m in models
         if not m["graph_native_unbounded_neighbors"]
         and m.get("sel_overflow_safety_margin") is not None
     ]
-    finite_sel = sorted(finite_sel, key=lambda m: float(m["sel_overflow_safety_margin"]))[:12]
+    finite_sel = sorted(all_finite, key=lambda m: float(m["sel_overflow_safety_margin"]))[:12]
     ym = np.arange(len(finite_sel))
     margins = [float(m["sel_overflow_safety_margin"]) for m in finite_sel]
-    m_cols = [C_ORANGE if v < 1.0 else (C_AMBER if v < 1.35 else C_GREEN) for v in margins]
+    m_cols = [C_ORANGE if v < 1.15 else (C_AMBER if v < 1.35 else C_GREEN) for v in margins]
     ax.barh(ym, margins, color=m_cols, height=0.64, edgecolor=C_DARK, linewidth=0.45)
+    n115 = int(stats["high_tp_sel_overflow_risk_count_below_1_15"])
+    n135 = int(stats["high_tp_sel_overflow_risk_count_below_1_35"])
+    ax.axvline(1.0, color=C_DARK, linestyle=":", linewidth=0.9, label="Mean-density ratio (1.0×)")
     ax.axvline(
-        1.0,
+        1.15,
         color=C_ORANGE,
         linestyle="--",
         linewidth=1.1,
-        label="0 K average overflow ($1.0\\times$)",
+        label=f"1.15× gate ({n115}/{len(all_finite)})",
     )
     ax.axvline(
         1.35,
-        color=C_GRAY,
-        linestyle=":",
+        color=C_AMBER,
+        linestyle="-.",
         linewidth=1.0,
-        label="High-$T$/$P$ safety gate ($1.35\\times$)",
+        label=f"1.35× gate ({n135}/{len(all_finite)})",
     )
     ax.set_yticks(ym)
-    ax.set_yticklabels(
-        [m["model_id"].replace("LeanDP-Frozen-", "Frozen-") for m in finite_sel], fontsize=7.2
-    )
+    lbls_b = []
+    for m in finite_sel:
+        s = m["model_id"].replace("LeanDP-Frozen-", "Toy-")
+        if "Malonaldehyde" in s:
+            s += "†"
+        lbls_b.append(s)
+    ax.set_yticklabels(lbls_b, fontsize=7.0)
     ax.invert_yaxis()
+    ax.set_xlim(0.0, 1.48)
     ax.set_xlabel(
         "Critical overflow density ratio $\\rho_{\\mathrm{crit}} / \\rho_{\\mathrm{ref}}$"
     )
-    ax.set_title("(b) In-the-Wild sel-Overflow Risk in Published Models")
+    ax.set_title(f"(b) Finite-sel Density Margin (lowest 12 of {len(all_finite)})")
     ax.grid(True, axis="x", alpha=0.25)
-    ax.legend(loc="lower right", framealpha=0.92, fontsize=6.9)
+    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.6)
 
-    # (c) DPA-4 community foundation models RMSNorm dimer boundary amplification
+    # (c) DPA-4 RMSNorm static formula audit (explicitly plots divergent edge_norm=True bars)
     ax = axes[1, 0]
-    dpa4_ms = [
-        m
-        for m in models
-        if m["generation"] == "Gen-4 (DPA-4)"
-        and m.get("rmsnorm_dimer_boundary_amplification") is not None
-    ]
+    dpa4_ms = [m for m in models if m["generation"] == "Gen-4 (DPA-4)"]
     xd = np.arange(len(dpa4_ms))
-    amps = [max(float(m["rmsnorm_dimer_boundary_amplification"]), 1.0) for m in dpa4_ms]
-    d_cols = [C_ORANGE if amp > 10.0 else C_GREEN for amp in amps]
-    ax.bar(xd, amps, color=d_cols, width=0.60, edgecolor=C_DARK, linewidth=0.45)
-    ax.set_yscale("log")
-    ax.set_ylim(0.5, 6.0e7)
+    cap_val = 2.5e7
     short_dpa4 = [
         m["model_id"]
         .replace("DPA4-Beta-v1.0", "Beta\nv1.0")
@@ -718,87 +757,152 @@ def plot_v2_fig4_community_corpus_33models(manifests_dir: Path, out_dir: Path) -
         .replace("-OMol25", "\nOMol")
         for m in dpa4_ms
     ]
+    for xi, m in enumerate(dpa4_ms):
+        if m.get("rmsnorm_boundary_diverges"):
+            ax.bar(
+                xi, cap_val, width=0.60, color=C_PURPLE, edgecolor=C_DARK, linewidth=0.5, hatch="//"
+            )
+            ax.text(
+                xi,
+                cap_val * 1.25,
+                "∞\n(div.)",
+                ha="center",
+                va="bottom",
+                fontsize=6.1,
+                color=C_PURPLE,
+                fontweight="bold",
+            )
+        else:
+            amp = max(float(m["rmsnorm_dimer_boundary_amplification"] or 1.0), 1.0)
+            ax.bar(
+                xi,
+                amp,
+                width=0.60,
+                color=C_ORANGE if amp > 10.0 else C_GREEN,
+                edgecolor=C_DARK,
+                linewidth=0.45,
+            )
+            lbl_a = "10⁷" if amp >= 1e6 else f"{amp:.1f}"
+            ax.text(xi, amp * 1.35, lbl_a, ha="center", va="bottom", fontsize=6.4, color=C_DARK)
+    ax.legend(
+        handles=[
+            Patch(
+                facecolor=C_PURPLE,
+                edgecolor=C_DARK,
+                hatch="//",
+                label="edge_norm=True (divergent in formula)",
+            ),
+            Patch(
+                facecolor=C_ORANGE,
+                edgecolor=C_DARK,
+                label="edge_norm=False ($\\varepsilon^{-1}$ = 10⁷ static)",
+            ),
+        ],
+        loc="lower left",
+        framealpha=0.92,
+        fontsize=6.5,
+    )
+    ax.set_yscale("log")
+    ax.set_ylim(0.5, 2.2e8)
     ax.set_xticks(xd)
-    ax.set_xticklabels(short_dpa4, fontsize=6.7)
-    for xi, amp in enumerate(amps):
-        lbl_a = "1e7" if amp > 1e5 else "1.0"
-        ax.text(xi, amp * 1.45, lbl_a, ha="center", fontsize=6.5, color=C_DARK)
-    ax.set_ylabel("Dimer RMSNorm boundary amplification")
-    ax.set_title("(c) DPA-4 Foundation Checkpoints RMSNorm Audit")
+    ax.set_xticklabels(short_dpa4, fontsize=6.6)
+    ax.set_ylabel("Static formula amplification factor")
+    ax.set_title("(c) DPA-4 RMSNorm Static Formula Audit (not measured)")
     ax.grid(True, axis="y", alpha=0.25)
 
-    # (d) Constructive `fp64->fp32` precision gain across real Gen-1 community `.pb` / `.dp` models
+    # (d) fp64->fp32 precision gain across evaluated models (colored by provenance)
     ax = axes[1, 1]
-    fp32_ms = [
-        m
-        for m in models
-        if m.get("fp32_precision_gain_factor") is not None
-        and float(m["fp32_precision_gain_factor"]) > 1.0
-    ]
+    fp32_ms = [m for m in models if m.get("fp32_precision_gain_factor") is not None]
     fp32_ms = sorted(fp32_ms, key=lambda m: float(m["fp32_precision_gain_factor"]), reverse=True)
     xf = np.arange(len(fp32_ms))
     gains = [float(m["fp32_precision_gain_factor"]) for m in fp32_ms]
-    ax.barh(xf, gains, color=C_BLUE, height=0.64, edgecolor=C_DARK, linewidth=0.45)
+    b_cols = [C_AMBER if m["source_group"] == "authors_frozen_toy" else C_BLUE for m in fp32_ms]
+    ax.barh(xf, gains, color=b_cols, height=0.64, edgecolor=C_DARK, linewidth=0.45)
     ax.set_xscale("log")
     ax.set_yticks(xf)
     ax.set_yticklabels(
-        [m["model_id"].replace("LeanDP-Frozen-", "Frozen-") for m in fp32_ms], fontsize=7.1
+        [m["model_id"].replace("LeanDP-Frozen-", "Toy-") for m in fp32_ms], fontsize=7.0
     )
     ax.invert_yaxis()
     for yi, gv in enumerate(gains):
-        ax.text(gv * 1.12, yi, f"{gv:.1f}x", va="center", fontsize=6.9)
-    ax.set_xlim(1.0, max(gains) * 3.2)
-    ax.set_xlabel("Single-precision fp64->fp32 Horner force accuracy gain ($\\times$)")
-    ax.set_title("(d) Community Checkpoints float32 Force Precision Gain")
+        ax.text(gv * 1.12, yi, f"{gv:.1f}×", va="center", fontsize=6.8)
+    ax.set_xlim(1.0, max(gains) * 3.5)
+    ax.legend(
+        handles=[
+            Patch(facecolor=C_AMBER, edgecolor=C_DARK, label="Authors' toy .dp (4)"),
+            Patch(facecolor=C_BLUE, edgecolor=C_DARK, label="External .pb (8)"),
+        ],
+        loc="lower right",
+        framealpha=0.92,
+        fontsize=6.6,
+    )
+    n_comp = int(stats["compressible_with_leandp_count"])
+    ax.set_xlabel("fp64→fp32 Horner max force gain ($\\times$)")
+    ax.set_title(f"(d) fp32 Force Gain ({len(fp32_ms)} of {n_comp} Compressible Evaluated)")
     ax.grid(True, axis="x", alpha=0.25)
 
     _save_fig(fig, out_dir, "v2_fig4_community_corpus_33models")
 
 
 # ---------------------------------------------------------------------------
-# Figure 5: 9-Manifold x 6-Stack Parity, O-H Dissociation & Upstream PRs
+# Figure 5: Boundary Parity, O-H MLIP Cutoff Profile & DPA-4c Mega-Kernel
 # ---------------------------------------------------------------------------
 
 
 def plot_v2_fig5_9manifold_6stack_and_upstream_prs(manifests_dir: Path, out_dir: Path) -> None:
     par = _load_json(manifests_dir, "v2_boundary_6stack_parity.json")
-    up = _load_json(manifests_dir, "v2_upstream_impact_ledger.json")
 
-    fig, axes = plt.subplots(2, 2, figsize=(12.0, 8.3), constrained_layout=True)
+    fig, axes = plt.subplots(2, 2, figsize=(12.2, 8.3), constrained_layout=True)
 
-    # (a) 10,000 random thermal frames (0/9) vs deterministic Boundary Golden Suite v2 (9/9)
+    mk_all = par["dpa4c_cuda_megakernel_cross_stack_parity"]["records"]
+    mk_lbl_map = {
+        "r_eq_rs_inner_splice": "M1\n($r_s$)",
+        "r_eq_rc_outer_cutoff": "M2\n($r_c$)",
+        "equidistant_non_overflow_symmetric": "M3\n(tie)",
+        "s_eq_sext_dual_grid_junction": "M5\n($s_{\\mathrm{ext}}$)",
+        "zero_padded_coincident_dummy_ad": "M6\n(0-pad)",
+        "r_near_rc_rmsnorm_eps_layer": "M7\n(RMS)",
+        "r_eq_contact_clamp_outer": "M8\n(0.8Å)",
+        "r_eq_contact_clamp_inner": "M9\n(inner)",
+    }
+
+    # (a) DPA-4c Neo dpmodel (CPU, post-fix) vs pt2 (RTX 5090) energy parity
     ax = axes[0, 0]
-    cov = par["boundary_coverage_v2_9manifolds"]
-    m_ids = list(cov["random_manifold_hit_counts"].keys())
-    short_m = [
-        "M1: r = r_s (C²\\C³)",
-        "M2: r = r_c (outer)",
-        "M3: tie <= sel (C²)",
-        "M4: tie > sel (C⁻¹)",
-        "M5: s = s_ext (grid)",
-        "M6: 0-pad AD (0*NaN)",
-        "M7: RMSNorm eps knee",
-        "M8: Clamp outer (C⁴)",
-        "M9: Clamp inner core",
-    ]
-    ym = np.arange(len(m_ids))
-    r_cnt = [int(cov["random_manifold_hit_counts"][k]) for k in m_ids]
-    g_cnt = [1 for _ in m_ids]
-    ax.barh(
-        ym - 0.17, r_cnt, height=0.32, color=C_ORANGE, label="10,000 random thermal frames (0/9)"
+    x8 = np.arange(len(mk_all))
+    de_un = [max(float(r["uncomp_dpmodel_vs_pt2_energy_abs_diff_ev"]), 1.0e-12) for r in mk_all]
+    de_lr = [max(float(r["lowrank_dpmodel_vs_pt2_energy_abs_diff_ev"]), 1.0e-12) for r in mk_all]
+    wb = 0.34
+    ax.bar(
+        x8 - wb / 2,
+        de_un,
+        width=wb,
+        color=C_SKY,
+        edgecolor=C_DARK,
+        linewidth=0.45,
+        label="Uncompressed dpmodel vs. pt2",
     )
-    ax.barh(ym + 0.17, g_cnt, height=0.32, color=C_GREEN, label="Boundary Golden Suite v2 (9/9)")
-    ax.set_yticks(ym)
-    ax.set_yticklabels(short_m, fontsize=7.3)
-    ax.invert_yaxis()
-    ax.set_xlim(0.0, 1.35)
-    ax.set_xticks([0, 1])
-    ax.set_xticklabels(["0 (missed)", "1 (hit)"])
-    ax.set_title("(a) Measure-Zero Singular Manifold Coverage (0/9 vs. 9/9)")
-    ax.legend(loc="lower right", framealpha=0.93, fontsize=7.0)
-    ax.grid(True, axis="x", alpha=0.25)
+    ax.bar(
+        x8 + wb / 2,
+        de_lr,
+        width=wb,
+        color=C_BLUE,
+        edgecolor=C_DARK,
+        linewidth=0.45,
+        label="Low-rank dpmodel vs. pt2",
+    )
+    ax.set_yscale("log")
+    ax.set_xticks(x8)
+    ax.set_xticklabels(
+        [mk_lbl_map.get(r["manifold_id"], r["manifold_id"]) for r in mk_all], fontsize=7.0
+    )
+    max_de = max(max(de_un), max(de_lr))
+    ax.set_ylim(1.0e-8, 1.0e-3)
+    ax.set_ylabel("$|E_{\\mathrm{dpmodel}} - E_{\\mathrm{pt2}}|$ (eV)")
+    ax.set_title(f"(a) DPA-4c Neo dpmodel vs. pt2 Energy Parity (max {max_de:.1e} eV)")
+    ax.grid(True, axis="y", alpha=0.25)
+    ax.legend(loc="upper left", framealpha=0.92)
 
-    # (b) 9-Manifold x 6-Stack log10 force parity heatmap
+    # (b) 9-Manifold x 6-Stack log10 force parity heatmap (se_e2_a)
     ax = axes[0, 1]
     ax.spines["top"].set_visible(True)
     ax.spines["right"].set_visible(True)
@@ -824,29 +928,36 @@ def plot_v2_fig5_9manifold_6stack_and_upstream_prs(manifests_dir: Path, out_dir:
         for si, st in enumerate(stacks):
             fd = float(rec["stack_diffs"][st]["max_force_diff_ev_ang"])
             mat[ri, si] = np.log10(max(fd, 1.0e-16))
-    im = ax.imshow(mat, aspect="auto", cmap="viridis", vmin=-16.0, vmax=-1.0)
+    im = ax.imshow(mat, aspect="auto", cmap="viridis", vmin=-16.0, vmax=-5.0)
+    for ri in range(len(recs)):
+        for si in range(len(stacks)):
+            if mat[ri, si] > -12.0:
+                ax.text(
+                    si,
+                    ri,
+                    f"{mat[ri, si]:.1f}",
+                    ha="center",
+                    va="center",
+                    fontsize=6.2,
+                    color="black" if mat[ri, si] > -8.5 else "white",
+                )
     ax.set_xticks(np.arange(len(stacks)))
-    ax.set_xticklabels(stack_lbls, fontsize=7.2)
+    ax.set_xticklabels(stack_lbls, fontsize=7.1)
     ax.set_yticks(np.arange(len(recs)))
-    ax.set_yticklabels([f"M{i + 1}" for i in range(len(recs))], fontsize=7.4)
+    ax.set_yticklabels([f"M{i + 1}" for i in range(len(recs))], fontsize=7.3)
     cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
-    cbar.set_label("$\\log_{10} \\Delta F_{\\max}$ vs. dpmodel (eV/Å)", fontsize=7.6)
-    ax.set_title("(b) 9-Manifold × 6-Stack Force Alignment Matrix")
+    cbar.set_label("$\\log_{10} \\Delta F_{\\max}$ vs. dpmodel (eV/Å)", fontsize=7.5)
+    ax.set_title("(b) se_e2_a 9-Manifold × 6-Stack Force Alignment")
 
-    # (c) System 3A: Ab initio O-H bond dissociation across r_c = 6.0 A
+    # (c) MLIP O-H bond cutoff-transit force profile (NOT ab initio DFT)
     ax = axes[1, 0]
     scans = par["system3_ab_initio_cutoff_dissociation_and_ts_modes"]["oh_dissociation_scans"]
     plot_specs = [
-        (
-            "dpa4_neo_v1_5_edge_norm_true",
-            "DPA-4 Neo (edge_norm=True, RMSNorm hump)",
-            C_ORANGE,
-            "-",
-        ),
+        ("dpa4_neo_v1_5_edge_norm_true", "DPA-4 Neo (edge_norm=True)", C_ORANGE, "-"),
         ("dpa4_beta_v1_0", "DPA-4 Beta v1.0", C_AMBER, "-."),
-        ("dpa4_neo_v1_5_edge_norm_false", "DPA-4 Neo (edge_norm=False, smooth)", C_SKY, "-"),
+        ("dpa4_neo_v1_5_edge_norm_false", "DPA-4 Neo (edge_norm=False)", C_SKY, "-"),
         ("dpa4c_neo_uncomp_pt2", "DPA-4c Neo uncomp .pt2", C_BLUE, "-"),
-        ("dpa4c_neo_leandp_lowrank_0p025_pt2", "DPA-4c Neo LeanDP low-rank .pt2", C_GREEN, "--"),
+        ("dpa4c_neo_leandp_lowrank_0p025_pt2", "DPA-4c Neo low-rank 0.025 Å .pt2", C_GREEN, "--"),
     ]
     for sk, slbl, scol, sls in plot_specs:
         if sk in scans:
@@ -855,94 +966,59 @@ def plot_v2_fig5_9manifold_6stack_and_upstream_prs(manifests_dir: Path, out_dir:
             mask = rr >= 5.55
             ax.plot(rr[mask], ff[mask], color=scol, linestyle=sls, label=slbl)
     ax.axvline(6.0, color=C_GRAY, linestyle=":", linewidth=1.0, label="$r_c = 6.0$ Å")
-    ax.set_title("(c) Ab Initio O–H Cutoff-Transit Force Profile ($r \\to r_c$)")
+    ax.set_title("(c) MLIP O–H Cutoff-Transit Force Profile ($r \\to r_c$)")
     ax.set_xlabel("O–H separation $r$ (Å)")
     ax.set_ylabel("Radial force $F_r(r)$ (eV/Å)")
     ax.grid(True, alpha=0.25)
-    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.7)
+    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.5)
 
-    # (d) DPA-4c CUDA Mega-Kernel LAMMPS alignment & Upstream PR / Patch impact summary
+    # (d) DPA-4c CUDA Mega-Kernel LAMMPS alignment (INCLUDES M9 with r < r_min callout)
     ax = axes[1, 1]
     red_f = float(par["dpa4c_cuda_megakernel_cross_stack_parity"]["active_table_reduction_factor"])
-    mk_all = par["dpa4c_cuda_megakernel_cross_stack_parity"]["records"]
-    mk_recs = [r for r in mk_all if r["manifold_id"] != "r_eq_contact_clamp_inner"]
-    mk_lbl_map = {
-        "r_eq_rs_inner_splice": "M1\n(r_s)",
-        "r_eq_rc_outer_cutoff": "M2\n(r_c)",
-        "equidistant_non_overflow_symmetric": "M3\n(tie)",
-        "s_eq_sext_dual_grid_junction": "M5\n(s_ext)",
-        "zero_padded_coincident_dummy_ad": "M6\n(0-pad)",
-        "r_near_rc_rmsnorm_eps_layer": "M7\n(RMS)",
-        "r_eq_contact_clamp_outer": "M8\n(0.8Å)",
-    }
-    xmk = np.arange(len(mk_recs))
+    xmk = np.arange(len(mk_all))
     err_un_vs_lmp = [
-        max(float(r["uncomp_pt2_vs_lammps_force_diff_ev_ang"]), 1.0e-16) for r in mk_recs
+        max(float(r["uncomp_pt2_vs_lammps_force_diff_ev_ang"]), 1.0e-16) for r in mk_all
     ]
     err_pt2_vs_lmp = [
-        max(float(r["lowrank_pt2_vs_lammps_force_diff_ev_ang"]), 1.0e-16) for r in mk_recs
+        max(float(r["lowrank_pt2_vs_lammps_force_diff_ev_ang"]), 1.0e-16) for r in mk_all
     ]
     err_lr_vs_un = [
-        max(float(r["lowrank_vs_uncomp_lammps_force_err_ev_ang"]), 1.0e-16) for r in mk_recs
+        max(float(r["lowrank_vs_uncomp_lammps_force_err_ev_ang"]), 1.0e-16) for r in mk_all
     ]
     wb = 0.26
-    ax.bar(
-        xmk - wb,
-        err_un_vs_lmp,
-        width=wb,
-        color=C_SKY,
-        label="Uncomp .pt2 vs. native LAMMPS C++",
-    )
-    ax.bar(
-        xmk,
-        err_pt2_vs_lmp,
-        width=wb,
-        color=C_BLUE,
-        label="Low-rank .pt2 vs. LAMMPS Mega-Kernel",
-    )
+    ax.bar(xmk - wb, err_un_vs_lmp, width=wb, color=C_SKY, label="Uncomp .pt2 vs. LAMMPS")
+    ax.bar(xmk, err_pt2_vs_lmp, width=wb, color=C_BLUE, label="Low-rank .pt2 vs. LAMMPS")
     ax.bar(
         xmk + wb,
         err_lr_vs_un,
         width=wb,
         color=C_GREEN,
-        label=f"Low-rank vs. uncomp ({red_f:.1f}x smaller table)",
+        label=f"Low-rank vs. uncomp ({red_f:.1f}× smaller)",
     )
-    ax.axhline(0.035, color=C_GRAY, linestyle="--", linewidth=0.9)
+    ax.axhline(0.035, color=C_GRAY, linestyle="--", linewidth=0.9, label="35 meV/Å reference")
+    ax.axvspan(
+        len(mk_all) - 2.5,
+        len(mk_all) - 0.5,
+        color=C_ORANGE,
+        alpha=0.08,
+        label="$r < r_{\\min} = 0.90$ Å (M8–M9)",
+    )
     ax.set_yscale("log")
     ax.set_xticks(xmk)
-    ax.set_xticklabels([mk_lbl_map.get(r["manifold_id"], r["manifold_id"]) for r in mk_recs])
-    pr_nums = [f"#{e['pr_number']}" for e in up["entries"] if e.get("pr_number")]
-    n_prs = len(pr_nums)
-    n_staged = len(up["entries"]) - n_prs
-    staged_lbl = "patch" if n_staged == 1 else "patches"
-    ax.text(
-        0.03,
-        0.81,
-        (
-            f"Upstream deepmd-kit impact:\n"
-            f"{n_prs} open PRs ({', '.join(pr_nums)})\n"
-            f"+ {n_staged} stacked fp32 {staged_lbl}"
-        ),
-        transform=ax.transAxes,
-        fontsize=7.1,
-        bbox={
-            "boxstyle": "round,pad=0.26",
-            "facecolor": "#F4FBF7",
-            "edgecolor": C_GREEN,
-            "alpha": 0.93,
-        },
+    ax.set_xticklabels(
+        [mk_lbl_map.get(r["manifold_id"], r["manifold_id"]) for r in mk_all], fontsize=6.9
     )
-    ax.set_ylim(3.0e-17, 15.0)
+    ax.set_ylim(3.0e-17, 2.0e5)
     ax.set_ylabel("Max 3D force difference (eV/Å)")
-    ax.set_title("(d) DPA-4c Low-Rank Mega-Kernel LAMMPS Parity & PRs")
+    ax.set_title("(d) DPA-4c Neo Low-Rank Mega-Kernel LAMMPS Parity")
     ax.grid(True, axis="y", alpha=0.25)
-    ax.legend(loc="center right", bbox_to_anchor=(0.99, 0.43), framealpha=0.92, fontsize=6.7)
+    ax.legend(loc="upper left", ncol=2, framealpha=0.93, fontsize=6.0)
 
     _save_fig(fig, out_dir, "v2_fig5_9manifold_6stack_and_upstream_prs")
 
 
 # ---------------------------------------------------------------------------
-# Figure 6: RTX 5090 >=1.00 ns Native LAMMPS Production MD Observables
+# Figure 6: RTX 5090 1.00 ns Native LAMMPS Production MD Observables
 # ---------------------------------------------------------------------------
 
 
@@ -952,68 +1028,64 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
     s1b = lmp["system1b_water_dpa4c_lowrank_megakernel_unlock_1ns"]
     s2 = lmp["system2_li3ycl6_superionic_sel_overflow_and_fp32_1ns"]
 
-    fig, axes = plt.subplots(2, 2, figsize=(12.0, 8.4), constrained_layout=True)
+    fig, axes = plt.subplots(2, 2, figsize=(12.2, 8.4), constrained_layout=True)
 
-    # (a) System 1A: 1.00 ns 300 K SCAN-DFT Water NVE conservation
+    # (a) System 1A: 1.00 ns 300 K SCAN-DFT Water NVE conservation (stride0 = 0.001)
     ax = axes[0, 0]
     for key, lbl, col, ls in (
         ("fp64_uncompressed", "Uncompressed fp64 ref.", C_BLUE, "-"),
-        ("stock_fp32_compress", "Stock fp32 dp compress ($h=0.001$)", C_ORANGE, "-"),
-        ("leandp_fp64_to_fp32_horner", "LeanDP fp64->fp32 Horner (pure fp32)", C_GREEN, "--"),
+        ("stock_fp32_compress", "Stock fp32 ($s_0=0.001$, non-default)", C_ORANGE, "-"),
+        ("leandp_fp64_to_fp32_horner", "fp64→fp32 Horner ($s_0=0.001$, fp32)", C_GREEN, "--"),
     ):
         nve_d = s1a[key]["nve"]
         t_ns = np.asarray(nve_d["time_ps_trace"]) / 1000.0
         et_mev = np.asarray(nve_d["etotal_mev_shift_trace"])
         dr = float(nve_d["nve_drift_mev_atom_ns"])
-        ax.plot(t_ns, et_mev, color=col, linestyle=ls, label=f"{lbl} ({dr:+.4f} meV/atom/ns)")
+        ax.plot(t_ns, et_mev, color=col, linestyle=ls, label=f"{lbl} ({dr:+.4f} meV/(atom·ns))")
     dr_st = abs(float(s1a["stock_fp32_compress"]["nve"]["nve_drift_mev_atom_ns"]))
     dr_ln = max(abs(float(s1a["leandp_fp64_to_fp32_horner"]["nve"]["nve_drift_mev_atom_ns"])), 1e-9)
+    t_st = float(s1a["stock_fp32_compress"]["nve"]["mean_temp_k"])
+    t_ln = float(s1a["leandp_fp64_to_fp32_horner"]["nve"]["mean_temp_k"])
     ax.text(
-        0.52,
+        0.48,
         0.16,
         (
-            f"{dr_st / dr_ln:,.0f}x lower NVE drift in pure fp32\n"
-            f"(Stock heats to {s1a['stock_fp32_compress']['nve']['mean_temp_k']:.1f} K vs. "
-            f"{s1a['leandp_fp64_to_fp32_horner']['nve']['mean_temp_k']:.1f} K)"
+            f"{dr_st / dr_ln:,.0f}× lower drift at $s_0=0.001$\n"
+            f"(mean $T$: {t_st:.1f} K vs. {t_ln:.1f} K)"
         ),
         transform=ax.transAxes,
-        fontsize=7.2,
+        fontsize=6.9,
         bbox={
-            "boxstyle": "round,pad=0.28",
+            "boxstyle": "round,pad=0.26",
             "facecolor": "#F4FBF7",
             "edgecolor": C_GREEN,
             "alpha": 0.93,
         },
     )
-    ax.set_title("(a) 1.00 ns SCAN-DFT Liquid Water NVE Conservation (RTX 5090)")
+    ax.set_title("(a) 1.00 ns SCAN Water NVE ($s_0=0.001$, 161 MB table)")
     ax.set_xlabel("LAMMPS simulation time $t$ (ns)")
     ax.set_ylabel("$\\Delta E_{\\mathrm{tot}}(t)$ (meV/atom)")
     ax.grid(True, alpha=0.25)
-    ax.legend(loc="upper left", framealpha=0.93, fontsize=6.9)
+    ax.legend(loc="upper left", framealpha=0.93, fontsize=6.5)
 
-    # (b) 1.00 ns Liquid Water RDF g_OO(r) preservation (SCAN fp32 + DPA4C low-rank)
+    # (b) 1.00 ns Liquid Water RDF g_OO(r) & single-trajectory D_H2O
     ax = axes[0, 1]
     r_w = np.asarray(s1a["fp64_uncompressed"]["rdf"]["r_ang"])
-    ax.plot(
-        r_w,
-        s1a["fp64_uncompressed"]["rdf"]["g_oo"],
-        color=C_BLUE,
-        label="SCAN fp64 ref. $g_{\\mathrm{OO}}(r)$",
-    )
+    ax.plot(r_w, s1a["fp64_uncompressed"]["rdf"]["g_oo"], color=C_BLUE, label="SCAN fp64 ref.")
     ax.plot(
         r_w,
         s1a["stock_fp32_compress"]["rdf"]["g_oo"],
         "-.",
         color=C_ORANGE,
         linewidth=1.3,
-        label="SCAN Stock fp32 (melted peak)",
+        label="SCAN stock fp32 (heated)",
     )
     ax.plot(
         r_w,
         s1a["leandp_fp64_to_fp32_horner"]["rdf"]["g_oo"],
         "--",
         color=C_GREEN,
-        label="SCAN LeanDP fp32 $g_{\\mathrm{OO}}(r)$",
+        label="SCAN fp64→fp32 Horner",
     )
     r_d = np.asarray(s1b["stock_0p002_pt2_lowrank_empty"]["rdf"]["r_ang"])
     ax.plot(
@@ -1028,22 +1100,22 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
         ":",
         color=C_PURPLE,
         linewidth=2.0,
-        label="DPA4C-Neo LeanDP low-rank (+1.5)",
+        label="DPA4C-Neo low-rank 0.025 Å (+1.5)",
     )
     d_fp64 = float(s1a["fp64_uncompressed"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"])
     d_st32 = float(s1a["stock_fp32_compress"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"])
     d_ln32 = float(s1a["leandp_fp64_to_fp32_horner"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"])
     ax.text(
-        0.34,
-        0.06,
+        0.30,
+        0.05,
         (
-            f"$D_{{\\mathrm{{H_2O}}}}$ ($10^{{-5}}$ cm²/s): fp64 {d_fp64:.2f} | "
-            f"LeanDP {d_ln32:.2f} | Stock {d_st32:.2f}"
+            f"Single-traj. $D$ ($10^{{-5}}$ cm²/s, 64 H₂O, no CI):\n"
+            f"fp64 {d_fp64:.2f} | Horner {d_ln32:.2f} | stock {d_st32:.2f}"
         ),
         transform=ax.transAxes,
-        fontsize=6.9,
+        fontsize=6.5,
         bbox={
-            "boxstyle": "round,pad=0.26",
+            "boxstyle": "round,pad=0.25",
             "facecolor": "#F4F8FB",
             "edgecolor": C_BLUE,
             "alpha": 0.92,
@@ -1051,23 +1123,25 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
     )
     ax.set_xlim(1.5, 6.0)
     ax.set_ylim(-0.15, 4.95)
-    ax.set_title("(b) 1.00 ns Liquid Water Structure $g_{\\mathrm{OO}}(r)$ & Self-Diffusion")
+    ax.set_title("(b) 1.00 ns Liquid Water $g_{\\mathrm{OO}}(r)$ & Self-Diffusion")
     ax.set_xlabel("Pair distance $r$ (Å)")
     ax.set_ylabel("Radial distribution $g_{\\mathrm{OO}}(r)$")
     ax.grid(True, alpha=0.25)
-    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.6)
+    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.4)
 
-    # (c) System 1B & 1A RTX 5090 native LAMMPS throughput (`ns/day`)
+    # (c) RTX 5090 native LAMMPS throughput (ns/day) — INCLUDES SCAN stock fp32 bar
     ax = axes[1, 0]
     cats = [
-        "SCAN Water\nfp64 uncomp",
-        "SCAN Water\nLeanDP fp32",
+        "SCAN\nfp64 uncomp",
+        "SCAN\nstock fp32",
+        "SCAN\nHorner fp32",
         "DPA4C-Neo\nuncomp .pt2",
-        "DPA4C-Neo\nstock 0.002 Å",
-        "DPA4C-Neo\nLeanDP low-rank",
+        "DPA4C-Neo\nstock 0.002",
+        "DPA4C-Neo\nlow-rank",
     ]
     ns_192 = [
         float(s1a["fp64_uncompressed"]["nve"]["ns_per_day"]),
+        float(s1a["stock_fp32_compress"]["nve"]["ns_per_day"]),
         float(s1a["leandp_fp64_to_fp32_horner"]["nve"]["ns_per_day"]),
         float(s1b["uncompressed_pt2"]["nve"]["ns_per_day"]),
         float(s1b["stock_0p002_pt2_lowrank_empty"]["nve"]["ns_per_day"]),
@@ -1075,53 +1149,54 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
     ]
     ns_1536 = [
         float(s1a["fp64_uncompressed"]["throughput_1536_atoms_ns_per_day"]),
+        float(s1a["stock_fp32_compress"]["throughput_1536_atoms_ns_per_day"]),
         float(s1a["leandp_fp64_to_fp32_horner"]["throughput_1536_atoms_ns_per_day"]),
         float(s1b["uncompressed_pt2"]["throughput_1536_atoms_ns_per_day"]),
         float(s1b["stock_0p002_pt2_lowrank_empty"]["throughput_1536_atoms_ns_per_day"]),
         float(s1b["leandp_sobolev_lowrank_0p025_pt2"]["throughput_1536_atoms_ns_per_day"]),
     ]
     xt = np.arange(len(cats))
-    wb = 0.34
+    wb = 0.35
     ax.bar(xt - wb / 2, ns_192, width=wb, color=C_SKY, label="192 atoms (64 H₂O)")
     ax.bar(xt + wb / 2, ns_1536, width=wb, color=C_GREEN, label="1,536 atoms (512 H₂O)")
     ax.set_yscale("log")
     ax.set_xticks(xt)
-    ax.set_xticklabels(cats, fontsize=7.1)
+    ax.set_xticklabels(cats, fontsize=6.7)
     for xi, (v192, v1536) in enumerate(zip(ns_192, ns_1536, strict=True)):
-        ax.text(xi - wb / 2, v192 * 1.14, f"{v192:.1f}", ha="center", fontsize=6.4, color=C_DARK)
-        ax.text(xi + wb / 2, v1536 * 1.14, f"{v1536:.1f}", ha="center", fontsize=6.4, color=C_DARK)
-    sp_fp32 = ns_1536[1] / max(ns_1536[0], 1.0e-9)
+        ax.text(xi - wb / 2, v192 * 1.14, f"{v192:.1f}", ha="center", fontsize=6.1, color=C_DARK)
+        ax.text(xi + wb / 2, v1536 * 1.14, f"{v1536:.1f}", ha="center", fontsize=6.1, color=C_DARK)
+    sp_fp32 = ns_1536[2] / max(ns_1536[0], 1.0e-9)
+    neo_ratio = (ns_1536[5] / ns_1536[4] - 1.0) * 100.0
     ax.text(
-        0.03,
-        0.82,
-        f"512-H₂O fp32 speedup: {sp_fp32:.2f}x\nDPA4C-Neo table: 19.4x smaller",
+        0.02,
+        0.80,
+        (
+            f"SCAN 512-H₂O fp32 vs fp64: {sp_fp32:.2f}×\n"
+            f"(stock fp32 matches Horner fp32)\n"
+            f"Neo 512-H₂O vs stock: {neo_ratio:+.1f}%"
+        ),
         transform=ax.transAxes,
-        fontsize=7.0,
+        fontsize=6.4,
         bbox={
-            "boxstyle": "round,pad=0.26",
+            "boxstyle": "round,pad=0.24",
             "facecolor": "#F4FBF7",
             "edgecolor": C_GREEN,
             "alpha": 0.92,
         },
     )
-    ax.set_ylim(min(v for v in ns_1536 if v > 0) * 0.45, max(ns_192) * 3.8)
+    ax.set_ylim(min(v for v in ns_1536 if v > 0) * 0.45, max(ns_192) * 4.5)
     ax.set_ylabel("Native LAMMPS C++/CUDA throughput (ns/day)")
     ax.set_title("(c) RTX 5090 Production MD Throughput (ns/day)")
     ax.grid(True, axis="y", alpha=0.25)
-    ax.legend(loc="upper right", framealpha=0.92, fontsize=7.0)
+    ax.legend(loc="upper right", framealpha=0.92, fontsize=6.7)
 
-    # (d) System 2: 700 K Superionic Li3YCl6 1.00 ns Li+ MSD & NVE drift
+    # (d) System 2: 700 K Superionic Li3YCl6 1.00 ns Li+ MSD (published sel=25 vs safe sel=50;
+    # excludes confounded unrescaled sel=22 twin)
     ax = axes[1, 1]
     tr_s2 = s2["trajectories_1ns_700k"]
     for t_key, lbl, col, ls in (
-        ("published_lyc1_pure_pb_sel25", "Published LYC1_pure.pb (sel=25)", C_SKY, "-."),
-        (
-            "overflow_corrupted_sel22",
-            "Overflow sel=22 ($n_{\\mathrm{Cl}}>22$ $C^{-1}$)",
-            C_ORANGE,
-            "-",
-        ),
-        ("leandp_safe_sel50_fp32_horner", "LeanDP safe sel=50 + fp32 Horner", C_GREEN, "-"),
+        ("published_lyc1_pure_pb_sel25", "Published LYC1_pure.pb* (sel=25)", C_ORANGE, "-."),
+        ("leandp_safe_sel50_fp32_horner", "Safe sel=50 + fp32 Horner twin", C_GREEN, "-"),
     ):
         md = tr_s2[t_key]["li_self_diffusion"]
         dr = float(tr_s2[t_key]["nve"]["nve_drift_mev_atom_ns"])
@@ -1134,18 +1209,31 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
             linestyle=ls,
             label=(
                 f"{lbl}\n($D_{{\\mathrm{{Li}}}}={d_li:.2f}$, "
-                f"drift {dr:+.2f} meV/ns, ovf {ovf:.0f}%)"
+                f"drift {dr:+.2f} meV/(atom·ns), ovf {ovf:.0f}%)"
             ),
         )
-    ax.set_yscale("symlog", linthresh=10.0)
-    ax.set_ylim(0.0, 3.5e5)
-    ax.set_title(
-        "(d) 1.00 ns 700 K Superionic $\\mathrm{Li_3YCl_6}$ $\\mathrm{Li}^+$ MSD & Overflow"
+    ax.text(
+        0.43,
+        0.04,
+        (
+            "*Rehydrated .pth had 13.7 meV/Å force diff (see text).\n"
+            "Unrescaled sel=22 twin excluded (5.17× D bias)."
+        ),
+        transform=ax.transAxes,
+        fontsize=6.3,
+        bbox={
+            "boxstyle": "round,pad=0.22",
+            "facecolor": "#FFF7F2",
+            "edgecolor": C_ORANGE,
+            "alpha": 0.90,
+        },
     )
+    ax.set_ylim(0.0, 750.0)
+    ax.set_title("(d) 1.00 ns 700 K $\\mathrm{Li_3YCl_6}$ $\\mathrm{Li}^+$ MSD (240 atoms)")
     ax.set_xlabel("LAMMPS simulation time $t$ (ns)")
     ax.set_ylabel("Unwrapped $\\mathrm{Li}^+$ MSD $\\langle |\\Delta \\mathbf{r}|^2 \\rangle$ (Å²)")
-    ax.grid(True, which="both", alpha=0.25)
-    ax.legend(loc="lower right", framealpha=0.93, fontsize=6.6)
+    ax.grid(True, alpha=0.25)
+    ax.legend(loc="upper left", framealpha=0.93, fontsize=6.5)
 
     _save_fig(fig, out_dir, "v2_fig6_rtx5090_1ns_lammps_observables")
 
@@ -1157,7 +1245,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--figures", type=int, nargs="+", default=[1, 2, 3, 4, 5, 6])
     args = parser.parse_args(argv)
 
-    _apply_ncs_style()
+    _apply_style()
     dispatch = {
         1: plot_v2_fig1_controlled_approx_overview,
         2: plot_v2_fig2_smoothness_and_dpa4_rmsnorm,

@@ -1,73 +1,80 @@
-# `LeanDP` v2.0：面向生产级深度学习原子间势函数（`DeePMD-kit` v3.2.1）的形式化误差总账、算力解锁与多栈验证架构方案（Design RFC）
+# `LeanDP` v2.0：面向生产级深度学习原子间势函数（`DeePMD-kit` v3.2.1）的形式化数学契约、误差包络与多栈审计架构方案（Design RFC）
 
-> **目标验证底座**：`deepmodeling/deepmd-kit` `v3.2.1`（`deepmd.dpmodel`、`BaseTabulate` / `tabulate_fusion`、`deepmd.pt_expt.descriptor.dpa4*` 及 PyTorch `.pth` / AOTInductor `.pt2` / JAX / TensorFlow `.pb` / 原生 C++/CUDA LAMMPS 六大执行栈）  
+> **目标验证底座**：`deepmodeling/deepmd-kit` `v3.2.1`（`deepmd.dpmodel`、`BaseTabulate` / `DPTabulate`、`deepmd.dpmodel.descriptor.dpa4*` / `pt_expt` 及 PyTorch `.pth` / AOTInductor `.pt2` / JAX / TensorFlow `.pb` / 原生 C++/CUDA LAMMPS 六大执行栈）  
 > **形式化与二进区间底座**：`leanprover/lean4:v4.36.0` · `Mathlib4` (`v4.36.0`) · `LeanCert` (`fe6aa4903b16e9b27209deac8a64302abd62e030`)  
-> **全量可追溯索引**：35 条机器校验命题与测试映射见 [`docs/REFERENCES.md`](REFERENCES.md)（由 [`Tests/ReferenceCheck.lean`](../Tests/ReferenceCheck.lean) 与 [`Tests/AxiomAudit.lean`](../Tests/AxiomAudit.lean) 强制守护）
+> **全量可追溯索引**：32 条内核校验 `theorem`/`lemma` 与 3 条可执行 `def`（`CERT-11`、`CERT-17`、`EXE-01`）见 [`docs/REFERENCES.md`](REFERENCES.md)（由 [`Tests/ReferenceCheck.lean`](../Tests/ReferenceCheck.lean) 与 [`Tests/AxiomAudit.lean`](../Tests/AxiomAudit.lean) 守护）
 
 | 属性 | 内容 |
 | --- | --- |
-| **文档版本与状态** | `v2.0` · 2026-12-13（完成 P0+P1 TCB 硬化、四代架构扩展、双构造性算力解锁与 6 栈闭环） |
-| **三层核心模块** | `LeanDP-Spec`（8 模块连续公理层）、`LeanDP-Cert`（12 模块二进误差认证与解锁层 + `leandp-cert`）、`LeanDP-Bridge`（跨格式审计、9 零测度边界合成与 LAMMPS 驱动层） |
-| **核心覆盖算子** | Gen-1 (`se_e2_a`, `se_r`, `se_e3`) · Gen-2 (`dpa1`, `dpa2`) · Gen-3 (`dpa3`) · Gen-4 (`dpa4`, `dpa4c` `C3CutoffEnvelope`, `ContactClamp`, `RMSNorm`, `SwiGLU`, Bessel RBF, `build_low_rank_table`) |
+| **文档版本与状态** | `v2.0` · 2026-12-18（反映 Phase 2 健全性修复与诚实 TCB 边界） |
+| **三层核心模块** | `LeanDP-Spec`（8 模块连续公理层）、`LeanDP-Cert`（12 模块二进误差引理与可执行认证驱动 + `Main.lean` / `leandp-cert`）、`LeanDP-Bridge`（跨格式审计、9 零测度边界合成与 LAMMPS 驱动层） |
+| **核心覆盖算子** | Gen-1 (`se_e2_a`，`se_r` 仅在认证驱动中有缩放处理而无独立 `Spec` 模块) · Gen-2 (`dpa1` 一维标量门控注意力、`dpa2` 审计) · Gen-3 (`dpa3` 审计) · Gen-4 (`dpa4`/`dpa4c` `C3CutoffEnvelope`、`ContactClamp`、无权重级联 `RMSNorm`、`SwiGLU`、Bessel/Gaussian RBF、`build_low_rank_table`) |
 
 ---
 
-## 1. 核心科学原则：受控物理近似与多算子形式化误差总账
+## 1. 核心科学定位：形式化高杠杆数学契约与误差包络
 
-分子动力学（MD）并非符号代数恒等式检验，而是由 DFT 泛函近似、MLIP 统计拟合误差（$20\text{--}50\ \mathrm{meV/\AA}$）、有限时间步辛积分、空间截断、IEEE-754 浮点舍入、五次埃尔米特样条与低秩奇异值分解共同构成的**受控近似体系**。`LeanDP` v2.0 确立以下两条基本设计公理：
+分子动力学（MD）是一条由 DFT 交换关联泛函、MLIP 统计拟合误差、有限步长辛积分、空间截断、IEEE-754 浮点舍入、五次样条查表与低秩投影构成的**受控近似体系**。`LeanDP` 的目标**不是**逐行形式化验证 C++/CUDA 内核源码，也**不是**用形式化方法消除 MLIP 相对 DFT 的认识论拟合误差，而是把形式化证明集中在最具杠杆价值的**数学契约（contracts）与近似误差包络（approximation envelopes）**上：
 
-1. **几何正则性与统计近似幅值的严格正交分离**：只要离散势能算子在 $\mathbb{R}^{3N}$ 上保持 $C^2$ 光滑性、$E(3)$ 正交平移对称与同种原子置换不变性，Velocity–Verlet 积分器即具备精确影子哈密顿量 $\tilde{H} = H + O(\Delta t^2)$；反之，跨边界 $C^{-1}/C^0/C^1$ 奇点或高曲率边界层会在长时动力学中持续注入非保守功 $\delta W \neq 0$。
-2. **以定量误差总账取代防御性布尔禁令（Constructive Formalism）**：将形式化证明延伸至有限精度差商、霍纳（Horner）局部坐标求值与光滑线性子空间投影，消除原版代码因缺乏误差上界而设置的过度防御门槛，在**零 C++/CUDA 内核源码改动**前提下解锁：
-   - **`DPA-4c` 低秩折叠 CUDA Mega-Kernel**（由官方预训练模型 `0/3` 激活提升至 `3/3` `100%` 激活，3D 力误差降低 `40.1×–97.0×`，GPU 活跃查表体积缩小 `19.4×–47.2×` 驻留 L1/L2 缓存）；
-   - **`BaseTabulate` 离线 `fp64->fp32` 霍纳合成与 `resnet_dt=True` 压缩解禁**（消除十年单精度 U 型差商底噪，纯 `float32` 运行时力精度提升达 `1,327.0×`（192 原子 SCAN 液态水达 `2,480.2×`），过渡态简正模误差降低 `217×`，对应上游 `PR #6227`）。
+1. **几何正则性与统计拟合误差的正交分离**：当离散势能算子在 $\mathbb{R}^{3N}$ 上保持保守性、$E(3)$ 对称与同种原子置换不变性时，Velocity–Verlet 积分器具备修改影子哈密顿量；反之，跨边界 $C^{-1}/C^0/C^1$ 奇点（`sel` 排序溢出、非整除双步长拼接、`exp_sw` 截断跳变或单精度差商噪声）会在长时动力学中引入非保守功 $\delta W \neq 0$。
+2. **以显式误差分析与可复现补丁替代保守启发式**：在形式化过程中暴露隐含前置条件与边界缺陷，转化为针对上游 `deepmodeling/deepmd-kit` 的补丁（`PR #6226`、`#6227`、`#6254`、`#6255` 及本地暂存 `Patch 0005`）：
+   - **离线 `fp64->fp32` 霍纳合成与 `resnet_dt=True` 导数传播**（`CERT-14` vs `CERT-16`，`PR #6227` + `Patch 0005`）：将五次埃尔米特差商的 `float64` 离线合成与 `float32` 运行时 Horner 查表解耦，消除细步长下的 $\frac{15}{4}\frac{\epsilon_{32} M_0}{h}$ 截断放大；并修复 `DPTabulate` 遗漏 `NativeLayer.idt` 导数的问题。
+   - **`DPA-4c` 物理域 $C^3$-Sobolev 低秩径向表**（`CERT-15`，`PR #6255`）：用物理域 $[r_{\min}, r_c]$ `C3CutoffEnvelope` 加权 Sobolev-$H^1$ SVD 替代原版无权重 $[0, r_c]$ SVD，激活原版中在 `DPA4C-OMol25-100M`（`Neo`/`Air`/`Plus`）上 `0/3` 未触发的 rank-32 低秩折叠 CUDA Mega-Kernel 路径。该方案本质上是**查表显存与力精度之间的权衡**（具体数值与 1,536 原子吞吐表现见 `manifests/v2_dpa4c_cert_and_lowrank.json` 与 `docs/benchmark-report.md`）。
 
 ---
 
-## 2. 三层架构与形式化命题体系（20 模块，$\le 1,200$ LOC/模块硬上限）
+## 2. 三层架构与形式化命题体系（20 库模块，$\le 1,200$ LOC/模块硬上限）
 
 ```mermaid
 flowchart TD
     Models["跨四代真实模型 (.dp / .pb / .pth / .pt / .pt2)"] --> Bridge["Layer 3: LeanDP-Bridge (src/leandp/)"]
-    Spec["Layer 1: LeanDP-Spec (8 Lean 4 模块, SPEC-01..16)"] --> Cert["Layer 2: LeanDP-Cert & leandp-cert (12 模块 + Main.lean, CERT-01..18)"]
+    Spec["Layer 1: LeanDP-Spec (8 Lean 4 模块, 16 条定理)"] --> Cert["Layer 2: LeanDP-Cert & leandp-cert (12 模块 + Main.lean, 16 条定理 + 3 条可执行 def)"]
     Cert --> Bridge
-    Bridge --> UnlockA["突破 A: DPA-4c 物理域 C³-Sobolev 低秩 Mega-Kernel"]
-    Bridge --> UnlockB["突破 B: 离线 fp64→fp32 Horner 查表 & resnet_dt 解禁"]
-    Bridge --> Golden9["Boundary Golden Suite v2 (9 类勒贝格零测度奇异流形)"]
-    UnlockA & UnlockB & Golden9 --> SixStacks["6 大生产执行栈 & RTX 5090 >=1.00 ns 原生 LAMMPS 验证"]
+    Bridge --> UnlockA["DPA-4c 物理域 C³-Sobolev 低秩表 (PR #6255)"]
+    Bridge --> UnlockB["离线 fp64→fp32 Horner 查表 & resnet_dt (PR #6227 / Patch 0005)"]
+    Bridge --> Golden9["Boundary Golden Suite v2 (9 类零测度奇异流形)"]
+    UnlockA & UnlockB & Golden9 --> SixStacks["6 执行栈对齐 & RTX 5090 1.00 ns 原生 LAMMPS 实证"]
 ```
 
-### 2.1 第一层：`LeanDP-Spec`（连续公理与四代光滑阶梯，`LeanDP/Spec/`）
+### 2.1 第一层：`LeanDP-Spec`（连续公理与光滑阶梯，`LeanDP/Spec/`，16 条内核定理）
 
-1. **急切双分支自动微分无 `NaN` 拉回语义（`Basic.lean`, `SPEC-01`）**：在扩展实数域 $\mathbb{R} \sqcup \{\bot_{\mathrm{NaN}}\}$（$0 \cdot \bot_{\mathrm{NaN}} = \bot_{\mathrm{NaN}}$）上证明 `safe_for_vector_norm` 嵌套双 `where` 在重合零填充虚拟原子上无奇点且虚拟梯度恒为 `0`。
-2. **四代截断开关与短程钳位光滑阶梯（`Splice.lean`, `Switch.lean`, `C3CutoffClamp.lean`, `SPEC-02..05`, `SPEC-12..13`）**：
-   - 证明余弦开关 $\in C^1 \setminus C^2$，五次多项式 $P_5(u) = 1 - 10u^3 + 15u^4 - 6u^5 \in C^2 \setminus C^3$ 为唯一最低阶 $C^2$ 开关，硬截断 `exp_sw` 在 $r_c$ 处产生 $\exp(-\exp(20(r_c/r_s - 1)))$ 跳变；
-   - 证明第四代 `C3CutoffEnvelope(p=5)` 八次多项式 $(1-u)^4(1+4u+10u^2+20u^3+35u^4) \in C^3(\mathbb{R}) \setminus C^4(\mathbb{R})$（在 $r_c$ 处精确消除三阶导跳变），且短程 `ContactClamp` $\in C^4(\mathbb{R})$ 并冻结 $r \le r_{\mathrm{inner}}$ 核梯度。
-3. **填充槽位二分定理、$S_{\mathrm{sel}}$ 排序相变与注意力分母分歧（`EnvMat.lean`, `Attention.lean`, `SPEC-06..09`）**：严格区分固定 `sel` 槽位极限匹配（$\mu_0 \neq 0$，锁定训练后 `sel` 扩容）与严格 `sel` 无关性（`set_davg_zero=True`）；证明 $n_{\mathrm{real},\beta} \le \mathrm{sel}_\beta$ 时 Young 子群精确消去排序折点（$C^2$），而 $n_{\mathrm{real},\beta} > \mathrm{sel}_\beta$ 诱发 $C^{-1}$ 能量跳变（`se_e2_a`）或 $C^0 \setminus C^1$ 力折点（`se_r`）；刻画 `DPA-1` 稠密路径 $e^{-20}$ 幽灵分母与图路径差异及二阶消失充要条件。
-4. **$E(3)$ 对称、维里对称与 `DPA-4` 级联 `RMSNorm` 边界层三分定理（`SymmetryVirial.lean`, `DPA4Smoothness.lean`, `SPEC-10..11`, `SPEC-14..16`）**：证明平移不变蕴含净力为零（$\sum_i \mathbf{F}_i = \mathbf{0}$）、旋转不变经 $\mathfrak{so}(3)$ 李代数蕴含维里对称（$\Xi^T = \Xi$），证明 `DPA-4c` 正则化距离 $r_\varepsilon = \sqrt{\|\mathbf{v}\|^2 + \varepsilon^2}$ 保守性与 $\le \varepsilon^2/(2r_{\min})$ 偏差上界，并揭示 `DPA-4` 在 $(1-r/r_c)^4$ 包络之后施加零偏置 `RMSNorm` 导致的 $\Theta(\varepsilon^{-H/2})$ 级联二阶导边界层放大与外部 $C^3$ 包络彻底治愈机制。
+1. **急切双分支自动微分无 `NaN` 拉回语义（`Basic.lean`, `SPEC-01`）**：在扩展实数域 $\mathbb{R} \sqcup \{\bot_{\mathrm{NaN}}\}$（$0 \cdot \bot_{\mathrm{NaN}} = \bot_{\mathrm{NaN}}$）上证明 `safe_for_vector_norm` 拉回有限且在 $v=0$ 处为 `0`（不含 IEEE-754 溢出/下溢模型）。
+2. **截断开关与短程钳位光滑阶梯（`Splice.lean`, `Switch.lean`, `C3CutoffClamp.lean`, `SPEC-02..05`, `SPEC-12..13`）**：
+   - 证明余弦开关 $\in C^1 \setminus C^2$，五次多项式 $P_5(u) = 1 - 10u^3 + 15u^4 - 6u^5 \in C^2 \setminus C^3$ 为唯一最低阶 $C^2$ 开关，硬截断 `exp_sw` 在 $r_c$ 处不连续；
+   - 证明 `C3CutoffEnvelope(p=5)` 八次多项式 $(1-u)^4(1+4u+10u^2+20u^3+35u^4) \in C^3(\mathbb{R}) \setminus C^4(\mathbb{R})$（含精确四阶导跳变 $24\binom{p+3}{4}/r_c^4$），短程 `ContactClamp` $\in C^4(\mathbb{R}) \setminus C^5(\mathbb{R})$ 且单调、冻结 $r \le r_{\mathrm{inner}}$ 核梯度。
+3. **填充槽位二分、溢出不连续与注意力门控（`EnvMat.lean`, `Attention.lean`, `SPEC-06..09`）**：
+   - 在**单物种** `SpeciesEnvStat` 与单近邻沿固定射线移动的设定下，区分固定 `sel` 槽位极限匹配（$\mu_0 \neq 0$）与严格 `sel` 无关性（$\mu_0 = 0$），并证明单物种 `se_e2_a` 溢出处不连续；
+   - 在 `Attention.lean` 中刻画一维标量门控项 `splice rc (α · v0) 0`（常数 $v_0 \neq 0$）的 $C^2$ 充要条件（注：尚未形式化完整多头 Softmax 归一化分母）。
+4. **对称性、维里对称与无权重级联 `RMSNorm` 标度（`SymmetryVirial.lean`, `DPA4Smoothness.lean`, `SPEC-10..11`, `SPEC-14..16`）**：
+   - 证明单物种 `se_e2_a` 描述符 $O(3)$ 不变性、抽象平移不变蕴含净力为零、抽象线性化应变不变性（$\forall \Omega^T = -\Omega,\ \mathrm{d}E_{\mathrm{strain}}(0)\Omega = 0$）蕴含维里对称 $\Xi^T = \Xi$；
+   - 证明 `DPA-4c` 正则化距离 `regularizedDist`/`regularizedDir` 的 $E(3)$ 不变性与成对项 $\sum_e s_e v_{e,a} v_{e,b}$ 对称性，以及**无权重**（$\gamma = 1$，不含线性层/SiLU/残差）级联 `RMSNorm` 沿单位 RMS 射线的三分标度定理（`SPEC-14`）。
 
 ### 2.2 第二层：`LeanDP-Cert` 与原生执行器 `leandp-cert`（`LeanDP/Cert/` + `Main.lean`）
 
-1. **双尺度五次埃尔米特样条 $C^2$ 保真、非整除破缺与尖锐 Peano 核常数（`Spline.lean`, `CERT-01..03`）**：证明满足 $(s_{\mathrm{ext}}-s_{\min})/\Delta s_1, (s_{\max}-s_{\mathrm{ext}})/\Delta s_2 \in \mathbb{N}^+$ 时跨双步长交界严格 $C^2$（违背整除时在 $s_{\mathrm{ext}}$ 丧失 $C^0$），函数值与一阶导最优 Peano 常数为 $C_0 = 1/46080$ 与 $C_1 = \sqrt{5}/30000$。
-2. **多激活函数族 6 阶 Riccati/ODE 二进区间泰勒喷流（`TaylorJet.lean`, `LogisticSwiGLUJet.lean`, `SiluRBFJet.lean`, `CERT-04`, `CERT-12..13`）**：在 `LeanCert.Core.IntervalDyadic`（定宽指数 `prec ≤ 0`，默认 `-53`）上建立 `tanh`、`sigmoid`、`silu`、`swiglu` 以及 Bessel/Gaussian 径向基的 6 阶归一化泰勒喷流传播与实数实现可靠性定理。
-3. **纯编译态紧致 3D 力误差认证流水线（`DyadicRoots.lean`, `MatrixNorms.lean`, `SphericalPacking.lean`, `EnvMatBounds.lean`, `DPModelCertifier.lean`, `CERT-05..11`）**：在 `leandp-cert` 原生机器码内闭合方向泛函交换、$p=4$ 迭代 Gram 矩阵谱范数、中心—半径拟合网络雅可比、5 阶 Delsarte 球谐 SOS 四球壳堆积容量、半球带号矢量合力以及 8 子胞单调 `EnvMat` 界，将朴素谱范数界收紧 $10^5\text{--}10^{12}$ 倍至最紧 `20.41×`。
-4. **五次样条端点量化锐界、霍纳 L 型平坦界与光滑低秩子空间投影定理（`SplinePerturbation.lean`, `DPA4CSpline.lean`, `CERT-14..18`）**：
-   - 证明两端点独立量化下导数误差锐界 $\frac{15}{4}\frac{\delta_0}{h} + \delta_1 + \frac{\sqrt{3}}{18} h \delta_2$（`CERT-14`）与函数值锐界 $\delta_0 + \frac{5}{16}h\delta_1 + \frac{1}{32}h^2\delta_2$（`CERT-18`），对比 `fp64->fp32` 霍纳系数转换无 $1/h$ 奇点的平坦误差上界（`CERT-16`）；
-   - 证明光滑秩-$K$ 线性子空间投影残差 $e = g(I - P)$ 满足 $\|g' - \mathcal{I}_5[\hat{g}]'\|_\infty \le C_1 h^5 \|g^{(6)}\|_\infty + \|e'\|_\infty + C_1 h^5 \|e^{(6)}\|_\infty$（零 $1/h$ 吹胀，`CERT-15`），并编译进 `certifyDPA4CStridesDyadic`（`CERT-17`）。
+- **16 条内核校验叶子定理（`CERT-01..10`, `CERT-12..16`, `CERT-18`）**：
+  - `Spline.lean`：两相邻五次埃尔米特段在 `sExt` 处的 $C^2$ 拼接（`CERT-01`）、非整除拼接丧失 $C^0$（`CERT-02`）、尖锐 Peano 常数 $C_0 = 1/46080$ 与 $C_1 = \sqrt{5}/30000$（`CERT-03`）；
+  - `TaylorJet.lean` / `LogisticSwiGLUJet.lean` / `SiluRBFJet.lean`：基于 `LeanCert.Core.IntervalDyadic`（`prec ≤ 0`）的 `tanh`、`sigmoid`、`silu`、`swiglu`、Gaussian RBF 与 Bessel $\sin(\omega r)/r$ RBF 6 阶泰勒喷流可靠性（注：`softplus`/`gelu`/`gelu_tf`/`gelu_erf` 尚无 Lean 6-Jet 证明）；
+  - `MatrixNorms.lean` / `SphericalPacking.lean` / `EnvMatBounds.lean` / `DyadicRoots.lean`：迭代 Gram 谱范数、三阶张量展开、双线性 Frobenius 界、5 阶 Delsarte 球谐 SOS 壳层容量（`13, 14, 17, 21`）、4 壳层截断 Abel 求和带号矢量合力与 `EnvMat` 区间包络；
+  - `SplinePerturbation.lean` / `DPA4CSpline.lean`：两端点量化锐界与可达性（`CERT-14`：$\frac{15}{4}\delta_0/h + \delta_1 + \frac{\sqrt{3}}{18} h \delta_2$；`CERT-18`：$\delta_0 + \frac{5}{16}h\delta_1 + \frac{1}{32}h^2\delta_2$）、实数微扰下的 Horner 三角不等式上界（`CERT-16`，非完整 IEEE-754 规格化/FMA/`dx` 舍入证明）以及光滑线性子空间投影残差分解（`CERT-15`）。
+- **3 条可执行 `def` 驱动（`CERT-11`, `CERT-17`, `EXE-01`，非端到端已证定理）**：
+  - `DPModelCertifier.lean`（`certifyDPModelStridesDyadic`）、`DPA4CSpline.lean`（`certifyDPA4CStridesDyadic`）与 `Main.lean`（`handleCertifyJson`）由上述叶子引理组合实现为可执行二进区间计算程序（响应标记 `soundness_tier: "executable_dyadic_from_verified_lemmas"`），**目前尚未具备把输出有理数端到端连接回 `Mathlib` 实数的完整机器证明**。
 
-### 2.3 第三层：`LeanDP-Bridge`（跨格式生态桥接、9 流形合成与生产动力学层，`src/leandp/`）
+### 2.3 第三层：`LeanDP-Bridge`（跨格式审计、9 流形合成与动力学层，`src/leandp/`）
 
-- **零依赖跨格式模型重水化与良构审计**（`pb_rehydrate.py`, `community_audit.py`, `constraints.py`）：支持直接从冻结 TensorFlow `.pb`（`GraphDef` + `TabulateFusionSeA` 嵌入样条表）、PyTorch `.pth`/`.pt`/`.pt2` 及 `.dp` 无损重建算子并审计良构门禁与 `sel` 临界溢出密度比。
-- **零内核侵入式双突破生成器**（`dpa4c_cert.py`, `fp32_tabulate.py`）：生成二进制兼容的 `DPA-4c` 物理域 $C^3$-Sobolev 低秩 `.pt2` 压缩表与含 `idt` 导数传播的 `fp64->fp32` 霍纳 `.pth`/`.dp` 查表。
-- **9 流形零测度黄金测试集与 6 执行栈/LAMMPS 驱动**（`boundary.py`, `rtx5090_lammps_bench.py`）：覆盖 $r=r_s$、$r=r_c$、非溢出等距简并、溢出等距奇点、$s=s_{\mathrm{ext}}$ 双网格交界、重合零填充 AD、`RMSNorm` $\varepsilon$-拐点 $r^* = r_c(1 - \varepsilon^{1/8})$ 及 `ContactClamp` 内外拼接点共 9 类零测度流形。
+- **跨格式模型审计与门禁**（`corpus_audit.py`、`dp_audit.py`、`spec.py`、`constraints.py`）：审计 `.pb`、`.pth`、`.pt`、`.dp` 模型的静态配置与 `sel` 临界溢出密度比（注：`.pb` 到 `.pth` 的重水化需要显式单点能量/力对齐断言，不能默认视为“无损重建”——历史 `LYC1_pure.pb` 重水化存在 `1,021.17 eV` / `13.7 meV/Å` 偏差）。
+- **表合成器**（`dpa4c_cert.py`、`fp32_tabulate.py`）：生成二进制兼容的 `DPA-4c` 低秩 `.pt2` 径向表与含 `idt` 导数传播的 `fp64->fp32` 霍纳表。
+- **9 流形零测度测试集与 6 执行栈/LAMMPS 驱动**（`boundary.py`、`gpu_multibackend.py`、`rtx5090_lammps_bench.py`）：覆盖 $r=r_s$、$r=r_c$、非溢出等距简并、溢出等距奇点、$s=s_{\mathrm{ext}}$、重合零填充 AD、`RMSNorm` $\varepsilon$-拐点及 `ContactClamp` 内外拼接点。
 
 ---
 
-## 3. 可信计算基（TCB）与 Fail-Closed 健全性防线
+## 3. 可信计算基（TCB）与未验证边界
 
-| 组件模块 | 是否属于 TCB | 健全性核验机制 |
+| 组件模块 | 是否属于 TCB / 状态 | 核验机制与已知限制 |
 | --- | --- | --- |
-| **Lean 4.36.0 内核与 `leanchecker`** | **是（核心 TCB）** | [`Tests/AxiomAudit.lean`](../Tests/AxiomAudit.lean) 执行全环境 `Lean.collectAxioms` 扫描与 `#assert_trust kernel` 钉扎，强制所有声明仅依赖 `{propext, Classical.choice, Quot.sound}`（零 `sorryAx`、零自定义 `axiom`、零 `native_decide`）；外加 `lake env leanchecker` 逐根重放 `.olean`。 |
-| **`Mathlib4` (`v4.36.0`) & `LeanCert` (`fe6aa490`)** | **是（基础库 TCB）** | `lakefile.toml` 以不可变标签/40 位 Commit SHA 锁定，严禁浮动分支引用。 |
-| **原生二进制 `.lake/build/bin/leandp-cert`** (`Main.lean`, `EXE-01`) | **是（执行态 TCB）** | 实施 Fail-Closed JSON 反序列化：遇到零/负分母 `d <= 0`、反转区间 `lo > hi`、`prec > 0`、维度失配或未知 `mode` 立即返回 `Except.error`，由 `tests/test_tcb_hardening_and_references.py` 逐项红队测试。 |
-| **Python 有理序列化胶水** (`src/leandp/lean_backend.py`) | **是（I/O 胶水 TCB）** | `Fraction.from_float` 无损转换 IEEE-754 权重（拒绝 `bool`/`NaN`/`Inf`），回传有理上界经 `np.nextafter(..., +inf)` 向外舍入。 |
-| **Python 诊断镜像、LAMMPS 驱动与绘图脚本** | **否（TCB 之外）** | 仅用于经验误差探针、6 栈对齐、$\ge 1.00\ \mathrm{ns}$ 动力学实证与论文图表渲染；全部 `pytest` 用例严格只读无副作用。 |
+| **Lean 4.36.0 内核与 `leanchecker`** | **是（核心 TCB）** | `Tests/AxiomAudit.lean` 执行 `Lean.collectAxioms` 与 `#assert_trust kernel` 扫描（强制仅依赖 `{propext, Classical.choice, Quot.sound}`）及面向 `LeanDP.*` 与 `Main` 公开（非内部）声明的元程序检查禁用 `@[implemented_by]`/`@[csimp]`/`unsafe`；外加 `lake env leanchecker` 逐叶模块重放 `.olean`。 |
+| **`Mathlib4` (`v4.36.0`) & `LeanCert` (`fe6aa490`)** | **是（基础库 TCB）** | `lakefile.toml` 以不可变标签/40 位 Commit SHA 锁定。 |
+| **Lean 4 编译器、C 编译器与运行时/GMP** | **是（执行态 TCB）** | 将 `Main.lean` 编译为原生可执行文件 `.lake/build/bin/leandp-cert`；未经过 CompCert 式编译器正确性验证。 |
+| **语义鸿沟（Lean 模型 ↔ 上游 `deepmd-kit` 源码）** | **未形式化验证** | `LeanDP-Spec`/`Cert` 为手工转写的数学模型，无从 Python/C++/CUDA 自动提取机制；依赖 9 流形 × 6 栈差分测试缓解。 |
+| **可执行认证驱动（`DPModelCertifier.lean`, `certifyDPA4CStridesDyadic`, `Main.lean`）** | **是（未端到端证明的 TCB）** | 仅通过叶子引理 + Fail-Closed JSON 校验 + 红队测试守护；`certify_dpa4c` 外部敏感度参数（`pair_scale_max`、`readout_and_fit_lip` 等）作为可信输入传入。 |
+| **Python 序列化胶水（`src/leandp/lean_backend.py`）** | **是（I/O 胶水 TCB）** | `Fraction.from_float` 无损转换 IEEE-754 权重并校验维度/门禁，回传有理上界经 `np.nextafter(..., +inf)` 向外舍入。 |
+| **Python 诊断镜像、LAMMPS 驱动与绘图脚本** | **否（TCB 之外）** | 仅用于经验误差探针、6 栈对齐、$\ge 1.00\ \mathrm{ns}$ 动力学实证与论文图表渲染；快速默认 `pytest` 严格只读无副作用。 |

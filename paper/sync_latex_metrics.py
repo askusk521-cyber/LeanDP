@@ -1,13 +1,14 @@
-"""Synchronize Stage 1-4 JSON manifest metrics into `paper/latex/metrics_stage4.tex`.
+"""Synchronize Stage 1-4 JSON manifest metrics into `paper/latex/metrics_stage4.tex`
+and Supplementary Table S3 (`paper/latex/corpus_table_si.tex`).
 
-Ensures 100% machine-checked numerical consistency between archived manifests in `manifests/*.json`
-and the compiled LaTeX manuscript (`paper/latex/main.tex` and `paper/latex/supplementary.tex`).
+Fails loudly if any required manifest or key is missing (no stale hardcoded fallbacks).
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from statistics import median
 
 
 def _fmt_sci(val: float, digits: int = 2) -> str:
@@ -19,48 +20,250 @@ def _fmt_sci(val: float, digits: int = 2) -> str:
     return f"{mant} \\times 10^{{{exp}}}"
 
 
+def _fmt_ratio(val: float) -> str:
+    if val >= 1.0e4:
+        return f"{_fmt_sci(val, 2)}\\times"
+    if val >= 100.0:
+        return f"{val:,.0f}\\times"
+    return f"{val:.2f}\\times"
+
+
 def _m(name: str, body: str) -> str:
     return f"\\newcommand{{\\{name}}}{{\\ensuremath{{{body}}}}}"
 
 
-def generate_metrics_tex(manifests_dir: Path, out_tex: Path | None = None) -> str:
-    tcb = json.loads((manifests_dir / "v2_tcb_tight_force_audit.json").read_text(encoding="utf-8"))
-    dpa4 = json.loads((manifests_dir / "v2_dpa4_smoothness.json").read_text(encoding="utf-8"))
-    dpa4c = json.loads(
-        (manifests_dir / "v2_dpa4c_cert_and_lowrank.json").read_text(encoding="utf-8")
+def _load(manifests_dir: Path, name: str) -> dict:
+    p = manifests_dir / name
+    if not p.is_file():
+        raise FileNotFoundError(f"Required manifest missing: {p}")
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _model_ratios(tcb: dict, key: str) -> list[float]:
+    return [
+        float(
+            r.get(
+                "tightness_ratio",
+                float(r["lean_certified_force_bound"])
+                / max(float(r["empirical_max_force_error"]), 1.0e-30),
+            )
+        )
+        for r in tcb["models"][key]["float64_sweep"]
+    ]
+
+
+def _opt_row(model_d: dict) -> dict:
+    opt_h = float(model_d["cache_optimal_stride_angstrom"])
+    return min(
+        model_d["stride_sweep"],
+        key=lambda r: abs(float(r["stride_angstrom"]) - opt_h),
     )
-    fp32 = json.loads((manifests_dir / "v2_fp32_horner_unlock.json").read_text(encoding="utf-8"))
-    corp = json.loads((manifests_dir / "community_corpus_audit.json").read_text(encoding="utf-8"))
+
+
+def generate_metrics_tex(manifests_dir: Path, out_tex: Path | None = None) -> str:
+    tcb = _load(manifests_dir, "v2_tcb_tight_force_audit.json")
+    dpa4 = _load(manifests_dir, "v2_dpa4_smoothness.json")
+    dpa4c = _load(manifests_dir, "v2_dpa4c_cert_and_lowrank.json")
+    fp32 = _load(manifests_dir, "v2_fp32_horner_unlock.json")
+    corp = _load(manifests_dir, "community_corpus_audit.json")
+    par = _load(manifests_dir, "v2_boundary_6stack_parity.json")
+    lmp = _load(manifests_dir, "v2_lammps_1ns_observables.json")
+
+    r_cur = _model_ratios(tcb, "copper_fcc_se_r")
+    r_cua = _model_ratios(tcb, "copper_fcc_se_e2_a")
+    r_wat = _model_ratios(tcb, "water_spc_se_e2_a")
+    r_mal = _model_ratios(tcb, "malonaldehyde_reactive_se_e2_a")
 
     dm = dpa4["dpa4_vs_dpa4c_dimer_and_nve"]
-    dpa4_nve_gain = float(
-        dm["DPA4_v1.0_edge_norm_True_H2"]["nve_cutoff_transit"]["max_abs_total_energy_drift"]
-    ) / max(
+    dpa4_c_drift = max(
         float(dm["DPA4C_external_C3_envelope"]["nve_cutoff_transit"]["max_abs_total_energy_drift"]),
         1.0e-15,
     )
+    dpa4_nve_gain = (
+        float(dm["DPA4_v1.0_edge_norm_True_H2"]["nve_cutoff_transit"]["max_abs_total_energy_drift"])
+        / dpa4_c_drift
+    )
+    dpa4_nve_gain_h1 = (
+        float(dm["DPA4_v1.0_edge_norm_True_H1"]["nve_cutoff_transit"]["max_abs_total_energy_drift"])
+        / dpa4_c_drift
+    )
 
+    nano_m = dpa4c["models"]["DPA4C-Nano-OMol25-100M-v20260820"]
+    mini_m = dpa4c["models"]["DPA4C-Mini-OMol25-100M-v20260820"]
     air_m = dpa4c["models"]["DPA4C-Air-OMol25-100M-v20260820"]
     neo_m = dpa4c["models"]["DPA4C-Neo-OMol25-100M-v20260820"]
     plus_m = dpa4c["models"]["DPA4C-Plus-OMol25-100M-v20260820"]
-    forced_min = float(dpa4c.get("forced_stock_svd_min_force_error_ev_ang", 1.29))
-    forced_max = float(dpa4c.get("forced_stock_svd_max_force_error_ev_ang", 2.65))
-    fg_min = float(dpa4c.get("min_sobolev_vs_forced_stock_3d_force_gain", 40.1))
-    fg_max = float(dpa4c.get("max_sobolev_vs_forced_stock_3d_force_gain", 224.5))
+    air_opt = _opt_row(air_m)
+    neo_opt = _opt_row(neo_m)
+    plus_opt = _opt_row(plus_m)
+    lr_certs = [
+        float(r["certified_force_bound"])
+        for m in (neo_m, air_m, plus_m)
+        for r in m["stride_sweep"]
+        if r.get("certified_force_bound") is not None
+    ]
+    all_dpa4c_certs = [
+        float(r["certified_force_bound"])
+        for m in (nano_m, mini_m, neo_m, air_m, plus_m)
+        for r in m["stride_sweep"]
+        if r.get("certified_force_bound") is not None
+    ]
+
+    forced_min = float(dpa4c["forced_stock_svd_min_force_error_ev_ang"])
+    forced_max = float(dpa4c["forced_stock_svd_max_force_error_ev_ang"])
+    fg_min = float(dpa4c["min_sobolev_vs_forced_stock_3d_force_gain"])
+    fg_max = float(dpa4c["max_sobolev_vs_forced_stock_3d_force_gain"])
+    pr_fg_min = float(dpa4c["min_pr6255_vs_forced_stock_3d_force_gain"])
+    pr_fg_max = float(dpa4c["max_pr6255_vs_forced_stock_3d_force_gain"])
+
+    ts = fp32["malonaldehyde_ts_hessian_fp32_stride_0p002"]
+    ts_gain = float(ts["stock_fp32_max_mode_deviation_cm1"]) / float(
+        ts["leandp_fp64_to_fp32_max_mode_deviation_cm1"]
+    )
+    rdt = fp32["resnet_dt_unlock_audit"]
+    w_finest = min(fp32["models"]["water_spc_se_e2_a"]["stride_sweep"], key=lambda r: r["stride0"])
+
+    cs = corp["summary_statistics"]
+    cmodels = corp["models"]
+    ext_gains = [
+        float(m["fp32_precision_gain_factor"])
+        for m in cmodels
+        if m["source_group"] == "community_external"
+        and m.get("fp32_precision_gain_factor") is not None
+    ]
+    toy_gains = [
+        float(m["fp32_precision_gain_factor"])
+        for m in cmodels
+        if m["source_group"] == "authors_frozen_toy"
+        and m.get("fp32_precision_gain_factor") is not None
+    ]
+    n_finite_sel = sum(
+        1
+        for m in cmodels
+        if not m["graph_native_unbounded_neighbors"]
+        and m.get("sel_overflow_safety_margin") is not None
+    )
+
+    mk_par = par["dpa4c_cuda_megakernel_cross_stack_parity"]
+    v3_diff = float(par["se_e2_a_9manifold_6stack_parity"]["max_well_posed_v3_force_diff_ev_ang"])
+    lmp_diff = float(
+        par["se_e2_a_9manifold_6stack_parity"]["max_lammps_vs_dpmodel_force_diff_ev_ang"]
+    )
+    neo_red = float(mk_par["active_table_reduction_factor"])
+
+    s1a = lmp["system1a_water_scan_fp32_horner_unlock_1ns"]
+    s1b = lmp["system1b_water_dpa4c_lowrank_megakernel_unlock_1ns"]
+    s2 = lmp["system2_li3ycl6_superionic_sel_overflow_and_fp32_1ns"]["trajectories_1ns_700k"]
+
+    w_gain = float(s1a["prep_metadata"]["single_frame_precision_gain_factor"])
+    w_err_st_mev = float(s1a["prep_metadata"]["stock_fp32_max_force_err_ev_ang"]) * 1000.0
+    w_err_ln = float(s1a["prep_metadata"]["leandp_fp64_to_fp32_max_force_err_ev_ang"])
+    w_dr64 = float(s1a["fp64_uncompressed"]["nve"]["nve_drift_mev_atom_ns"])
+    w_drst = float(s1a["stock_fp32_compress"]["nve"]["nve_drift_mev_atom_ns"])
+    w_drln = float(s1a["leandp_fp64_to_fp32_horner"]["nve"]["nve_drift_mev_atom_ns"])
+    w_dr_ratio = abs(w_drst) / max(abs(w_drln), 1.0e-12)
+    w_q64 = float(
+        s1a["fp64_uncompressed"]["nvt_thermostat_work"]["thermostat_heat_work_mev_atom_ns"]
+    )
+    w_qst = float(
+        s1a["stock_fp32_compress"]["nvt_thermostat_work"]["thermostat_heat_work_mev_atom_ns"]
+    )
+    w_qln = float(
+        s1a["leandp_fp64_to_fp32_horner"]["nvt_thermostat_work"]["thermostat_heat_work_mev_atom_ns"]
+    )
+    w_big64 = float(s1a["fp64_uncompressed"]["throughput_1536_atoms_ns_per_day"])
+    w_bigst = float(s1a["stock_fp32_compress"]["throughput_1536_atoms_ns_per_day"])
+    w_bigln = float(s1a["leandp_fp64_to_fp32_horner"]["throughput_1536_atoms_ns_per_day"])
+    w_big_sp = w_bigln / max(w_big64, 1.0e-12)
+
+    d_big_un = float(s1b["uncompressed_pt2"]["throughput_1536_atoms_ns_per_day"])
+    d_big_st = float(s1b["stock_0p002_pt2_lowrank_empty"]["throughput_1536_atoms_ns_per_day"])
+    d_big_lr = float(s1b["leandp_sobolev_lowrank_0p025_pt2"]["throughput_1536_atoms_ns_per_day"])
+    air_tp = s1b["prep_metadata"]["air_throughput_scaling"]
+
+    lyc_pub_dr = float(s2["published_lyc1_pure_pb_sel25"]["nve"]["nve_drift_mev_atom_ns"])
+    lyc_pub_ovf_frac = float(
+        s2["published_lyc1_pure_pb_sel25"]["neighbor_overflow_audit"]["frame_overflow_fraction"]
+    )
+    lyc_safe_dr = float(s2["leandp_safe_sel50_fp32_horner"]["nve"]["nve_drift_mev_atom_ns"])
 
     lines = [
         "% Auto-generated by paper/sync_latex_metrics.py -- DO NOT EDIT MANUALLY",
-        _m("MetricTCBTightness", f"{tcb['min_float64_tightness_ratio_all_strides']:.2f}\\times"),
+        # TCB
+        _m("MetricTCBTotalEvals", f"{int(tcb['total_stride_evaluations'])}"),
+        _m("MetricTCBViolations", f"{int(tcb['bound_violation_count'])}"),
+        _m("MetricTCBWallSec", f"{float(tcb['wall_time_seconds']):.0f}"),
+        _m(
+            "MetricTCBTightness",
+            f"{float(tcb['min_float64_tightness_ratio_all_strides']):.2f}\\times",
+        ),
+        _m(
+            "MetricTCBTightnessGeDefault",
+            f"{float(tcb['min_float64_tightness_ratio_ge_0p01']):.2f}\\times",
+        ),
+        _m(
+            "MetricTCBMedTightness",
+            _fmt_ratio(float(tcb["median_float64_tightness_ratio_all_strides"])),
+        ),
+        _m(
+            "MetricTCBMaxTightness",
+            _fmt_ratio(float(tcb["max_float64_tightness_ratio_all_strides"])),
+        ),
+        _m("MetricTCBCuSeRMin", _fmt_ratio(min(r_cur))),
+        _m("MetricTCBCuSeRMed", _fmt_ratio(median(r_cur))),
+        _m("MetricTCBCuSeRMax", _fmt_ratio(max(r_cur))),
+        _m("MetricTCBCuSeAMin", _fmt_ratio(min(r_cua))),
+        _m("MetricTCBCuSeAMed", _fmt_ratio(median(r_cua))),
+        _m("MetricTCBCuSeAMax", _fmt_ratio(max(r_cua))),
+        _m("MetricTCBWaterMin", _fmt_ratio(min(r_wat))),
+        _m("MetricTCBWaterMed", _fmt_ratio(median(r_wat))),
+        _m("MetricTCBWaterMax", _fmt_ratio(max(r_wat))),
+        _m("MetricTCBMalMin", _fmt_ratio(min(r_mal))),
+        _m("MetricTCBMalMed", _fmt_ratio(median(r_mal))),
+        _m("MetricTCBMalMax", _fmt_ratio(max(r_mal))),
+        # DPA-4 smoothness
         _m("MetricDPAFourNVESuppress", f"{dpa4_nve_gain:,.0f}\\times"),
-        _m("MetricDPAFourCMaxCacheRed", f"{dpa4c['max_memory_reduction_factor']:.1f}\\times"),
+        _m("MetricDPAFourNVESuppressHOne", f"{dpa4_nve_gain_h1:,.0f}\\times"),
+        # DPA-4c
+        _m("MetricDPAFourCTotalEvals", f"{int(dpa4c['total_stride_evaluations'])}"),
+        _m("MetricDPAFourCViolations", f"{int(dpa4c['bound_violation_count'])}"),
+        _m(
+            "MetricDPAFourCMaxCacheRed", f"{float(dpa4c['max_memory_reduction_factor']):.1f}\\times"
+        ),
         _m(
             "MetricDPAFourCAirCacheRed",
-            f"{air_m['cache_optimal_memory_reduction_factor']:.1f}\\times",
+            f"{float(air_m['cache_optimal_memory_reduction_factor']):.1f}\\times",
+        ),
+        _m(
+            "MetricDPAFourCNeoOptCacheRed",
+            f"{float(neo_m['cache_optimal_memory_reduction_factor']):.1f}\\times",
         ),
         _m("MetricDPAFourCForcedMinErr", f"{forced_min:.2f}"),
         _m("MetricDPAFourCForcedMaxErr", f"{forced_max:.2f}"),
         _m("MetricDPAFourCForceGainMin", f"{fg_min:.1f}\\times"),
         _m("MetricDPAFourCForceGainMax", f"{fg_max:.1f}\\times"),
+        _m("MetricDPAFourCPRGainMin", f"{pr_fg_min:.1f}\\times"),
+        _m("MetricDPAFourCPRGainMax", f"{pr_fg_max:.1f}\\times"),
+        _m(
+            "MetricDPAFourCPRActivated",
+            f"{int(dpa4c['pr6255_sobolev_low_rank_activated_count'])}",
+        ),
+        _m(
+            "MetricDPAFourCMaxSlopeGain",
+            f"{float(dpa4c['max_sobolev_slope_gain_factor']):.1f}\\times",
+        ),
+        _m(
+            "MetricDPAFourCPRAirErrMeV",
+            f"{float(air_m['cache_optimal_pr6255_force_error']) * 1000.0:.1f}",
+        ),
+        _m(
+            "MetricDPAFourCPRNeoErrMeV",
+            f"{float(neo_m['cache_optimal_pr6255_force_error']) * 1000.0:.1f}",
+        ),
+        _m(
+            "MetricDPAFourCPRPlusErrMeV",
+            f"{float(plus_m['cache_optimal_pr6255_force_error']) * 1000.0:.1f}",
+        ),
         _m(
             "MetricDPAFourCAirErrMeV",
             f"{float(air_m['cache_optimal_empirical_force_error']) * 1000.0:.1f}",
@@ -73,170 +276,309 @@ def generate_metrics_tex(manifests_dir: Path, out_tex: Path | None = None) -> st
             "MetricDPAFourCPlusErrMeV",
             f"{float(plus_m['cache_optimal_empirical_force_error']) * 1000.0:.1f}",
         ),
-        _m("MetricFpThirtyTwoMaxGain", f"{fp32['max_fp32_precision_gain_factor']:,.1f}\\times"),
         _m(
-            "MetricTSStockDev",
-            f"{fp32['malonaldehyde_ts_hessian_fp32_stride_0p002']['stock_fp32_max_mode_deviation_cm1']:.2f}",
+            "MetricDPAFourCAirFullRankMeV",
+            f"{float(air_opt['empirical_fullrank_fp32_max_force_error']) * 1000.0:.3f}",
         ),
         _m(
-            "MetricTSLeanDev",
-            f"{fp32['malonaldehyde_ts_hessian_fp32_stride_0p002']['leandp_fp64_to_fp32_max_mode_deviation_cm1']:.3f}",
+            "MetricDPAFourCNeoFullRankMeV",
+            f"{float(neo_opt['empirical_fullrank_fp32_max_force_error']) * 1000.0:.3f}",
         ),
-        _m("MetricCorpusTotal", f"{corp['total_models_audited']}"),
         _m(
-            "MetricCorpusCompressible",
-            f"{corp['summary_statistics']['compressible_with_leandp_count']}",
+            "MetricDPAFourCPlusFullRankMeV",
+            f"{float(plus_opt['empirical_fullrank_fp32_max_force_error']) * 1000.0:.3f}",
         ),
+        _m("MetricDPAFourCAirOptH", f"{float(air_m['cache_optimal_stride_angstrom']):.3f}"),
+        _m("MetricDPAFourCNeoOptH", f"{float(neo_m['cache_optimal_stride_angstrom']):.3f}"),
+        _m("MetricDPAFourCPlusOptH", f"{float(plus_m['cache_optimal_stride_angstrom']):.3f}"),
+        _m(
+            "MetricDPAFourCNeoStockKiB",
+            f"{float(neo_m['stock_default_0p002_table_bytes']) / 1024.0:,.1f}",
+        ),
+        _m(
+            "MetricDPAFourCNeoOptKiB",
+            f"{float(neo_m['cache_optimal_active_table_bytes']) / 1024.0:,.1f}",
+        ),
+        _m(
+            "MetricDPAFourCAirStockKiB",
+            f"{float(air_m['stock_default_0p002_table_bytes']) / 1024.0:,.1f}",
+        ),
+        _m(
+            "MetricDPAFourCAirOptKiB",
+            f"{float(air_m['cache_optimal_active_table_bytes']) / 1024.0:,.1f}",
+        ),
+        _m(
+            "MetricDPAFourCPlusStockKiB",
+            f"{float(plus_m['stock_default_0p002_table_bytes']) / 1024.0:,.1f}",
+        ),
+        _m(
+            "MetricDPAFourCPlusOptKiB",
+            f"{float(plus_m['cache_optimal_active_table_bytes']) / 1024.0:,.1f}",
+        ),
+        _m("MetricDPAFourCAllMinCertBound", f"{min(all_dpa4c_certs):.2f}"),
+        _m("MetricDPAFourCMinCertBound", _fmt_sci(min(lr_certs), 2)),
+        _m("MetricDPAFourCMaxCertBound", _fmt_sci(max(lr_certs), 2)),
+        # FP32 Horner
+        _m("MetricFpThirtyTwoTotalEvals", f"{int(fp32['total_horner_evaluations'])}"),
+        _m("MetricFpThirtyTwoViolations", f"{int(fp32['horner_bound_violation_count'])}"),
+        _m(
+            "MetricFpThirtyTwoMaxGain",
+            f"{float(fp32['max_fp32_precision_gain_factor']):,.1f}\\times",
+        ),
+        _m(
+            "MetricFpThirtyTwoDefMinGain",
+            f"{float(fp32['min_default_0p01_precision_gain_factor']):.1f}\\times",
+        ),
+        _m(
+            "MetricFpThirtyTwoDefMaxGain",
+            f"{float(fp32['max_default_0p01_precision_gain_factor']):.1f}\\times",
+        ),
+        _m(
+            "MetricFpThirtyTwoOptMinGain",
+            f"{float(fp32['min_optimal_vs_optimal_precision_gain_factor']):.1f}\\times",
+        ),
+        _m(
+            "MetricFpThirtyTwoOptMaxGain",
+            f"{float(fp32['max_optimal_vs_optimal_precision_gain_factor']):.1f}\\times",
+        ),
+        _m(
+            "MetricFpThirtyTwoWaterFinestStockMeV",
+            f"{float(w_finest['stock_f32_max_force_error']) * 1000.0:.2f}",
+        ),
+        _m(
+            "MetricFpThirtyTwoWaterFinestLeanMeV",
+            f"{float(w_finest['leandp_fp64_to_f32_max_force_error']) * 1000.0:.4f}",
+        ),
+        _m("MetricTSStockDev", f"{float(ts['stock_fp32_max_mode_deviation_cm1']):.2f}"),
+        _m("MetricTSLeanDev", f"{float(ts['leandp_fp64_to_fp32_max_mode_deviation_cm1']):.3f}"),
+        _m("MetricTSGain", f"{ts_gain:.0f}\\times"),
+        _m(
+            "MetricResnetDtStockErr",
+            f"{float(rdt['se_e2_a_stock_silent_corruption_force_err_ev_a']):.2f}",
+        ),
+        _m(
+            "MetricResnetDtLeanErr",
+            _fmt_sci(float(rdt["se_e2_a_leandp_synthesized_force_err_ev_a"]), 2),
+        ),
+        _m(
+            "MetricResnetDtDpaOneErr",
+            _fmt_sci(float(rdt["dpa1_leandp_unlocked_force_err_ev_a"]), 2),
+        ),
+        # Corpus
+        _m("MetricCorpusTotal", f"{int(corp['total_models_audited'])}"),
+        _m("MetricCorpusExternal", f"{int(cs['source_group_counts']['community_external'])}"),
+        _m("MetricCorpusFixture", f"{int(cs['source_group_counts']['deepmodeling_fixture'])}"),
+        _m("MetricCorpusToy", f"{int(cs['source_group_counts']['authors_frozen_toy'])}"),
+        _m("MetricCorpusCompressible", f"{int(cs['compressible_with_leandp_count'])}"),
+        _m("MetricCorpusFpEvaluated", f"{len(ext_gains) + len(toy_gains)}"),
+        _m("MetricCorpusResnetUnlocked", f"{int(cs['resnet_dt_models_unlocked_count'])}"),
         _m(
             "MetricCorpusMaxFpGain",
-            f"{corp['summary_statistics']['max_fp32_horner_precision_gain_factor']:.1f}\\times",
+            f"{float(cs['max_fp32_horner_precision_gain_factor']):.1f}\\times",
+        ),
+        _m(
+            "MetricCorpusMedFpGain",
+            f"{float(cs['median_fp32_horner_precision_gain_factor']):.1f}\\times",
+        ),
+        _m("MetricCorpusExtMinFpGain", f"{min(ext_gains):.1f}\\times"),
+        _m("MetricCorpusExtMaxFpGain", f"{max(ext_gains):.1f}\\times"),
+        _m("MetricCorpusToyMinFpGain", f"{min(toy_gains):.1f}\\times"),
+        _m("MetricCorpusToyMaxFpGain", f"{max(toy_gains):.1f}\\times"),
+        _m("MetricCorpusOThreePass", f"{int(cs['o3_isotropy_pass_count'])}"),
+        _m("MetricCorpusOThreeFail", f"{int(cs['o3_isotropy_fail_count'])}"),
+        _m("MetricCorpusOThreeUnchecked", f"{int(cs['o3_isotropy_unchecked_count'])}"),
+        _m("MetricCorpusOThreeNA", f"{int(cs['o3_isotropy_not_applicable_count'])}"),
+        _m("MetricCorpusStrictSel", f"{int(cs['strict_sel_invariant_count'])}"),
+        _m("MetricCorpusFiniteSel", f"{n_finite_sel}"),
+        _m(
+            "MetricCorpusRiskBelowOneOneFive",
+            f"{int(cs['high_tp_sel_overflow_risk_count_below_1_15'])}",
+        ),
+        _m(
+            "MetricCorpusRiskBelowOneThreeFive",
+            f"{int(cs['high_tp_sel_overflow_risk_count_below_1_35'])}",
+        ),
+        # Parity
+        _m("MetricSixStackVThreeDiff", _fmt_sci(v3_diff)),
+        _m("MetricSixStackLammpsDiff", _fmt_sci(lmp_diff)),
+        _m("MetricDPAFourCNeoCacheRed", f"{neo_red:.1f}\\times"),
+        _m(
+            "MetricDPAFourCDpmodelUncompEnergyDiff",
+            _fmt_sci(float(mk_par["max_uncomp_dpmodel_vs_pt2_energy_abs_diff_ev"]), 2),
+        ),
+        _m(
+            "MetricDPAFourCDpmodelLowRankEnergyDiff",
+            _fmt_sci(float(mk_par["max_lowrank_dpmodel_vs_pt2_energy_abs_diff_ev"]), 2),
+        ),
+        # LAMMPS
+        _m("MetricScanWaterFpGain", f"{w_gain:,.1f}\\times"),
+        _m("MetricScanWaterStockErrMeV", f"{w_err_st_mev:.2f}"),
+        _m("MetricScanWaterLeanErrMeV", f"{w_err_ln * 1000.0:.5f}"),
+        _m("MetricScanWaterLeanErrSci", _fmt_sci(w_err_ln)),
+        _m(
+            "MetricScanWaterTableMB",
+            f"{float(s1a['prep_metadata']['table_bytes_fp32']) / 1.0e6:.1f}",
+        ),
+        _m("MetricWaterDriftFpSixtyFour", f"{w_dr64:+.4f}"),
+        _m("MetricWaterDriftStockFpThirtyTwo", f"{w_drst:+.2f}"),
+        _m("MetricWaterDriftLeanFpThirtyTwo", f"{w_drln:+.4f}"),
+        _m("MetricWaterDriftSuppression", f"{w_dr_ratio:,.0f}\\times"),
+        _m(
+            "MetricWaterTempFpSixtyFour",
+            f"{float(s1a['fp64_uncompressed']['nve']['mean_temp_k']):.1f}",
+        ),
+        _m(
+            "MetricWaterTempStockFpThirtyTwo",
+            f"{float(s1a['stock_fp32_compress']['nve']['mean_temp_k']):.1f}",
+        ),
+        _m(
+            "MetricWaterTempLeanFpThirtyTwo",
+            f"{float(s1a['leandp_fp64_to_fp32_horner']['nve']['mean_temp_k']):.1f}",
+        ),
+        _m("MetricWaterHeatFpSixtyFour", f"{w_q64:+.2f}"),
+        _m("MetricWaterHeatStock", f"{w_qst:+.2f}"),
+        _m("MetricWaterHeatLean", f"{w_qln:+.2f}"),
+        _m(
+            "MetricWaterPeakFpSixtyFour",
+            f"{float(s1a['fp64_uncompressed']['rdf']['g_oo_first_peak_height']):.2f}",
+        ),
+        _m(
+            "MetricWaterPeakStockFpThirtyTwo",
+            f"{float(s1a['stock_fp32_compress']['rdf']['g_oo_first_peak_height']):.2f}",
+        ),
+        _m(
+            "MetricWaterPeakLeanFpThirtyTwo",
+            f"{float(s1a['leandp_fp64_to_fp32_horner']['rdf']['g_oo_first_peak_height']):.2f}",
+        ),
+        _m("MetricWaterRdfRmseStock", f"{float(s1a['rdf_g_oo_rmse_vs_fp64']['stock_fp32']):.3f}"),
+        _m(
+            "MetricWaterRdfRmseLean",
+            f"{float(s1a['rdf_g_oo_rmse_vs_fp64']['leandp_fp64_to_fp32_horner']):.3f}",
+        ),
+        _m(
+            "MetricWaterNsDayFpSixtyFour",
+            f"{float(s1a['fp64_uncompressed']['nve']['ns_per_day']):.1f}",
+        ),
+        _m(
+            "MetricWaterNsDayStockFpThirtyTwo",
+            f"{float(s1a['stock_fp32_compress']['nve']['ns_per_day']):.1f}",
+        ),
+        _m(
+            "MetricWaterNsDayLeanFpThirtyTwo",
+            f"{float(s1a['leandp_fp64_to_fp32_horner']['nve']['ns_per_day']):.1f}",
+        ),
+        _m("MetricWaterNsDayBigFpSixtyFour", f"{w_big64:.2f}"),
+        _m("MetricWaterNsDayBigStockFpThirtyTwo", f"{w_bigst:.2f}"),
+        _m("MetricWaterNsDayBigLeanFpThirtyTwo", f"{w_bigln:.2f}"),
+        _m("MetricWaterBigSpeedupFpThirtyTwo", f"{w_big_sp:.2f}\\times"),
+        _m(
+            "MetricWaterDiffFpSixtyFour",
+            f"{float(s1a['fp64_uncompressed']['self_diffusion_o']['diffusivity_1e5_cm2_s']):.2f}",
+        ),
+        _m(
+            "MetricWaterDiffStockFpThirtyTwo",
+            f"{float(s1a['stock_fp32_compress']['self_diffusion_o']['diffusivity_1e5_cm2_s']):.2f}",
+        ),
+        _m(
+            "MetricWaterDiffLeanFpThirtyTwo",
+            f"{float(s1a['leandp_fp64_to_fp32_horner']['self_diffusion_o']['diffusivity_1e5_cm2_s']):.2f}",
+        ),
+        _m(
+            "MetricDPAFourCNsDayUncomp",
+            f"{float(s1b['uncompressed_pt2']['nve']['ns_per_day']):.1f}",
+        ),
+        _m(
+            "MetricDPAFourCNsDayStock",
+            f"{float(s1b['stock_0p002_pt2_lowrank_empty']['nve']['ns_per_day']):.1f}",
+        ),
+        _m(
+            "MetricDPAFourCNsDayLowRank",
+            f"{float(s1b['leandp_sobolev_lowrank_0p025_pt2']['nve']['ns_per_day']):.1f}",
+        ),
+        _m("MetricDPAFourCNsDayBigUncomp", f"{d_big_un:.2f}"),
+        _m("MetricDPAFourCNsDayBigStock", f"{d_big_st:.2f}"),
+        _m("MetricDPAFourCNsDayBigLowRank", f"{d_big_lr:.2f}"),
+        _m(
+            "MetricDPAFourCSpeedupBig",
+            f"{float(s1b['throughput_speedup_1536_atoms_vs_uncomp']):.2f}\\times",
+        ),
+        _m("MetricDPAFourCSpeedupBigStock", f"{d_big_st / max(d_big_un, 1.0e-12):.2f}\\times"),
+        _m(
+            "MetricDPAFourCAirNsDayUncomp", f"{float(air_tp['air_uncomp_192atoms_ns_per_day']):.1f}"
+        ),
+        _m(
+            "MetricDPAFourCAirNsDayStock",
+            f"{float(air_tp['air_stock_0p002_192atoms_ns_per_day']):.1f}",
+        ),
+        _m(
+            "MetricDPAFourCAirNsDayLowRank",
+            f"{float(air_tp['air_leandp_lowrank_0p033_192atoms_ns_per_day']):.1f}",
+        ),
+        _m(
+            "MetricDPAFourCAirNsDayBigStock",
+            f"{float(air_tp['air_stock_0p002_1536atoms_ns_per_day']):.2f}",
+        ),
+        _m(
+            "MetricDPAFourCAirNsDayBigLowRank",
+            f"{float(air_tp['air_leandp_lowrank_0p033_1536atoms_ns_per_day']):.2f}",
+        ),
+        _m(
+            "MetricDPAFourCDriftUncomp",
+            f"{float(s1b['uncompressed_pt2']['nve']['nve_drift_mev_atom_ns']):+.4f}",
+        ),
+        _m(
+            "MetricDPAFourCDriftStock",
+            f"{float(s1b['stock_0p002_pt2_lowrank_empty']['nve']['nve_drift_mev_atom_ns']):+.4f}",
+        ),
+        _m(
+            "MetricDPAFourCDriftLowRank",
+            f"{float(s1b['leandp_sobolev_lowrank_0p025_pt2']['nve']['nve_drift_mev_atom_ns']):+.4f}",
+        ),
+        _m(
+            "MetricDPAFourCDiffUncomp",
+            f"{float(s1b['uncompressed_pt2']['self_diffusion_o']['diffusivity_1e5_cm2_s']):.2f}",
+        ),
+        _m(
+            "MetricDPAFourCDiffStock",
+            f"{float(s1b['stock_0p002_pt2_lowrank_empty']['self_diffusion_o']['diffusivity_1e5_cm2_s']):.2f}",
+        ),
+        _m(
+            "MetricDPAFourCDiffLowRank",
+            f"{float(s1b['leandp_sobolev_lowrank_0p025_pt2']['self_diffusion_o']['diffusivity_1e5_cm2_s']):.2f}",
+        ),
+        _m("MetricDPAFourCRdfRmse", f"{float(s1b['rdf_g_oo_rmse_lowrank_vs_stock_0p002']):.3f}"),
+        _m("MetricLYCPubOvfPct", f"{lyc_pub_ovf_frac * 100.0:.1f}\\%"),
+        _m("MetricLYCPubDrift", f"{lyc_pub_dr:+.2f}"),
+        _m(
+            "MetricLYCPubTemp",
+            f"{float(s2['published_lyc1_pure_pb_sel25']['nve']['mean_temp_k']):.1f}",
+        ),
+        _m(
+            "MetricLYCPubDiff",
+            f"{float(s2['published_lyc1_pure_pb_sel25']['li_self_diffusion']['diffusivity_1e5_cm2_s']):.2f}",
+        ),
+        _m("MetricLYCDriftSafe", f"{lyc_safe_dr:+.4f}"),
+        _m(
+            "MetricLYCTempSafe",
+            f"{float(s2['leandp_safe_sel50_fp32_horner']['nve']['mean_temp_k']):.1f}",
+        ),
+        _m(
+            "MetricLYCDiffSafe",
+            f"{float(s2['leandp_safe_sel50_fp32_horner']['li_self_diffusion']['diffusivity_1e5_cm2_s']):.2f}",
+        ),
+        _m(
+            "MetricLYCPubVsSafeDriftRatio",
+            f"{abs(lyc_pub_dr) / max(abs(lyc_safe_dr), 1.0e-12):.1f}\\times",
+        ),
+        _m(
+            "MetricLYCDriftOvf",
+            f"{float(s2['overflow_corrupted_sel22']['nve']['nve_drift_mev_atom_ns']):+.2f}",
+        ),
+        _m(
+            "MetricLYCDiffOvf",
+            f"{float(s2['overflow_corrupted_sel22']['li_self_diffusion']['diffusivity_1e5_cm2_s']):.2f}",
         ),
     ]
-
-    p_par = manifests_dir / "v2_boundary_6stack_parity.json"
-    if p_par.is_file():
-        par = json.loads(p_par.read_text(encoding="utf-8"))
-        v3_diff = float(
-            par["se_e2_a_9manifold_6stack_parity"]["max_well_posed_v3_force_diff_ev_ang"]
-        )
-        lmp_diff = float(
-            par["se_e2_a_9manifold_6stack_parity"]["max_lammps_vs_dpmodel_force_diff_ev_ang"]
-        )
-        neo_red = float(
-            par["dpa4c_cuda_megakernel_cross_stack_parity"]["active_table_reduction_factor"]
-        )
-        lines.extend(
-            [
-                _m("MetricSixStackVThreeDiff", _fmt_sci(v3_diff)),
-                _m("MetricSixStackLammpsDiff", _fmt_sci(lmp_diff)),
-                _m("MetricDPAFourCNeoCacheRed", f"{neo_red:.1f}\\times"),
-            ]
-        )
-    else:
-        lines.extend(
-            [
-                _m("MetricSixStackVThreeDiff", "1.8 \\times 10^{-15}"),
-                _m("MetricSixStackLammpsDiff", "1.0 \\times 10^{-13}"),
-                _m("MetricDPAFourCNeoCacheRed", "22.0\\times"),
-            ]
-        )
-
-    p_lmp = manifests_dir / "v2_lammps_1ns_observables.json"
-    if p_lmp.is_file():
-        lmp = json.loads(p_lmp.read_text(encoding="utf-8"))
-        s1a = lmp["system1a_water_scan_fp32_horner_unlock_1ns"]
-        s1b = lmp["system1b_water_dpa4c_lowrank_megakernel_unlock_1ns"]
-        s2 = lmp["system2_li3ycl6_superionic_sel_overflow_and_fp32_1ns"]["trajectories_1ns_700k"]
-
-        w_gain = float(s1a["prep_metadata"]["single_frame_precision_gain_factor"])
-        w_err_st_mev = float(s1a["prep_metadata"]["stock_fp32_max_force_err_ev_ang"]) * 1000.0
-        w_err_ln = float(s1a["prep_metadata"]["leandp_fp64_to_fp32_max_force_err_ev_ang"])
-        w_dr64 = float(s1a["fp64_uncompressed"]["nve"]["nve_drift_mev_atom_ns"])
-        w_drst = float(s1a["stock_fp32_compress"]["nve"]["nve_drift_mev_atom_ns"])
-        w_drln = float(s1a["leandp_fp64_to_fp32_horner"]["nve"]["nve_drift_mev_atom_ns"])
-        w_dr_ratio = abs(w_drst) / max(abs(w_drln), 1.0e-12)
-        w_qst = float(
-            s1a["stock_fp32_compress"]["nvt_thermostat_work"]["thermostat_heat_work_mev_atom_ns"]
-        )
-        w_qln = float(
-            s1a["leandp_fp64_to_fp32_horner"]["nvt_thermostat_work"][
-                "thermostat_heat_work_mev_atom_ns"
-            ]
-        )
-        w_ns64 = float(s1a["fp64_uncompressed"]["nve"]["ns_per_day"])
-        w_nsln = float(s1a["leandp_fp64_to_fp32_horner"]["nve"]["ns_per_day"])
-        w_big64 = float(s1a["fp64_uncompressed"]["throughput_1536_atoms_ns_per_day"])
-        w_bigln = float(s1a["leandp_fp64_to_fp32_horner"]["throughput_1536_atoms_ns_per_day"])
-        w_big_sp = w_bigln / max(w_big64, 1.0e-12)
-        w_d64 = float(s1a["fp64_uncompressed"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"])
-        w_dst = float(s1a["stock_fp32_compress"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"])
-        w_dln = float(
-            s1a["leandp_fp64_to_fp32_horner"]["self_diffusion_o"]["diffusivity_1e5_cm2_s"]
-        )
-
-        d_ns_un = float(s1b["uncompressed_pt2"]["nve"]["ns_per_day"])
-        d_ns_st = float(s1b["stock_0p002_pt2_lowrank_empty"]["nve"]["ns_per_day"])
-        d_ns_lr = float(s1b["leandp_sobolev_lowrank_0p025_pt2"]["nve"]["ns_per_day"])
-        d_sp_1536 = float(s1b["throughput_speedup_1536_atoms_vs_uncomp"])
-
-        lyc_dr_ovf = float(s2["overflow_corrupted_sel22"]["nve"]["nve_drift_mev_atom_ns"])
-        lyc_dr_safe = float(s2["leandp_safe_sel50_fp32_horner"]["nve"]["nve_drift_mev_atom_ns"])
-        lyc_d_ovf = float(
-            s2["overflow_corrupted_sel22"]["li_self_diffusion"]["diffusivity_1e5_cm2_s"]
-        )
-        lyc_d_safe = float(
-            s2["leandp_safe_sel50_fp32_horner"]["li_self_diffusion"]["diffusivity_1e5_cm2_s"]
-        )
-        lyc_pub_ovf = (
-            float(
-                s2["published_lyc1_pure_pb_sel25"]["neighbor_overflow_audit"][
-                    "frame_overflow_fraction"
-                ]
-            )
-            * 100.0
-        )
-
-        lines.extend(
-            [
-                _m("MetricScanWaterFpGain", f"{w_gain:,.1f}\\times"),
-                _m("MetricScanWaterStockErrMeV", f"{w_err_st_mev:.2f}"),
-                _m("MetricScanWaterLeanErrSci", _fmt_sci(w_err_ln)),
-                _m("MetricWaterDriftFpSixtyFour", f"{w_dr64:+.4f}"),
-                _m("MetricWaterDriftStockFpThirtyTwo", f"{w_drst:+.2f}"),
-                _m("MetricWaterDriftLeanFpThirtyTwo", f"{w_drln:+.4f}"),
-                _m("MetricWaterDriftSuppression", f"{w_dr_ratio:,.0f}\\times"),
-                _m("MetricWaterHeatStock", f"{w_qst:+.2f}"),
-                _m("MetricWaterHeatLean", f"{w_qln:+.2f}"),
-                _m("MetricWaterNsDayFpSixtyFour", f"{w_ns64:.1f}"),
-                _m("MetricWaterNsDayLeanFpThirtyTwo", f"{w_nsln:.1f}"),
-                _m("MetricWaterNsDayBigFpSixtyFour", f"{w_big64:.2f}"),
-                _m("MetricWaterNsDayBigLeanFpThirtyTwo", f"{w_bigln:.2f}"),
-                _m("MetricWaterBigSpeedupFpThirtyTwo", f"{w_big_sp:.2f}\\times"),
-                _m("MetricWaterDiffFpSixtyFour", f"{w_d64:.2f}"),
-                _m("MetricWaterDiffStockFpThirtyTwo", f"{w_dst:.2f}"),
-                _m("MetricWaterDiffLeanFpThirtyTwo", f"{w_dln:.2f}"),
-                _m("MetricDPAFourCNsDayUncomp", f"{d_ns_un:.1f}"),
-                _m("MetricDPAFourCNsDayStock", f"{d_ns_st:.1f}"),
-                _m("MetricDPAFourCNsDayLowRank", f"{d_ns_lr:.1f}"),
-                _m("MetricDPAFourCSpeedupBig", f"{d_sp_1536:.2f}\\times"),
-                _m("MetricLYCDriftOvf", f"{lyc_dr_ovf:+.2f}"),
-                _m("MetricLYCDriftSafe", f"{lyc_dr_safe:+.2f}"),
-                _m("MetricLYCDiffOvf", f"{lyc_d_ovf:.2f}"),
-                _m("MetricLYCDiffSafe", f"{lyc_d_safe:.2f}"),
-                _m("MetricLYCPubOvfPct", f"{lyc_pub_ovf:.1f}\\%"),
-            ]
-        )
-    else:
-        lines.extend(
-            [
-                _m("MetricScanWaterFpGain", "2,480.2\\times"),
-                _m("MetricScanWaterStockErrMeV", "16.19"),
-                _m("MetricScanWaterLeanErrSci", "6.53 \\times 10^{-6}"),
-                _m("MetricWaterDriftFpSixtyFour", "-0.0007"),
-                _m("MetricWaterDriftStockFpThirtyTwo", "+44.14"),
-                _m("MetricWaterDriftLeanFpThirtyTwo", "-0.0072"),
-                _m("MetricWaterDriftSuppression", "6,092\\times"),
-                _m("MetricWaterHeatStock", "+41.73"),
-                _m("MetricWaterHeatLean", "+4.59"),
-                _m("MetricWaterNsDayFpSixtyFour", "5.6"),
-                _m("MetricWaterNsDayLeanFpThirtyTwo", "8.1"),
-                _m("MetricWaterNsDayBigFpSixtyFour", "0.96"),
-                _m("MetricWaterNsDayBigLeanFpThirtyTwo", "6.16"),
-                _m("MetricWaterBigSpeedupFpThirtyTwo", "6.38\\times"),
-                _m("MetricWaterDiffFpSixtyFour", "1.69"),
-                _m("MetricWaterDiffStockFpThirtyTwo", "4.52"),
-                _m("MetricWaterDiffLeanFpThirtyTwo", "1.14"),
-                _m("MetricDPAFourCNsDayUncomp", "22.3"),
-                _m("MetricDPAFourCNsDayStock", "42.8"),
-                _m("MetricDPAFourCNsDayLowRank", "43.9"),
-                _m("MetricDPAFourCSpeedupBig", "1.55\\times"),
-                _m("MetricLYCDriftOvf", "+1203.44"),
-                _m("MetricLYCDriftSafe", "+0.04"),
-                _m("MetricLYCDiffOvf", "221.62"),
-                _m("MetricLYCDiffSafe", "1.01"),
-                _m("MetricLYCPubOvfPct", "100.0\\%"),
-            ]
-        )
 
     text = "\n".join(lines) + "\n"
     if out_tex is not None:
@@ -256,8 +598,8 @@ def _tex_escape(s: str) -> str:
 
 
 def generate_corpus_si_table_tex(manifests_dir: Path, out_tex: Path | None = None) -> str:
-    """Render Supplementary Table S3 (all 33 open-source checkpoints with SHA-256 & unlocks)."""
-    corp = json.loads((manifests_dir / "community_corpus_audit.json").read_text(encoding="utf-8"))
+    """Render Supplementary Table S3 (33 audited checkpoints with 16-hex SHA-256 & provenance)."""
+    corp = _load(manifests_dir, "community_corpus_audit.json")
     models = corp["models"]
     gen_short_map = {
         "Gen-1 (se_e2_a/se_r)": "G1",
@@ -266,28 +608,36 @@ def generate_corpus_si_table_tex(manifests_dir: Path, out_tex: Path | None = Non
         "Gen-4 (DPA-4)": "G4a",
         "Gen-4 (DPA-4c)": "G4b",
     }
+    src_short_map = {
+        "community_external": "ext",
+        "deepmodeling_fixture": "fix",
+        "authors_frozen_toy": "toy",
+    }
 
     rows_tex = [
         "% Auto-generated by paper/sync_latex_metrics.py -- DO NOT EDIT MANUALLY",
         "\\begin{scriptsize}",
-        "\\begin{longtable}{@{}r>{\\raggedright\\arraybackslash}p{3.5cm}"
-        ">{\\raggedright\\arraybackslash}p{2.3cm}p{2.6cm}p{1.8cm}p{1.4cm}"
-        ">{\\raggedright\\arraybackslash}p{2.7cm}@{}}",
-        "\\caption{Complete 33-model open-source MLIP census with SHA-256 digests, "
-        "smoothness/\\texttt{sel} health, and \\textsc{LeanDP} constructive unlocks.}"
-        "\\label{tab:corpus33}\\\\",
+        "\\setlength{\\tabcolsep}{2.8pt}",
+        "\\begin{longtable}{@{}r>{\\raggedright\\arraybackslash}p{4.15cm}"
+        ">{\\raggedright\\arraybackslash}p{2.35cm}p{0.6cm}p{2.25cm}p{1.55cm}p{1.05cm}"
+        ">{\\raggedright\\arraybackslash}p{3.05cm}@{}}",
+        "\\caption{Complete 33-checkpoint audit table with provenance (\\texttt{ext}: external "
+        "community, \\texttt{fix}: \\texttt{deepmd-kit} fixture, \\texttt{toy}: authors' frozen "
+        "analytical-toy \\texttt{.dp}), 16-hex SHA-256 prefixes (full 64-hex digests and URLs in "
+        "\\texttt{manifests/community\\_corpus\\_audit.json}), smoothness/\\texttt{sel} status, "
+        "density margin, and audit outcome.}\\label{tab:corpus33}\\\\",
         "\\toprule",
-        "\\textbf{\\#} & \\textbf{Model ID} & \\textbf{Gen / Descr.} & "
-        "\\textbf{SHA-256 (16-hex)} & \\textbf{Class / \\texttt{sel}} & "
+        "\\textbf{\\#} & \\textbf{Model ID} & \\textbf{Gen / Descr.} & \\textbf{Src} & "
+        "\\textbf{SHA-256 (16)} & \\textbf{Class / \\texttt{sel}} & "
         "$\\rho_{\\mathrm{crit}}/\\rho_{\\mathrm{ref}}$ & "
-        "\\textbf{\\textsc{LeanDP} Constructive Unlock} \\\\",
+        "\\textbf{Audit / Synthesis Outcome} \\\\",
         "\\midrule",
         "\\endfirsthead",
         "\\toprule",
-        "\\textbf{\\#} & \\textbf{Model ID} & \\textbf{Gen / Descr.} & "
-        "\\textbf{SHA-256 (16-hex)} & \\textbf{Class / \\texttt{sel}} & "
+        "\\textbf{\\#} & \\textbf{Model ID} & \\textbf{Gen / Descr.} & \\textbf{Src} & "
+        "\\textbf{SHA-256 (16)} & \\textbf{Class / \\texttt{sel}} & "
         "$\\rho_{\\mathrm{crit}}/\\rho_{\\mathrm{ref}}$ & "
-        "\\textbf{\\textsc{LeanDP} Constructive Unlock} \\\\",
+        "\\textbf{Audit / Synthesis Outcome} \\\\",
         "\\midrule",
         "\\endhead",
         "\\bottomrule",
@@ -300,12 +650,13 @@ def generate_corpus_si_table_tex(manifests_dir: Path, out_tex: Path | None = Non
         dtype = _tex_escape(str(m["descriptor_type"]))
         fmt = _tex_escape(str(m["format"]))
         gcol = f"{gshort} \\texttt{{{dtype}}} ({fmt})"
+        scol = f"\\texttt{{{src_short_map.get(str(m['source_group']), str(m['source_group']))}}}"
         sha16 = f"\\texttt{{{str(m['sha256'])[:16]}}}"
         raw_cls = str(m["global_smoothness_class"])
         if raw_cls.startswith("C4 ("):
             sm_tex = "$C^4$ (RMS)"
         elif raw_cls.startswith("C0 ("):
-            sm_tex = "RMS knee"
+            sm_tex = "RMS div."
         elif raw_cls in ("C1", "C2", "C3", "C4"):
             sm_tex = f"$C^{raw_cls[1:]}$"
         else:
@@ -317,24 +668,31 @@ def generate_corpus_si_table_tex(manifests_dir: Path, out_tex: Path | None = Non
 
         if m.get("leandp_dpa4c_low_rank_active"):
             red = float(m.get("table_memory_reduction_factor") or 1.0)
-            unlock_col = f"Low-rank Mega-Kernel ({red:.1f}$\\times$ cache)"
+            out_col = f"Low-rank active ({red:.1f}$\\times$ @ corpus stride)"
         elif m.get("table_memory_reduction_factor") and m["descriptor_type"] == "dpa4c":
             red = float(m["table_memory_reduction_factor"])
-            unlock_col = f"Certified $h^*$ ({red:.1f}$\\times$ cache)"
+            out_col = f"Full-rank ({red:.1f}$\\times$ @ corpus stride)"
         elif m.get("fp32_precision_gain_factor") is not None:
             fg = float(m["fp32_precision_gain_factor"])
-            unlock_col = f"\\texttt{{fp64->fp32}} ({fg:.1f}$\\times$ force)"
-        elif m.get("dpa4_edge_norm") is True:
-            amp = float(m.get("rmsnorm_dimer_boundary_amplification") or 1.0)
-            if amp > 1.0e8:
-                unlock_col = "\\texttt{RMSNorm} knee audited"
-            else:
-                unlock_col = f"\\texttt{{RMSNorm}} audit ({amp:.1f}$\\times$)"
+            out_col = f"\\texttt{{fp64->fp32}} ({fg:.1f}$\\times$ force)"
+        elif m.get("rmsnorm_boundary_diverges"):
+            out_col = "Static \\texttt{RMSNorm}: div."
+        elif (
+            m.get("rmsnorm_amp_is_static_formula")
+            and m.get("rmsnorm_dimer_boundary_amplification") is not None
+        ):
+            amp = float(m["rmsnorm_dimer_boundary_amplification"])
+            out_col = (
+                "Static \\texttt{RMSNorm}: $10^{7}$"
+                if amp >= 1.0e6
+                else f"Static \\texttt{{RMSNorm}}: {amp:.1f}$\\times$"
+            )
         else:
-            unlock_col = "Graph-$C^2$ verified"
+            o3_st = str(m.get("o3_isotropy_status", ""))
+            out_col = "Unchecked TS" if "unchecked" in o3_st else "Static metadata audited"
 
         rows_tex.append(
-            f"{idx} & {mid} & {gcol} & {sha16} & {cls_col} & {marg_col} & {unlock_col} \\\\"
+            f"{idx} & {mid} & {gcol} & {scol} & {sha16} & {cls_col} & {marg_col} & {out_col} \\\\"
         )
 
     rows_tex.extend(["\\end{longtable}", "\\end{scriptsize}"])
