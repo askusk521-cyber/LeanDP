@@ -32,7 +32,7 @@
       "pr_url": "https://github.com/deepmodeling/deepmd-kit/pull/6227",
       "head_branch": "fix/tabulate-descriptor-resnet-dt",
       "head_commit_sha": "55d785fcfd1dc8599b791fb506fa9b5106da2c1a",
-      "review_status": "OPEN (approved by @njzjz at 55d785fc; collaborator review addressed; 3/3 checks green)",
+      "review_status": "OPEN (approved by @njzjz at 55d785fc; earlier CHANGES_REQUESTED addressed in 55d785fc, awaiting @OutisLi re-review; 3/3 checks green)",
       "target_files": [
         "deepmd/utils/tabulate_math.py",
         "deepmd/dpmodel/descriptor/dpa1.py",
