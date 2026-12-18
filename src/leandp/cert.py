@@ -1,4 +1,8 @@
-"""6th-order Riccati interval Taylor-jet propagation and quintic spline force certification."""
+"""Out-of-TCB 6th-order Riccati interval Taylor-jet mirror and quintic spline bounds.
+
+This module is a fast Python ``float64`` diagnostic mirror (outside the ``leandp-cert``
+Lean 4 dyadic TCB). For certification runs, prefer :mod:`leandp.lean_backend`.
+"""
 
 from __future__ import annotations
 
@@ -105,16 +109,27 @@ class IntervalVec:
         )
 
     def linear(self, weight: np.ndarray, bias: np.ndarray | None = None) -> IntervalVec:
-        """Row-vector affine layer ``x @ W + b`` matching ``dpmodel`` ``NativeLayer``."""
+        """Row-vector affine layer ``x @ W + b`` with Higham ``gamma_n`` rounding margin."""
         w_pos = np.maximum(weight, 0.0)
         w_neg = np.minimum(weight, 0.0)
+        w_neg_abs = -w_neg
         raw_lo = self.lo @ w_pos + self.hi @ w_neg
         raw_hi = self.hi @ w_pos + self.lo @ w_neg
+        # Higham |fl(x.y) - x.y| <= gamma_n (|x|.|y|) stays sound even under cancellation.
+        n_terms = max(1, int(weight.shape[0]) + (2 if bias is not None else 1))
+        u = IEEE754_FLOAT64_UNIT_ROUNDOFF
+        gamma = (n_terms * u) / max(1.0 - n_terms * u, 0.5)
+        abs_lo_sum = np.abs(self.lo) @ w_pos + np.abs(self.hi) @ w_neg_abs
+        abs_hi_sum = np.abs(self.hi) @ w_pos + np.abs(self.lo) @ w_neg_abs
         if bias is not None:
             raw_lo = raw_lo + bias
             raw_hi = raw_hi + bias
-        ulps = max(2, int(weight.shape[0]) + 2)
-        lo, hi = _outward_pad(raw_lo, raw_hi, ulps=ulps)
+            b_abs = np.abs(bias)
+            abs_lo_sum = abs_lo_sum + b_abs
+            abs_hi_sum = abs_hi_sum + b_abs
+        pad_lo = gamma * abs_lo_sum
+        pad_hi = gamma * abs_hi_sum
+        lo, hi = _outward_pad(raw_lo - pad_lo, raw_hi + pad_hi, ulps=2)
         return IntervalVec(lo, hi)
 
 

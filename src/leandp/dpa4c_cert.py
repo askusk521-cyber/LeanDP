@@ -18,12 +18,14 @@ Implements Stage 1 (Issue #3) for `DescrptDPA4C` (`deepmd-kit 3.2.x`):
 
 from __future__ import annotations
 
+import collections
 import io
 import json
 import math
 import pickle
 import zipfile
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -88,9 +90,16 @@ def load_pt_zip_state_dict(pt_path: Path | str) -> tuple[dict[str, Any], dict[st
         pkl_name = pkl_entries[0]
         prefix = pkl_name[: -len("/data.pkl")] if pkl_name.endswith("/data.pkl") else ""
 
+        allowed_globals: dict[tuple[str, str], Any] = {
+            ("collections", "OrderedDict"): collections.OrderedDict,
+            ("builtins", "set"): set,
+            ("builtins", "frozenset"): frozenset,
+            ("builtins", "slice"): slice,
+        }
+
         class _NumpyTorchUnpickler(pickle.Unpickler):
             def find_class(self, module: str, name: str) -> Any:
-                if name == "_rebuild_tensor_v2":
+                if (module, name) == ("torch._utils", "_rebuild_tensor_v2"):
 
                     def _rebuild(
                         storage: np.ndarray,
@@ -119,13 +128,25 @@ def load_pt_zip_state_dict(pt_path: Path | str) -> tuple[dict[str, Any], dict[st
                         return chunk.reshape(size).copy()
 
                     return _rebuild
-                if "Storage" in name:
+                if module == "torch" and name in dtype_map:
                     return type(name, (), {})
-                return super().find_class(module, name)
+                if (module, name) in allowed_globals:
+                    return allowed_globals[(module, name)]
+                raise pickle.UnpicklingError(
+                    f"Disallowed pickle global {module}.{name} in {pt_path}"
+                )
 
             def persistent_load(self, pid: Any) -> np.ndarray:
-                _, storage_type, key, _, _ = pid
-                dt = dtype_map.get(storage_type.__name__, np.float32)
+                if not (isinstance(pid, tuple) and len(pid) >= 3 and pid[0] == "storage"):
+                    raise pickle.UnpicklingError(f"Unsupported persistent_load PID: {pid!r}")
+                _, storage_type, key, *__ = pid
+                st_name = storage_type.__name__
+                if st_name not in dtype_map:
+                    raise ValueError(
+                        f"Unsupported PyTorch storage dtype {st_name!r} in {pt_path} "
+                        f"(supported: {sorted(dtype_map)})"
+                    )
+                dt = dtype_map[st_name]
                 data_path = f"{prefix}/data/{key}" if prefix else f"data/{key}"
                 return np.frombuffer(zf.read(data_path), dtype=dt).copy()
 
@@ -200,31 +221,38 @@ def eval_dpa4c_radial_branch_exact_d012(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Evaluate exact `fp64` `(values, first, second)` of `[radial_embedding, radial_mode_head]`."""
     r = np.asarray(r_1d, dtype=np.float64).reshape(-1, 1)
-    rcut = float(descriptor.rcut)
     rb = descriptor.radial_basis
     is_bessel = getattr(rb, "basis_type", "bessel") == "bessel"
 
     if is_bessel:
-        norm = math.sqrt(2.0 / rcut)
+        # Upstream `RadialBasis.call` computes `w * sinc(w * r / pi) = sin(w * r) / r`
+        # (no `sqrt(2 / rcut)` factor), matching `LeanDP.Cert.besselRBF`.
         w = np.asarray(rb.adam_freqs, dtype=np.float64).reshape(1, -1)
         wr = r * w
         r_safe = np.where(r == 0.0, 1.0, r)
-        b0 = np.where(r == 0.0, norm * w, norm * np.sin(wr) / r_safe)
+        b0 = np.where(r == 0.0, w, np.sin(wr) / r_safe)
         b1 = np.where(
             r == 0.0,
             0.0,
-            norm * (w * r * np.cos(wr) - np.sin(wr)) / (r_safe**2),
+            (w * r * np.cos(wr) - np.sin(wr)) / (r_safe**2),
         )
         b2 = np.where(
             r == 0.0,
-            -norm * (w**3) / 3.0,
-            norm
-            * (-(w**2) * (r**2) * np.sin(wr) - 2.0 * w * r * np.cos(wr) + 2.0 * np.sin(wr))
+            -(w**3) / 3.0,
+            (-(w**2) * (r**2) * np.sin(wr) - 2.0 * w * r * np.cos(wr) + 2.0 * np.sin(wr))
             / (r_safe**3),
         )
     else:
-        centers = np.asarray(rb.centers, dtype=np.float64).reshape(1, -1)
-        coeff = float(np.asarray(rb.coeff, dtype=np.float64).reshape(-1)[0])
+        centers_raw = getattr(rb, "adam_freqs", None)
+        if centers_raw is None:
+            centers_raw = getattr(rb, "centers", None)
+        coeff_raw = getattr(rb, "gaussian_coeff", None)
+        if coeff_raw is None:
+            coeff_raw = getattr(rb, "coeff", None)
+        if centers_raw is None or coeff_raw is None:
+            raise ValueError(f"Gaussian RadialBasis missing centers/gaussian_coeff: {rb!r}")
+        centers = np.asarray(centers_raw, dtype=np.float64).reshape(1, -1)
+        coeff = float(np.asarray(coeff_raw, dtype=np.float64).reshape(-1)[0])
         diff = r - centers
         b0 = np.exp(coeff * diff * diff)
         b1 = 2.0 * coeff * diff * b0
@@ -423,14 +451,24 @@ def build_dpa4c_tables(
         subspace = vt[:rank_k][::-1].T  # increasing singular value storage order
         col_scale = v_scale_unw
     elif low_rank_mode == "leandp_sobolev":
-        # Physical-domain C3CutoffEnvelope L2 Sobolev-H1 weighted SVD:
-        # Fits `g_c(r) * E_5(r/r_c)` and `(g_c(r) * E_5(r/r_c))'` over `r in [r_min, r_c]`
-        # in the Euclidean L2 norm across scalar channels (matching
-        # `dpa4c_window_gated_force_error_le` without inflating dead channels via `1/value_scale`)!
+        # Physical-domain C3CutoffEnvelope Euclidean-L2 Sobolev-H1 weighted SVD:
+        # Fits `g_c(r) * E_5(r/r_c)` and `0.25 * (g_c(r) * E_5(r/r_c))'` over `r in [r_min, r_c]`
+        # without per-channel `1/value_scale` normalization.
         gated_val = (val_sc * env_v)[phys_mask]
         gated_der = (fst_sc * env_v + val_sc * env_d)[phys_mask]
         col_scale = np.ones_like(v_scale_unw)
         samples = np.concatenate([gated_val, gated_der * 0.25], axis=0)
+        _, _, vt = np.linalg.svd(samples, full_matrices=False)
+        subspace = vt[:rank_k][::-1].T
+    elif low_rank_mode == "pr6255_sobolev":
+        # Exact mirror of upstream PR #6255 (`0004-pr6255-dpa4c-sobolev-envelope-lowrank.patch`):
+        # divides enveloped `[target_val, target_der * 1.0]` by per-channel `value_scale`.
+        gated_val = (val_sc * env_v)[phys_mask]
+        gated_der = (fst_sc * env_v + val_sc * env_d)[phys_mask]
+        col_scale = np.maximum(np.max(np.abs(gated_val), axis=0), tiny)
+        samples = (
+            np.concatenate([gated_val, gated_der * STOCK_LOW_RANK_SLOPE_LENGTH], axis=0) / col_scale
+        )
         _, _, vt = np.linalg.svd(samples, full_matrices=False)
         subspace = vt[:rank_k][::-1].T
     else:
@@ -450,6 +488,7 @@ def build_dpa4c_tables(
     phys_gated_slp_err = float(
         np.max(np.abs(((rec_fst - fst_sc) * env_v + (rec_val - val_sc) * env_d)[phys_mask]))
     )
+    max_phys_gated_val = float(np.max(np.abs((val_sc * env_v)[phys_mask])))
     max_phys_gated_slp = float(np.max(np.abs((fst_sc * env_v + val_sc * env_d)[phys_mask])))
 
     if low_rank_mode == "upstream":
@@ -460,7 +499,10 @@ def build_dpa4c_tables(
     elif low_rank_mode == "upstream_forced":
         adopted = True
     else:
-        adopted = bool(phys_gated_slp_err <= sobolev_rel_tol * max(max_phys_gated_slp, tiny))
+        adopted = bool(
+            phys_gated_val_err <= sobolev_rel_tol * max(max_phys_gated_val, tiny)
+            and phys_gated_slp_err <= sobolev_rel_tol * max(max_phys_gated_slp, tiny)
+        )
 
     if not adopted:
         return DPA4CTableArtifacts(
@@ -629,9 +671,23 @@ def _eval_holomorphic_dpa4c_total_energy(
 
     if table_artifacts is None:
         # Exact holistic radial basis + SwiGLUMLP in fp64 / complex128
-        norm = math.sqrt(2.0 / rcut)
-        w_freq = np.asarray(descrpt.radial_basis.adam_freqs, dtype=np.float64).reshape(1, -1)
-        rb_val = norm * np.sin(distance * w_freq) / distance
+        rb = descrpt.radial_basis
+        is_bessel = getattr(rb, "basis_type", "bessel") == "bessel"
+        if is_bessel:
+            w_freq = np.asarray(rb.adam_freqs, dtype=np.float64).reshape(1, -1)
+            rb_val = np.sin(distance * w_freq) / distance
+        else:
+            centers_raw = getattr(rb, "adam_freqs", None)
+            if centers_raw is None:
+                centers_raw = getattr(rb, "centers", None)
+            coeff_raw = getattr(rb, "gaussian_coeff", None)
+            if coeff_raw is None:
+                coeff_raw = getattr(rb, "coeff", None)
+            if centers_raw is None or coeff_raw is None:
+                raise ValueError(f"Gaussian RadialBasis missing centers/gaussian_coeff: {rb!r}")
+            centers = np.asarray(centers_raw, dtype=np.float64).reshape(1, -1)
+            coeff = float(np.asarray(coeff_raw, dtype=np.float64).reshape(-1)[0])
+            rb_val = np.exp((distance - centers) ** 2 * coeff)
         h_cur = rb_val
         for lyr in descrpt.radial_embedding.layers[:-1]:
             w_m = np.asarray(lyr.w, dtype=np.float64)
@@ -739,57 +795,38 @@ def _eval_holomorphic_dpa4c_total_energy(
                 y_f = y_f + np.concatenate([h_fit, h_fit], axis=1)
         h_fit = y_f
 
-    out_std = np.asarray(model.atomic_model.out_std, dtype=np.float64)[0, atype_1d, 0:1]
+    # Upstream `BaseAtomicModel.apply_out_stat` (`DPEnergyAtomicModel`) adds `out_bias` only
+    # and does NOT multiply energy outputs by `out_std`.
     out_bias = np.asarray(model.atomic_model.out_bias, dtype=np.float64)[0, atype_1d, 0:1]
-    atom_e = h_fit * out_std + out_bias
+    bias_atom_e = getattr(fitting, "bias_atom_e", None)
+    if bias_atom_e is not None:
+        bae = np.asarray(bias_atom_e, dtype=np.float64).reshape(-1, 1)[atype_1d]
+        atom_e = h_fit + bae + out_bias
+    else:
+        atom_e = h_fit + out_bias
     return np.sum(atom_e)
 
 
 def _eval_holomorphic_readout(readout: Any, moments: np.ndarray) -> np.ndarray:
     """Evaluate `InvariantReadout` in `float64` or `complex128` without dtype downcasting."""
-    n_nodes = moments.shape[0]
-    c0 = readout.degree_channels[0]
-    aligned_blocks = []
-    for deg in range(1, readout.lmax + 1):
-        start, stop = readout.degree_offsets[deg], readout.degree_offsets[deg + 1]
-        width = readout.degree_channels[deg]
-        blk = moments[:, start:stop].reshape(n_nodes, 2 * deg + 1, width)
-        if deg <= 2:
-            w_al = np.asarray(readout.channel_alignment[deg - 1].w, dtype=np.float64)
-            blk = blk @ w_al + blk
-        aligned_blocks.append(blk)
-
-    # 1. Exact upper-triangular Frobenius-isometric Gram per non-scalar degree
-    gram_parts = []
-    g_idx = np.asarray(readout.gram_index, dtype=np.int64)
-    g_sc = np.asarray(readout.gram_scale, dtype=np.float64)
-    for deg_m1, blk in enumerate(aligned_blocks):
-        gram_full = np.einsum("nmi,nmj->nij", blk, blk).reshape(n_nodes, -1)
-        g_lo, g_hi = readout.gram_offsets[deg_m1], readout.gram_offsets[deg_m1 + 1]
-        gram_parts.append(gram_full[:, g_idx[g_lo:g_hi]] * g_sc[None, g_lo:g_hi])
-    gram_feat = np.concatenate(gram_parts, axis=-1)
-
-    # 2. Projected bispectrum & quartic invariants — promote readout weights temporarily
-    # to float64 so `readout.call` preserves `complex128`!
-    saved_State = []
+    saved_state = []
     for lyr in readout.channel_alignment:
-        saved_State.append((lyr, "w", lyr.w))
+        saved_state.append((lyr, "w", lyr.w))
         lyr.w = np.asarray(lyr.w, dtype=np.float64)
     for lyr in readout.probe_projections:
         if lyr is not None:
-            saved_State.append((lyr, "w", lyr.w))
+            saved_state.append((lyr, "w", lyr.w))
             lyr.w = np.asarray(lyr.w, dtype=np.float64)
     for attr in ("gram_scale", "bispectrum_coupling", "probe_scale"):
         if hasattr(readout, attr):
             old_v = getattr(readout, attr)
-            saved_State.append((readout, attr, old_v))
+            saved_state.append((readout, attr, old_v))
             setattr(readout, attr, np.asarray(old_v, dtype=np.float64))
     try:
         out = readout.call(moments)
     finally:
-        for obj, attr, old_v in saved_State:
+        for obj, attr, old_v in saved_state:
             setattr(obj, attr, old_v)
-    _ = (c0, gram_feat)
     return out
 
 
@@ -842,19 +879,19 @@ def eval_dpa4c_energy_and_forces(
     return e_real, forces
 
 
-def compute_dpa4c_rigorous_sensitivity(
+def estimate_dpa4c_empirical_sensitivity(
     model: Any,
     active_types: Sequence[int],
     *,
     probe_frames: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray | None]],
     charge_spin: tuple[float, float] = (0.0, 1.0),
 ) -> tuple[float, float]:
-    """Compute a mathematically sound `(pair_scale_max, readout_and_fit_lip)` upper bound.
+    """Compute an **empirical** local ``(pair_scale_max, readout_and_fit_lip)`` estimate.
 
-    Evaluates exact `PairFiLM` operator norms across all active element pairs $(a, b)$ and
-    bounds the node-level Fréchet derivative $\\|\\partial E_i / \\partial X_i\\|_2 \\cdot
-    \\max(1 / d^{(0)}, 1 / d^{(+)})$ across the reachable moment ball enclosing `probe_frames`
-    with an explicit $1.5\\times$ Lipschitz neighborhood safety factor.
+    Evaluates exact `PairFiLM` operator norms across `active_types` and samples the node-level
+    complex-step Fréchet derivative ``||dE_i / d(moments_i)||_2 * max(1/d^(0), 1/d^(+))`` on
+    `probe_frames` (scaled by an empirical ``1.5 * sqrt((lmax+1)^2)`` safety factor). This is
+    NOT a rigorous global Lipschitz constant over all atomic configurations or elements.
     """
     descrpt = model.atomic_model.descriptor
     fitting = model.atomic_model.fitting_net
@@ -967,7 +1004,6 @@ def compute_dpa4c_rigorous_sensitivity(
             else 0.0
         )
         ctebd = tebd[atype_1d] + ts_node
-        out_std = np.asarray(model.atomic_model.out_std, dtype=np.float64)[0, atype_1d, 0:1]
 
         # Exact node-wise gradient dE_i / d(moms_i) via complex-step on each moment column
         moms_c = moms.astype(np.complex128)
@@ -984,25 +1020,36 @@ def compute_dpa4c_rigorous_sensitivity(
                 )
                 zf = h_f @ wf + bf
                 act_n = getattr(lyr, "activation_function", None)
-                yf = (
-                    zf / (1.0 + np.exp(-zf))
-                    if act_n == "silu"
-                    else (np.tanh(zf) if act_n == "tanh" else zf)
-                )
-                if getattr(lyr, "resnet", False) and wf.shape[1] == wf.shape[0]:
-                    yf = yf + h_f
+                if act_n == "silu":
+                    yf = zf / (1.0 + np.exp(-zf))
+                elif act_n == "tanh":
+                    yf = np.tanh(zf)
+                elif act_n in (None, "none", "linear"):
+                    yf = zf
+                else:
+                    raise ValueError(f"Unsupported DPA-4c fitting activation: {act_n!r}")
+                if getattr(lyr, "idt", None) is not None and np.size(lyr.idt) > 0:
+                    yf = yf * np.asarray(lyr.idt, dtype=np.float64).reshape(1, -1)
+                if getattr(lyr, "resnet", False):
+                    if wf.shape[1] == wf.shape[0]:
+                        yf = yf + h_f
+                    elif wf.shape[1] == 2 * wf.shape[0]:
+                        yf = yf + np.concatenate([h_f, h_f], axis=1)
                 h_f = yf
-            e_nodes = h_f * out_std
-            grad_moms[:, col] = np.imag(e_nodes[:, 0]) / eta
+            grad_moms[:, col] = np.imag(h_f[:, 0]) / eta
             moms_c[:, col] = moms[:, col]
 
         inv_div_max = 1.0 / np.min(divs, axis=-1)  # <= 2.0
         node_norms = np.linalg.norm(grad_moms, axis=-1) * inv_div_max
         max_node_sens = max(max_node_sens, float(np.max(node_norms)))
 
-    # Multiply by 1.5x ball-radius margin + sqrt(2l+1) angular harmonic Frobenius factor
+    # Empirical neighborhood margin * sqrt((lmax+1)^2) angular harmonic factor
     ang_harm_factor = math.sqrt(float((int(descrpt.lmax) + 1) ** 2))
     return max_sc, 1.5 * ang_harm_factor * max(max_node_sens, 1.0e-6)
+
+
+# Backward-compatible alias (prefer `estimate_dpa4c_empirical_sensitivity`).
+compute_dpa4c_rigorous_sensitivity = estimate_dpa4c_empirical_sensitivity
 
 
 def certify_dpa4c_checkpoint(
@@ -1013,6 +1060,7 @@ def certify_dpa4c_checkpoint(
     low_rank_mode: str = "leandp_sobolev",
     subdivisions: int = 256,
     target_force_tol: float | None = None,
+    max_workers: int = 1,
 ) -> dict[str, Any]:
     """Run native Lean 4 `leandp-cert` (`certify_dpa4c`) and empirical force checks on `.pt`."""
     model, model_params = load_dpa4c_dpmodel(pt_path)
@@ -1054,28 +1102,31 @@ def certify_dpa4c_checkpoint(
     r_min_q = Fraction(min_nbor_dist)
     r_min_f = float(r_min_q)
     active_types = sorted(set(m_global_t.tolist()) | set(w18_global_t.tolist()))
-    pair_scale_max, readout_fit_lip = compute_dpa4c_rigorous_sensitivity(
+    pair_scale_max, readout_fit_lip = estimate_dpa4c_empirical_sensitivity(
         model, active_types, probe_frames=probe_frames
     )
 
-    # Check stock upstream low-rank acceptance at default stride = 0.002 A
+    # Check stock upstream, unscaled LeanDP Sobolev, and exact PR #6255 low-rank at h = 0.002 A
     stock_lr_0p002 = build_dpa4c_tables(
         descrpt, 0.002, low_rank_mode="upstream", min_nbor_dist=r_min_f
     )
     sobolev_lr_0p002 = build_dpa4c_tables(
         descrpt, 0.002, low_rank_mode="leandp_sobolev", min_nbor_dist=r_min_f
     )
+    pr6255_lr_0p002 = build_dpa4c_tables(
+        descrpt, 0.002, low_rank_mode="pr6255_sobolev", min_nbor_dist=r_min_f
+    )
 
-    # Representative output/residual weights for native Lean 4 6-Jet + IntervalDyadic subspace cert!
-    rep_art = build_dpa4c_tables(descrpt, 0.02, low_rank_mode=low_rank_mode, min_nbor_dist=r_min_f)
     rb = descrpt.radial_basis
     is_bessel = getattr(rb, "basis_type", "bessel") == "bessel"
-    freqs = (
-        np.asarray(rb.adam_freqs, dtype=np.float64).reshape(-1).tolist()
-        if is_bessel
-        else np.asarray(rb.centers, dtype=np.float64).reshape(-1).tolist()
-    )
-    g_coeff = -1.0 if is_bessel else float(np.asarray(rb.coeff, dtype=np.float64).reshape(-1)[0])
+    freqs_raw = getattr(rb, "adam_freqs", None)
+    if freqs_raw is None:
+        freqs_raw = getattr(rb, "centers", None)
+    if freqs_raw is None:
+        raise ValueError(f"RadialBasis missing frequencies/centers: {rb!r}")
+    freqs = np.asarray(freqs_raw, dtype=np.float64).reshape(-1).tolist()
+    g_coeff_raw = getattr(rb, "gaussian_coeff", getattr(rb, "coeff", -1.0))
+    g_coeff = -1.0 if is_bessel else float(np.asarray(g_coeff_raw, dtype=np.float64).reshape(-1)[0])
     hidden_ws = [
         np.asarray(lyr.w, dtype=np.float64) for lyr in descrpt.radial_embedding.layers[:-1]
     ]
@@ -1084,46 +1135,105 @@ def certify_dpa4c_checkpoint(
         if descrpt.radial_mode_head is None
         else np.asarray(descrpt.radial_mode_head.w, dtype=np.float64)
     )
+    out_scale_f = float(getattr(descrpt.radial_embedding, "output_scale", 1.0))
+    env_p = int(getattr(getattr(descrpt, "edge_envelope", None), "p", 5) or 5)
+    n_nbor_cap = 28
+    for cf, _, cellf in probe_frames:
+        _, dst_p, _, _ = _build_directed_edge_list(cf, float(descrpt.rcut), cell=cellf)
+        if dst_p.size > 0:
+            n_nbor_cap = max(n_nbor_cap, int(np.max(np.bincount(dst_p))))
 
-    lean_certs, rec_stride = certify_dpa4c_via_lean(
-        rcut=float(descrpt.rcut),
-        min_nbor_dist=r_min_q,
-        n_nbor_max=28,
-        is_bessel=is_bessel,
-        freqs=freqs,
-        gaussian_coeff=g_coeff,
-        hidden_weights=hidden_ws,
-        output_weight=rep_art.projected_output_weight_fp64,
-        output_scale=float(getattr(descrpt.radial_embedding, "output_scale", 1.0)),
-        mode_head_weight=mode_w,
-        residual_output_weight=rep_art.residual_output_weight_fp64,
-        pair_scale_max=pair_scale_max,
-        readout_and_fit_lip=readout_fit_lip,
-        angular_lip=float(descrpt.lmax),
-        subdivisions=subdivisions,
-        strides=strides,
-        target_force_tol=target_force_tol,
-        prec=-53,
-        depth=12,
-    )
-
-    rows: list[dict[str, Any]] = []
-    violations = 0
+    # Build per-stride artifacts first so every low-rank stride certifies its OWN SVD subspace.
     eligible_lr = int(descrpt.channels) in COMPILED_LOW_RANK_BASIS
-    for h_q, lc in zip(strides, lean_certs, strict=True):
+    stride_artifacts: list[
+        tuple[
+            Fraction,
+            DPA4CTableArtifacts,
+            DPA4CTableArtifacts,
+            DPA4CTableArtifacts | None,
+            DPA4CTableArtifacts | None,
+        ]
+    ] = []
+    for h_q in strides:
         h_f = float(h_q)
         art_full = build_dpa4c_tables(descrpt, h_f, low_rank_mode="none", min_nbor_dist=r_min_f)
         art_act = build_dpa4c_tables(
             descrpt, h_f, low_rank_mode=low_rank_mode, min_nbor_dist=r_min_f
+        )
+        art_pr6255 = (
+            build_dpa4c_tables(descrpt, h_f, low_rank_mode="pr6255_sobolev", min_nbor_dist=r_min_f)
+            if eligible_lr
+            else None
         )
         art_forced = (
             build_dpa4c_tables(descrpt, h_f, low_rank_mode="upstream_forced", min_nbor_dist=r_min_f)
             if eligible_lr
             else None
         )
+        stride_artifacts.append((h_q, art_full, art_act, art_pr6255, art_forced))
 
+    if any(art_act.low_rank_adopted for _, _, art_act, _, _ in stride_artifacts):
+        _ = max_workers  # Single batched Lean call shares the SwiGLU 6-jet across all strides.
+        lean_certs, rec_stride = certify_dpa4c_via_lean(
+            rcut=float(descrpt.rcut),
+            min_nbor_dist=r_min_q,
+            n_nbor_max=n_nbor_cap,
+            is_bessel=is_bessel,
+            freqs=freqs,
+            gaussian_coeff=g_coeff,
+            hidden_weights=hidden_ws,
+            output_weights=[
+                art_act.projected_output_weight_fp64 for _, _, art_act, _, _ in stride_artifacts
+            ],
+            output_scale=out_scale_f,
+            mode_head_weight=mode_w,
+            residual_output_weights=[
+                art_act.residual_output_weight_fp64 for _, _, art_act, _, _ in stride_artifacts
+            ],
+            pair_scale_max=pair_scale_max,
+            readout_and_fit_lip=readout_fit_lip,
+            angular_lip=float(descrpt.lmax),
+            env_p=env_p,
+            subdivisions=subdivisions,
+            strides=strides,
+            target_force_tol=target_force_tol,
+            prec=-53,
+            depth=12,
+        )
+    else:
+        first_act = stride_artifacts[0][2]
+        lean_certs, rec_stride = certify_dpa4c_via_lean(
+            rcut=float(descrpt.rcut),
+            min_nbor_dist=r_min_q,
+            n_nbor_max=n_nbor_cap,
+            is_bessel=is_bessel,
+            freqs=freqs,
+            gaussian_coeff=g_coeff,
+            hidden_weights=hidden_ws,
+            output_weight=first_act.projected_output_weight_fp64,
+            output_scale=out_scale_f,
+            mode_head_weight=mode_w,
+            residual_output_weight=first_act.residual_output_weight_fp64,
+            pair_scale_max=pair_scale_max,
+            readout_and_fit_lip=readout_fit_lip,
+            angular_lip=float(descrpt.lmax),
+            env_p=env_p,
+            subdivisions=subdivisions,
+            strides=strides,
+            target_force_tol=target_force_tol,
+            prec=-53,
+            depth=12,
+        )
+
+    rows: list[dict[str, Any]] = []
+    violations = 0
+    for (h_q, art_full, art_act, art_pr6255, art_forced), lc in zip(
+        stride_artifacts, lean_certs, strict=True
+    ):
+        h_f = float(h_q)
         emp_full = 0.0
         emp_act = 0.0
+        emp_pr6255: float | None = 0.0 if (art_pr6255 and art_pr6255.low_rank_adopted) else None
         emp_forced: float | None = 0.0 if art_forced is not None else None
         for (cf, tf, cellf), f_ref in zip(probe_frames, ref_forces, strict=True):
             _, f_full = eval_dpa4c_energy_and_forces(model, cf, tf, cellf, table_artifacts=art_full)
@@ -1135,6 +1245,11 @@ def certify_dpa4c_checkpoint(
                 emp_act = max(emp_act, float(np.max(np.linalg.norm(f_lr - f_ref, axis=-1))))
             else:
                 emp_act = emp_full
+            if art_pr6255 is not None and art_pr6255.low_rank_adopted and emp_pr6255 is not None:
+                _, f_pr = eval_dpa4c_energy_and_forces(
+                    model, cf, tf, cellf, table_artifacts=art_pr6255
+                )
+                emp_pr6255 = max(emp_pr6255, float(np.max(np.linalg.norm(f_pr - f_ref, axis=-1))))
             if art_forced is not None and emp_forced is not None:
                 _, f_forced = eval_dpa4c_energy_and_forces(
                     model, cf, tf, cellf, table_artifacts=art_forced
@@ -1152,6 +1267,11 @@ def certify_dpa4c_checkpoint(
             if emp_forced is not None and emp_act > 0.0
             else 1.0
         )
+        pr6255_gain_3d = (
+            float(emp_forced) / max(emp_pr6255, 1.0e-30)
+            if emp_forced is not None and emp_pr6255 is not None and emp_pr6255 > 0.0
+            else None
+        )
 
         rows.append(
             {
@@ -1160,14 +1280,19 @@ def certify_dpa4c_checkpoint(
                 "table_segments": lc.table_segments,
                 "empirical_fullrank_fp32_max_force_error": emp_full,
                 "empirical_active_max_force_error": emp_act,
+                "empirical_pr6255_svd_max_force_error": emp_pr6255,
                 "empirical_forced_stock_svd_max_force_error": emp_forced,
                 "sobolev_vs_forced_stock_3d_force_gain": force_gain_3d,
+                "pr6255_vs_forced_stock_3d_force_gain": pr6255_gain_3d,
                 "certified_force_bound": lc.certified_force_bound,
                 "peano_force_bound": lc.peano_force_bound,
                 "low_rank_force_bound": lc.low_rank_force_bound,
                 "horner_fp32_force_bound": lc.horner_fp32_force_bound,
                 "bound_violated": viol,
                 "low_rank_adopted": art_act.low_rank_adopted,
+                "pr6255_low_rank_adopted": (
+                    bool(art_pr6255.low_rank_adopted) if art_pr6255 is not None else False
+                ),
                 "active_table_bytes": art_act.active_table_bytes,
                 "fullrank_table_bytes": int(art_full.radial_table_fp32.nbytes),
                 "memory_reduction_vs_stock_0p002": art_act.memory_reduction_factor,
@@ -1197,12 +1322,17 @@ def certify_dpa4c_checkpoint(
         "rcut": float(descrpt.rcut),
         "pair_scale_max": pair_scale_max,
         "readout_and_fit_lip": readout_fit_lip,
+        "sensitivity_is_empirical_estimate": True,
+        "n_nbor_max_assumed": n_nbor_cap,
+        "soundness_tier": "executable_dyadic_from_verified_lemmas_with_empirical_sensitivity",
         "stock_default_0p002_table_bytes": stock_lr_0p002.full_default_0p002_bytes,
         "stock_upstream_low_rank_adopted": stock_lr_0p002.low_rank_adopted,
         "stock_upstream_unweighted_rel_slope_err": stock_lr_0p002.max_rel_slope_err_unweighted,
         "stock_upstream_phys_gated_slope_err": stock_lr_0p002.max_phys_gated_slope_err,
         "leandp_sobolev_low_rank_adopted": sobolev_lr_0p002.low_rank_adopted,
         "leandp_sobolev_phys_gated_slope_err": sobolev_lr_0p002.max_phys_gated_slope_err,
+        "pr6255_sobolev_low_rank_adopted": pr6255_lr_0p002.low_rank_adopted,
+        "pr6255_sobolev_phys_gated_slope_err": pr6255_lr_0p002.max_phys_gated_slope_err,
         "sobolev_vs_stock_phys_slope_gain": (
             stock_lr_0p002.max_phys_gated_slope_err
             / max(sobolev_lr_0p002.max_phys_gated_slope_err, 1.0e-30)
@@ -1222,6 +1352,10 @@ def certify_dpa4c_checkpoint(
         "cache_optimal_sobolev_vs_forced_stock_3d_force_gain": best_row[
             "sobolev_vs_forced_stock_3d_force_gain"
         ],
+        "cache_optimal_pr6255_force_error": best_row["empirical_pr6255_svd_max_force_error"],
+        "cache_optimal_pr6255_vs_forced_stock_3d_force_gain": best_row[
+            "pr6255_vs_forced_stock_3d_force_gain"
+        ],
         "bound_violation_count": violations,
         "stride_sweep": rows,
     }
@@ -1232,6 +1366,8 @@ def run_dpa4c_certification_and_lowrank_unlock(
     manifests_dir: Path,
     *,
     write_manifest: bool = True,
+    max_workers: int = 1,
+    stride_workers: int = 1,
 ) -> dict[str, Any]:
     """Certify all 5 official `DPA4C-OMol25-100M` models & quantify Sobolev low-rank unlocking."""
     dpa4c_dir = corpus_dir / "DPA4C-OMol"
@@ -1246,9 +1382,21 @@ def run_dpa4c_certification_and_lowrank_unlock(
     stock_lr_activated = 0
     leandp_lr_activated = 0
 
-    for pt in pt_files:
-        rep = certify_dpa4c_checkpoint(pt)
-        reports[pt.stem] = rep
+    if max_workers > 1:
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(pt_files))) as pool:
+            rep_pairs = list(
+                pool.map(
+                    lambda pt: (pt.stem, certify_dpa4c_checkpoint(pt, max_workers=stride_workers)),
+                    pt_files,
+                )
+            )
+    else:
+        rep_pairs = [
+            (pt.stem, certify_dpa4c_checkpoint(pt, max_workers=stride_workers)) for pt in pt_files
+        ]
+
+    for stem, rep in rep_pairs:
+        reports[stem] = rep
         total_evals += len(rep["stride_sweep"])
         total_violations += int(rep["bound_violation_count"])
         if int(rep["channels"]) in COMPILED_LOW_RANK_BASIS:
@@ -1272,10 +1420,19 @@ def run_dpa4c_certification_and_lowrank_unlock(
         for row in r["stride_sweep"]
         if row["stride_angstrom"] <= 0.0401
     ]
+    pr6255_gains_3d = [
+        float(row["pr6255_vs_forced_stock_3d_force_gain"])
+        for r in eligible_reports
+        for row in r["stride_sweep"]
+        if row["stride_angstrom"] <= 0.0401
+        and row.get("pr6255_vs_forced_stock_3d_force_gain") is not None
+    ]
     manifest: dict[str, Any] = {
         "benchmark": (
             "LeanDP v2.0 - Native Lean 4 DPA-4c L-Curve & Sobolev Low-Rank Mega-Kernel Unlock"
         ),
+        "soundness_tier": "executable_dyadic_from_verified_lemmas_with_empirical_sensitivity",
+        "sensitivity_is_empirical_estimate": True,
         "models_evaluated": len(reports),
         "total_stride_evaluations": total_evals,
         "bound_violation_count": total_violations,
@@ -1283,6 +1440,9 @@ def run_dpa4c_certification_and_lowrank_unlock(
         "low_rank_eligible_models": lr_eligible,
         "stock_upstream_low_rank_activated_count": stock_lr_activated,
         "leandp_sobolev_low_rank_activated_count": leandp_lr_activated,
+        "pr6255_sobolev_low_rank_activated_count": sum(
+            int(bool(r["pr6255_sobolev_low_rank_adopted"])) for r in eligible_reports
+        ),
         "max_memory_reduction_factor": max(
             r["cache_optimal_memory_reduction_factor"] for r in reports.values()
         ),
@@ -1293,11 +1453,17 @@ def run_dpa4c_certification_and_lowrank_unlock(
         "forced_stock_svd_max_force_error_ev_ang": max(forced_errs) if forced_errs else 0.0,
         "min_sobolev_vs_forced_stock_3d_force_gain": min(force_gains_3d) if force_gains_3d else 1.0,
         "max_sobolev_vs_forced_stock_3d_force_gain": max(force_gains_3d) if force_gains_3d else 1.0,
+        "min_pr6255_vs_forced_stock_3d_force_gain": (
+            min(pr6255_gains_3d) if pr6255_gains_3d else None
+        ),
+        "max_pr6255_vs_forced_stock_3d_force_gain": (
+            max(pr6255_gains_3d) if pr6255_gains_3d else None
+        ),
         "models": reports,
     }
     if write_manifest:
         manifests_dir.mkdir(parents=True, exist_ok=True)
         (manifests_dir / "v2_dpa4c_cert_and_lowrank.json").write_text(
-            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+            json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
         )
     return manifest

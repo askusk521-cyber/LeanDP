@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from leandp.experiments import (
     run_act3_compression_ucurve,
 )
 from leandp.fp32_tabulate import run_fp32_horner_and_resnet_dt_unlock_benchmark
-from leandp.gates import count_lean_sorries
+from leandp.gates import count_lean_sorries, find_forbidden_lean_tokens, strip_lean_comments
 from leandp.spec import DescriptorSpec
 
 
@@ -90,8 +91,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_dp.add_argument(
         "--use-lean-kernel",
-        action="store_true",
-        help="Verify 6-jet channel bounds directly via compiled Lean 4 `leandp-cert` binary",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Certify bounds via compiled Lean 4 `leandp-cert` binary (default: True; "
+            "pass --no-use-lean-kernel for the untrusted Python float64 diagnostic mirror)"
+        ),
     )
 
     p_dpa4c = sub.add_parser(
@@ -158,10 +163,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "sorry-audit":
-        counts = count_lean_sorries(args.root)
-        payload = {"files": counts, "total_sorries": sum(counts.values())}
+        root = args.root.resolve()
+        counts = count_lean_sorries(root)
+        extra_files: list[Path] = []
+        parent = root.parent if root.name == "LeanDP" else root
+        for root_name in ("LeanDP.lean", "Main.lean"):
+            candidate = parent / root_name
+            if candidate.is_file():
+                extra_files.append(candidate)
+                if root_name not in counts:
+                    cleaned = strip_lean_comments(candidate.read_text(encoding="utf-8"))
+                    counts[root_name] = len(re.findall(r"\bsorry\b", cleaned))
+        skip_dirs = {".lake", ".venv", ".git", "__pycache__"}
+        root_files = [
+            p for p in root.rglob("*.lean") if not any(part in skip_dirs for part in p.parts)
+        ]
+        all_files = sorted(set(root_files) | set(extra_files))
+        forbidden = find_forbidden_lean_tokens(all_files)
+        payload = {
+            "files": counts,
+            "total_sorries": sum(counts.values()),
+            "forbidden_tokens": forbidden,
+        }
         print(json.dumps(payload, indent=2, sort_keys=True))
-        return 0
+        return 0 if (sum(counts.values()) == 0 and not forbidden) else 1
 
     if args.command == "synth-boundary":
         desc = DescriptorSpec.from_exact(

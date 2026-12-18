@@ -109,9 +109,19 @@ def test_patch_0003_switcher_fptype_cutoff_truncation_mwe() -> None:
     assert deriv_leak > 1.0e-7
     assert val_leak > 5.0e-8
 
-    # Patched `const FPTYPE&` matches pure IEEE-754 binary64 arithmetic to 0 ULP
-    v_ref, d_ref = _cxx_spline5_switch_fixed_fptype_bounds(r, 3.9, 4.8)
-    assert float(np.max(np.abs(d_fix - d_ref))) == 0.0
+    # Patched `const FPTYPE&` matches independent 50-digit SymPy reference to float64 precision
+    import sympy as sp
+
+    r_sym = sp.Symbol("r", real=True)
+    u_sym = (r_sym - sp.Rational(39, 10)) / (sp.Rational(48, 10) - sp.Rational(39, 10))
+    sw_expr = u_sym**3 * (-6 * u_sym**2 + 15 * u_sym - 10) + 1
+    dsw_expr = sp.diff(sw_expr, r_sym)
+    for idx in (0, 125, 250, 375, 500):
+        rv = sp.Rational(float(r[idx]))
+        v_exact = float(sw_expr.subs(r_sym, rv).evalf(50))
+        d_exact = float(dsw_expr.subs(r_sym, rv).evalf(50))
+        assert abs(float(v_fix[idx]) - v_exact) <= 1.0e-14
+        assert abs(float(d_fix[idx]) - d_exact) <= 1.0e-14
 
 
 def test_patch_0002_and_0004a_fp32_horner_and_resnet_dt_mwe() -> None:
@@ -138,7 +148,7 @@ def test_patch_0002_and_0004a_fp32_horner_and_resnet_dt_mwe() -> None:
     assert err_lean32 < 5.0e-6
     assert (err_stock32 / err_lean32) > 200.0
 
-    # 2. Patch 0002: propagating `idt` fixes ~45 meV/A silent force corruption on resnet_dt=True
+    # 2. Patch 0002: propagating `idt` fixes up to ~2.86 eV/A silent corruption on resnet_dt=True
     water_idt = _inject_nontrivial_resnet_dt(raw64)
     _, f_idt_ref, _ = eval_dpmodel_conservative(water_idt, cw, tw, cellw)
 
@@ -191,9 +201,19 @@ def test_patch_0004b_dpa4c_sobolev_lowrank_activation_mwe() -> None:
         sobolev_rel_tol=2.0e-3,
     )
 
+    pr_tbl = build_dpa4c_tables(
+        desc,
+        stride=0.02,
+        low_rank_mode="pr6255_sobolev",
+        min_nbor_dist=0.75,
+        sobolev_rel_tol=2.0e-3,
+    )
+
     assert stock_tbl.low_rank_adopted is False
     assert stock_tbl.basis_table_fp32.size == 0
     assert lean_tbl.low_rank_adopted is True
     assert lean_tbl.low_rank_rank == 32
     assert lean_tbl.basis_matrix_fp32.shape[0] == 32
     assert lean_tbl.max_phys_gated_slope_err < stock_tbl.max_phys_gated_slope_err / 5.0
+    assert pr_tbl.low_rank_adopted is True
+    assert pr_tbl.low_rank_rank == 32

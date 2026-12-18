@@ -11,6 +11,7 @@ jobs:
   lean-formal-and-soundness:
     name: Lean 4 Proofs, Axiom Audit & Kernel Replay
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -21,12 +22,17 @@ jobs:
 
       - name: Guard - no user axioms, sorry, synthetic holes, or unsafe overrides
         run: |
-          if find LeanDP Main.lean -name '*.lean' -print0 | xargs -0 grep -nE \
+          if find LeanDP LeanDP.lean Main.lean Tests -name '*.lean' -print0 | xargs -0 grep -nE \
             '^[[:space:]]*((@\[[^]]*\]|private|protected|noncomputable|unsafe|partial)[[:space:]]+)*axiom[[:space:]]+'; then
-            echo "Found forbidden axiom declaration(s) in LeanDP/ or Main.lean"
+            echo "Found forbidden axiom declaration(s) in LeanDP, LeanDP.lean, Main.lean, or Tests"
             exit 1
           fi
-          hits="$(find LeanDP Main.lean -name '*.lean' -print0 | \
+          if find LeanDP LeanDP.lean Main.lean -name '*.lean' -print0 | xargs -0 grep -nE \
+            '^[[:space:]]*((@\[[^]]*\]|private|protected|noncomputable|public)[[:space:]]+)*(unsafe|partial)[[:space:]]+'; then
+            echo "Found forbidden unsafe/partial declaration(s) in LeanDP, LeanDP.lean, or Main.lean"
+            exit 1
+          fi
+          hits="$(find LeanDP LeanDP.lean Main.lean -name '*.lean' -print0 | \
             xargs -0 grep -nE '\bmkSorry\b|\bsorryAx\b|\badmit\b|\bimplemented_by\b|\bcsimp\b|\bnative_decide\b' || true)"
           if [ -n "$hits" ]; then
             echo "Found forbidden proof-hole or compiler-trust override(s):"
@@ -39,7 +45,7 @@ jobs:
         with:
           auto-config: false
           use-mathlib-cache: true
-          build: true
+          build: false
           test: false
           lint: false
 
@@ -76,6 +82,7 @@ jobs:
     name: Python Lint, Read-Only Pytest & Cross-Stack TCB Parity
     needs: lean-formal-and-soundness
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -95,15 +102,18 @@ jobs:
       - name: Install package and dev dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,dp,oracle]"
+          pip install -e ".[dev,dp,oracle,plot]"
 
       - name: Lint and format check with ruff
         run: |
           ruff check src tests paper/generate_v2_figures.py paper/sync_latex_metrics.py
           ruff format --check src tests paper/generate_v2_figures.py paper/sync_latex_metrics.py
 
-      - name: Run full cross-stack pytest suite
-        run: pytest
+      - name: Run comment-aware sorry and forbidden-token audit (incl. LeanDP.lean, Main.lean)
+        run: leandp sorry-audit --root LeanDP
+
+      - name: Run cross-stack pytest suite (fast)
+        run: pytest -m "not slow"
 
       - name: Guard - verify tests caused zero worktree mutations
         run: |

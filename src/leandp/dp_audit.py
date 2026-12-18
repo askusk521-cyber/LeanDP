@@ -29,6 +29,7 @@ from leandp.constants import (
     PEANO_QUINTIC_VALUE_CONST,
     QUINTIC_DERIV_ROUNDING_FACTOR,
 )
+from leandp.constraints import exp_switch_cutoff_jump
 from leandp.lean_backend import certify_dp_model_via_lean
 from leandp.spec import CompressionSpec, DescriptorSpec, PrecisionTier
 
@@ -42,6 +43,12 @@ def _rehydrate_energy_model_dict(raw_dict: dict[str, Any]) -> EnergyModel:
     dstd_arr = np.asarray(desc_d["@variables"]["dstd"], dtype=np.float64)
     is_se_r = str(desc_d.get("type", "")).lower() == "se_r" or davg_arr.shape[-1] == 1
     prec = str(desc_d.get("precision", "float64"))
+    if bool(desc_d.get("compress", False)):
+        raise ValueError(
+            "_rehydrate_energy_model_dict does not support pre-compressed descriptors "
+            "(would silently drop compress_data/compress_info)"
+        )
+    exclude_types = [list(p) for p in desc_d.get("exclude_types", [])]
 
     if is_se_r:
         descrpt: Any = DescrptSeR(
@@ -55,6 +62,7 @@ def _rehydrate_energy_model_dict(raw_dict: dict[str, Any]) -> EnergyModel:
             activation_function=str(desc_d.get("activation_function", "tanh")),
             precision=prec,
             type_map=type_map,
+            exclude_types=exclude_types,
             seed=1,
         )
     else:
@@ -70,8 +78,12 @@ def _rehydrate_energy_model_dict(raw_dict: dict[str, Any]) -> EnergyModel:
             activation_function=str(desc_d.get("activation_function", "tanh")),
             precision=prec,
             type_map=type_map,
+            exclude_types=exclude_types,
             seed=1,
         )
+    env_d = desc_d.get("env_mat", {})
+    if isinstance(env_d, dict) and "use_exp_switch" in env_d and hasattr(descrpt, "env_mat"):
+        descrpt.env_mat.use_exp_switch = bool(env_d["use_exp_switch"])
     descrpt["davg"] = davg_arr
     descrpt["dstd"] = dstd_arr
 
@@ -94,6 +106,7 @@ def _rehydrate_energy_model_dict(raw_dict: dict[str, Any]) -> EnergyModel:
         resnet_dt=bool(fit_d.get("resnet_dt", True)),
         activation_function=str(fit_d.get("activation_function", "tanh")),
         precision=str(fit_d.get("precision", prec)),
+        mixed_types=bool(fit_d.get("mixed_types", False)),
         type_map=type_map,
         seed=1,
     )
@@ -111,7 +124,20 @@ def _rehydrate_energy_model_dict(raw_dict: dict[str, Any]) -> EnergyModel:
             if v.get("idt") is not None:
                 lyr_obj.idt = np.asarray(v["idt"], dtype=np.float64).reshape(-1)
 
-    return EnergyModel(descrpt, fitting, type_map=type_map)
+    mdl = EnergyModel(
+        descrpt,
+        fitting,
+        type_map=type_map,
+        atom_exclude_types=list(raw_dict.get("atom_exclude_types", [])),
+        pair_exclude_types=[list(p) for p in raw_dict.get("pair_exclude_types", [])],
+    )
+    top_vars = raw_dict.get("@variables", {})
+    if isinstance(top_vars, dict):
+        if top_vars.get("out_bias") is not None:
+            mdl.atomic_model.out_bias = np.asarray(top_vars["out_bias"], dtype=np.float64)
+        if top_vars.get("out_std") is not None:
+            mdl.atomic_model.out_std = np.asarray(top_vars["out_std"], dtype=np.float64)
+    return mdl
 
 
 def load_energy_dpmodel(model_or_path: Any) -> Any:
@@ -176,8 +202,12 @@ def audit_dp_well_formedness(model_or_path: Any) -> WellFormednessReport:
 
     violations: list[str] = []
 
-    # Gate 1: Angular zero-mean & isotropy (O(3) invariance for 4-column env_mat descriptors).
-    if davg.ndim == 3 and davg.shape[-1] == 4:
+    # Gate 1: Finiteness, angular zero-mean & isotropy (O(3) invariance for 4-col env_mat).
+    stats_finite = bool(np.all(np.isfinite(davg)) and np.all(np.isfinite(dstd)))
+    if not stats_finite:
+        gate1 = False
+        violations.append("Gate 1 failed: davg and dstd must contain strictly finite values")
+    elif davg.ndim == 3 and davg.shape[-1] == 4:
         ang_zero = bool(np.max(np.abs(davg[..., 1:4])) <= tol)
         std_pos = bool(np.min(dstd) > 0.0)
         iso_xy = bool(np.max(np.abs(dstd[..., 1] - dstd[..., 2])) <= tol)
@@ -192,23 +222,31 @@ def audit_dp_well_formedness(model_or_path: Any) -> WellFormednessReport:
         if not gate1:
             violations.append("Gate 1 failed: dstd must be strictly positive")
 
-    # Gate 2: Within-species slot uniformity (S_{sel_beta} permutation invariance).
+    # Gate 2: Within-species (or pooled total `sel` for `mixed_types=True`) slot uniformity.
     gate2 = True
-    if not bool(desc_dict.get("mixed_types", False)) and davg.ndim == 3:
-        offset = 0
-        for count in sel:
-            if count > 1:
-                blk_avg = davg[:, offset : offset + count, :]
-                blk_std = dstd[:, offset : offset + count, :]
+    if stats_finite and davg.ndim == 3:
+        if bool(desc_dict.get("mixed_types", False)):
+            blocks = [(0, davg.shape[1])]
+        else:
+            blocks = []
+            offset = 0
+            for count in sel:
+                blocks.append((offset, offset + count))
+                offset += count
+        for start, end in blocks:
+            if end - start > 1:
+                blk_avg = davg[:, start:end, :]
+                blk_std = dstd[:, start:end, :]
                 if np.max(np.abs(blk_avg - blk_avg[:, :1, :])) > tol:
                     gate2 = False
                 if np.max(np.abs(blk_std - blk_std[:, :1, :])) > tol:
                     gate2 = False
-            offset += count
         if not gate2:
             violations.append(
                 "Gate 2 failed: non-uniform davg/dstd across neighbor slots breaks S_sel"
             )
+    elif not stats_finite:
+        gate2 = False
 
     # Gate 3: Activation smoothness class (C^6 analytic eligibility).
     gate3 = (
@@ -233,14 +271,14 @@ def audit_dp_well_formedness(model_or_path: Any) -> WellFormednessReport:
         if rs <= 0.0 or rc <= rs:
             gate4 = False
         else:
-            jump = math.exp(-math.exp(EXP_SWITCH_SLOPE_FACTOR * (rc - rs) / rs))
+            jump = exp_switch_cutoff_jump(rs, rc)
             gate4 = jump <= tau_prec
         if not gate4:
             violations.append(
                 f"Gate 4 failed: exp_switch cutoff jump exceeds precision floor ({tau_prec})"
             )
 
-    mu0_zero = bool(np.max(np.abs(davg[..., 0])) <= tol)
+    mu0_zero = bool(stats_finite and np.max(np.abs(davg[..., 0])) <= tol)
     return WellFormednessReport(
         angular_zero_mean_and_isotropy=gate1,
         within_species_slot_uniformity=gate2,
@@ -518,9 +556,11 @@ def eval_dpmodel_conservative(
     use_exp = bool(getattr(descrpt.env_mat, "use_exp_switch", False))
     sw_kind = switch_override or ("exp_sw" if use_exp else "quintic")
 
+    valid_atom = atype_arr >= 0
+    safe_atype = np.where(valid_atom, atype_arr, 0)
     # Build environment matrix R_tilde (nloc, nnei, n_cols) and pair geometry for exact chain rule.
     rr = np.zeros((nloc, nnei, n_cols), dtype=np.float64)
-    valid = nl >= 0
+    valid = (nl >= 0) & valid_atom[:, None]
     safe_nl = np.where(valid, nl, 0)
     dvec = ext_c[safe_nl] - ext_c[:nloc, None, :]  # r_j - r_i, shape (nloc, nnei, 3)
     dist = np.linalg.norm(dvec, axis=-1)
@@ -535,9 +575,9 @@ def eval_dpmodel_conservative(
     if not is_se_r:
         raw_env[:, :, 1:4] = (w_sw * inv_r * inv_r)[:, :, None] * dvec
 
-    avg_i = davg[atype_arr]  # (nloc, nnei, n_cols)
-    std_i = dstd[atype_arr]  # (nloc, nnei, n_cols)
-    rr = (raw_env - avg_i) / std_i
+    avg_i = davg[safe_atype]  # (nloc, nnei, n_cols)
+    std_i = dstd[safe_atype]  # (nloc, nnei, n_cols)
+    rr = np.where(valid_atom[:, None, None], (raw_env - avg_i) / std_i, 0.0)
 
     # Evaluate embedding nets G(s_ij) and G'(s_ij) (raw or compressed).
     ng = int(descrpt.neuron[-1])
@@ -601,12 +641,8 @@ def eval_dpmodel_conservative(
         if getattr(atomic_model, "out_bias", None) is not None
         else np.zeros(descrpt.ntypes, dtype=np.float64)
     )
-    out_std = (
-        np.asarray(atomic_model.out_std, dtype=np.float64)[0, :, 0]
-        if getattr(atomic_model, "out_std", None) is not None
-        else np.ones(descrpt.ntypes, dtype=np.float64)
-    )
-
+    # Upstream `BaseAtomicModel.apply_out_stat` (`DPEnergyAtomicModel`) adds `bias_atom_e`
+    # and `out_bias` only; it does NOT multiply energy outputs by `out_std`.
     if is_se_r:
         # DescrptSeR: D^i = (1 / 5) * mean_k G(s_{ik}) in R^{ng} (se_r.py res_rescale = 1/5)
         res_rescale = 0.2
@@ -618,8 +654,8 @@ def eval_dpmodel_conservative(
                 continue
             fit_net = fitting.nets[(ti,)] if not fitting.mixed_types else fitting.nets[()]
             e_i, j_fit = _forward_and_jac_native_net(desc_vec[mask_i], list(fit_net.layers))
-            atom_ener[mask_i] = (e_i[:, 0] + bias_atom_e[ti]) * out_std[ti] + out_bias[ti]
-            d_desc[mask_i] = j_fit[:, 0, :] * out_std[ti]
+            atom_ener[mask_i] = e_i[:, 0] + bias_atom_e[ti] + out_bias[ti]
+            d_desc[mask_i] = j_fit[:, 0, :]
         d_ener_d_rr[:, :, 0] = (d_desc[:, None, :] * dgg).sum(axis=-1) * (res_rescale / float(nnei))
     else:
         # DescrptSeA: gr = (1/nnei) sum_k G_k[:, None] * R_k[None, :], D^i = reshape(gr @ gr1^T)
@@ -636,8 +672,8 @@ def eval_dpmodel_conservative(
                 continue
             fit_net = fitting.nets[(ti,)] if not fitting.mixed_types else fitting.nets[()]
             e_i, j_fit = _forward_and_jac_native_net(desc_vec[mask_i], list(fit_net.layers))
-            atom_ener[mask_i] = (e_i[:, 0] + bias_atom_e[ti]) * out_std[ti] + out_bias[ti]
-            d_desc_mat[mask_i] = (j_fit[:, 0, :] * out_std[ti]).reshape(-1, ng, axis_n)
+            atom_ener[mask_i] = e_i[:, 0] + bias_atom_e[ti] + out_bias[ti]
+            d_desc_mat[mask_i] = j_fit[:, 0, :].reshape(-1, ng, axis_n)
 
         # Gamma = dE / d(gr) in R^{nloc x ng x 4}
         gamma = np.einsum("ima,iac->imc", d_desc_mat, gr1)
@@ -771,8 +807,12 @@ def _bound_fitting_lipschitz_and_hessian(fit_net: Any) -> tuple[float, float]:
             c1_act, c2_act = 1.0, 0.0
         elif act == "tanh":
             c1_act, c2_act = 1.0, 4.0 / (3.0 * math.sqrt(3.0))
+        elif act in C6_ELIGIBLE_ACTIVATIONS:
+            # Conservative sup |phi'|, sup |phi''| across sigmoid/softplus/silu/gelu/gelu_tf
+            # (gelu_tf max |phi'| ~ 1.1290 <= 1.13, max |phi''| ~ 0.7979 <= 1.0).
+            c1_act, c2_act = 1.13, 1.0
         else:
-            c1_act, c2_act = 1.1, 1.0
+            raise ValueError(f"Unsupported/non-C^6 fitting activation: {act!r}")
 
         w_scaled = w * idt[None, :]
         sigma_w = _op_norm_gram_p4(w_scaled)
@@ -980,11 +1020,13 @@ def _bound_fitting_center_radius_jacobian(
             y_iv = z_iv
             p_lo = np.ones_like(z_iv.lo)
             p_hi = np.ones_like(z_iv.hi)
-        else:
-            # Generic C^6 smooth fallback (sigmoid / silu / gelu)
+        elif act in C6_ELIGIBLE_ACTIVATIONS:
+            # Generic C^6 smooth fallback (sigmoid / softplus / silu / gelu; gelu max ~1.129)
             y_iv = IntervalVec.from_bounds(-np.abs(z_iv.lo) - 2.0, np.abs(z_iv.hi) + 2.0)
-            p_lo = np.full_like(z_iv.lo, -1.1)
-            p_hi = np.full_like(z_iv.hi, 1.1)
+            p_lo = np.full_like(z_iv.lo, -1.13)
+            p_hi = np.full_like(z_iv.hi, 1.13)
+        else:
+            raise ValueError(f"Unsupported/non-C^6 fitting activation: {act!r}")
 
         phi_bounds.append((p_lo, p_hi))
         if lyr.idt is not None:
@@ -1069,6 +1111,35 @@ def _bound_fitting_center_radius_jacobian(
     return j0_flat.reshape(ng, axis_n), float(np.nextafter(sigma0 * u0_rad, np.inf))
 
 
+def _exact_grid_bounds(
+    davg: np.ndarray,
+    dstd: np.ndarray,
+    r_min: Fraction,
+    rs: Fraction,
+    rc: Fraction,
+) -> tuple[int, int]:
+    """Compute exact `(s_min, s_ext)` matching `Main.lean` using rational arithmetic."""
+    davg0 = [Fraction.from_float(float(v)) for v in davg[..., 0].reshape(-1)]
+    dstd0 = [Fraction.from_float(float(v)) for v in dstd[..., 0].reshape(-1)]
+    mu0_min, mu0_max, sig0_min = min(davg0), max(davg0), min(dstd0)
+    if r_min <= 0 or r_min >= rc:
+        f_rmin = Fraction(0, 1)
+    elif r_min <= rs:
+        f_rmin = Fraction(1, 1) / r_min
+    else:
+        u = (r_min - rs) / (rc - rs)
+        w = (1 - u) ** 3 * (1 + 3 * u + 6 * u * u)
+        f_rmin = w / r_min
+    sig0_max = max(dstd0)
+    lo_num = -mu0_max
+    hi_num = f_rmin - mu0_min
+    s_min_q = min(lo_num / sig0_min, lo_num / sig0_max)
+    s_ext_q = max(hi_num / sig0_min, hi_num / sig0_max)
+    s_min_i = math.floor(s_min_q)
+    s_ext_i = max(s_min_i + 1, math.ceil(s_ext_q))
+    return s_min_i, s_ext_i
+
+
 def certify_dp_model_stride(
     model_or_path: Any,
     stride0: Fraction | str,
@@ -1080,7 +1151,13 @@ def certify_dp_model_stride(
     subdivisions: int = 256,
     use_lean_kernel: bool = False,
 ) -> DPModelStrideCertificate:
-    """Compute localized 6-jet force error upper bound ``B_force`` on an authentic `.dp` model."""
+    """Compute localized 6-jet force error upper bound ``B_force`` on an authentic `.dp` model.
+
+    Set ``use_lean_kernel=True`` (recommended for certification) to invoke compiled Lean 4
+    ``leandp-cert`` with the sound 2-pass decoupled global 4-shell bound and CERT-14/18 rounding.
+    ``use_lean_kernel=False`` runs only the fast untrusted legacy single-slot Python diagnostic
+    mirror, which is strictly optimistic relative to ``leandp-cert``.
+    """
     report = audit_dp_well_formedness(model_or_path)
     if not report.passed:
         raise ValueError(f".dp model failed well-formedness pre-gates: {report.violations}")
@@ -1107,11 +1184,13 @@ def certify_dp_model_stride(
     davg = np.asarray(descrpt.davg, dtype=np.float64)
     dstd = np.asarray(descrpt.dstd, dtype=np.float64)
 
+    rc_frac = Fraction.from_float(rc)
+    rs_frac = Fraction.from_float(rs)
     desc_spec = DescriptorSpec.from_exact(
         "dp-audit-target",
         descriptor_type=report.descriptor_type,
-        rcut=Fraction.from_float(rc).limit_denominator(10**6),
-        rcut_smth=Fraction.from_float(rs).limit_denominator(10**6),
+        rcut=rc_frac,
+        rcut_smth=rs_frac,
         sel=sel,
         neuron=tuple(int(x) for x in descrpt.neuron),
         axis_neuron=axis_n,
@@ -1124,27 +1203,35 @@ def certify_dp_model_stride(
 
     n_emb = descrpt.ntypes if descrpt.type_one_side else (descrpt.ntypes * descrpt.ntypes)
     out_dim_total = ng * int(n_emb)
+    s_min_int, s_ext_int = _exact_grid_bounds(davg, dstd, r_min_frac, rs_frac, rc_frac)
 
     if use_lean_kernel:
-        # Delegate 100% of numerical/geometric certification to compiled Lean 4 `leandp-cert` TCB:
-        lean_certs, _ = certify_dp_model_via_lean(
-            model,
-            [ds0],
-            min_nbor_dist=r_min_frac,
-            eps_mach=eps_mach,
-            subdivisions=subdivisions,
-        )
-        lc = lean_certs[0]
+        if report.descriptor_activation != "tanh":
+            raise ValueError(
+                f"leandp-cert only supports 'tanh' embedding activations, "
+                f"got {report.descriptor_activation!r}"
+            )
         comp_spec_lean = CompressionSpec.from_exact(
             descriptor=desc_spec,
             min_nbor_dist=r_min_frac,
-            s_min=lc.s_min,
-            s_ext=lc.s_ext,
+            s_min=s_min_int,
+            s_ext=s_ext_int,
             extrapolate=extrapolate,
             stride0=ds0,
             stride1=ds1,
             precision=prec,
         )
+        # Delegate numerical/geometric certification to compiled Lean 4 `leandp-cert` TCB:
+        lean_certs, _ = certify_dp_model_via_lean(
+            model,
+            [ds0],
+            min_nbor_dist=r_min_frac,
+            eps_mach=eps_mach,
+            stride1=ds1,
+            s_max=comp_spec_lean.s_max,
+            subdivisions=subdivisions,
+        )
+        lc = lean_certs[0]
         return DPModelStrideCertificate(
             stride0=ds0,
             stride1=ds1,
@@ -1160,16 +1247,6 @@ def certify_dp_model_stride(
             verified_with_lean_kernel=True,
         )
 
-    # Match DPTabulate._get_min / _get_max integer bounds across embedding nets.
-    mu0_min = float(np.min(davg[..., 0]))
-    mu0_max = float(np.max(davg[..., 0]))
-    sig0_min = float(np.min(dstd[..., 0]))
-    s_min_int = int(math.floor(-mu0_max / sig0_min))
-    s_ext_int = max(
-        s_min_int + 1,
-        int(math.ceil((_quintic_switch_div_r(r_min, rs, rc) - mu0_min) / sig0_min)),
-    )
-
     comp_spec = CompressionSpec.from_exact(
         descriptor=desc_spec,
         min_nbor_dist=r_min_frac,
@@ -1179,12 +1256,6 @@ def certify_dp_model_stride(
         stride0=ds0,
         stride1=ds1,
         precision=prec,
-    )
-
-    out_std_arr = (
-        np.asarray(model.atomic_model.out_std, dtype=np.float64)[0, :, 0]
-        if getattr(model.atomic_model, "out_std", None) is not None
-        else np.ones(descrpt.ntypes, dtype=np.float64)
     )
 
     # Sub-interval partition of [s_min_int, s_ext_int] with exact rational endpoints.
@@ -1199,22 +1270,33 @@ def certify_dp_model_stride(
     ceil_span = (ratio_q.numerator + ratio_q.denominator - 1) // ratio_q.denominator + 1
     cell_span = min(subdivisions, max(1, int(ceil_span)))
 
-    # Collect embedding networks and their corresponding species stats.
+    # Collect embedding networks and their exact per-`(ti, tt)` species stats (no averaging).
     emb_entries: list[tuple[int | None, Any, float, float, float]] = []
     sec = [0, *np.cumsum(sel).tolist()]
     if descrpt.type_one_side:
         for tt in range(descrpt.ntypes):
-            mu_t = float(np.mean(davg[:, sec[tt] : sec[tt + 1], 0]))
-            sig_r_t = float(np.min(dstd[:, sec[tt] : sec[tt + 1], 0]))
-            sig_a_t = 1.0 if is_se_r else float(np.min(dstd[:, sec[tt] : sec[tt + 1], 1]))
-            emb_entries.append((None, descrpt.embeddings[(tt,)], mu_t, sig_r_t, sig_a_t))
+            net_tt = descrpt.embeddings[(tt,)]
+            for ti in range(descrpt.ntypes):
+                mu_t = float(np.min(davg[ti, sec[tt] : sec[tt + 1], 0]))
+                mu_t_hi = float(np.max(davg[ti, sec[tt] : sec[tt + 1], 0]))
+                sig_r_t = float(np.min(dstd[ti, sec[tt] : sec[tt + 1], 0]))
+                sig_a_t = 1.0 if is_se_r else float(np.min(dstd[ti, sec[tt] : sec[tt + 1], 1:4]))
+                owner = None if fitting.mixed_types else ti
+                emb_entries.append((owner, net_tt, mu_t, sig_r_t, sig_a_t))
+                if mu_t_hi != mu_t:
+                    emb_entries.append((owner, net_tt, mu_t_hi, sig_r_t, sig_a_t))
     else:
         for ti in range(descrpt.ntypes):
             for tt in range(descrpt.ntypes):
-                mu_t = float(np.mean(davg[ti, sec[tt] : sec[tt + 1], 0]))
+                mu_t = float(np.min(davg[ti, sec[tt] : sec[tt + 1], 0]))
+                mu_t_hi = float(np.max(davg[ti, sec[tt] : sec[tt + 1], 0]))
                 sig_r_t = float(np.min(dstd[ti, sec[tt] : sec[tt + 1], 0]))
-                sig_a_t = 1.0 if is_se_r else float(np.min(dstd[ti, sec[tt] : sec[tt + 1], 1]))
+                sig_a_t = 1.0 if is_se_r else float(np.min(dstd[ti, sec[tt] : sec[tt + 1], 1:4]))
                 emb_entries.append((ti, descrpt.embeddings[(ti, tt)], mu_t, sig_r_t, sig_a_t))
+                if mu_t_hi != mu_t:
+                    emb_entries.append(
+                        (ti, descrpt.embeddings[(ti, tt)], mu_t_hi, sig_r_t, sig_a_t)
+                    )
 
     # Formally proved 4-shell Delsarte occupancy & hemisphere signed vector resultant weights
     # (`delsarte_shell_1p05_le_14`, `1p12_le_17`, `1p20_le_21`, `hemisphere_signed_vector_...`)
@@ -1372,7 +1454,7 @@ def certify_dp_model_stride(
     lip_jac_f_max = 0.0
     for ti in range(n_fit):
         fnet = fitting.nets[()] if fitting.mixed_types else fitting.nets[(ti,)]
-        scale_ti = abs(float(out_std_arr[min(ti, out_std_arr.size - 1)]))
+        scale_ti = 1.0
         lf, ljf = _bound_fitting_lipschitz_and_hessian(fnet)
         lf *= scale_ti
         ljf *= scale_ti
@@ -1601,11 +1683,16 @@ def recommend_dp_model_stride(
         eps_mach = (
             IEEE754_FLOAT64_UNIT_ROUNDOFF if prec == "float64" else IEEE754_FLOAT32_UNIT_ROUNDOFF
         )
+        if report.descriptor_activation != "tanh":
+            raise ValueError(
+                f"leandp-cert only supports 'tanh' embedding activations, "
+                f"got {report.descriptor_activation!r}"
+            )
         desc_spec = DescriptorSpec.from_exact(
             "dp-audit-target",
             descriptor_type=report.descriptor_type,
-            rcut=Fraction.from_float(rc).limit_denominator(10**6),
-            rcut_smth=Fraction.from_float(rs).limit_denominator(10**6),
+            rcut=Fraction.from_float(rc),
+            rcut_smth=Fraction.from_float(rs),
             sel=sel,
             neuron=tuple(int(x) for x in descrpt.neuron),
             axis_neuron=axis_n,

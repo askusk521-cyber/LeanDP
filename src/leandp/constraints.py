@@ -160,6 +160,8 @@ def audit_env_stat_invariants(
     expected_nnei = sum(sel)
     if expected_nnei != nnei:
         raise ValueError(f"sum(sel) = {expected_nnei} does not match nnei = {nnei}")
+    if not (np.all(np.isfinite(avg_arr)) and np.all(np.isfinite(std_arr))):
+        raise ValueError("davg and dstd must contain strictly finite values (no NaN or Inf)")
 
     strictly_positive_std = bool(np.all(std_arr > 0.0))
     if last_dim == 4:

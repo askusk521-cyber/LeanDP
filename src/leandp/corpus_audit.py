@@ -11,9 +11,10 @@ Evaluates four formal + constructive engineering dimensions on every checkpoint:
 3. Smoothness order ($C^{-1} \\to C^4$), `DPA-4` cascaded `RMSNorm` boundary amplification,
    and high-$T$/high-$P$ `sel`-overflow critical density safety margin;
 4. **Constructive Unlocking & Cache-Accuracy Pareto Gains**:
-   - `resnet_dt=True` models rescued from legacy `RuntimeError` bans or `~45 meV/A` corruption;
-   - `fp64 -> fp32` Horner synthesis eliminating `BaseTabulate`'s 10-year `float32` U-curve floor;
-   - `DPA-4c` Sobolev-Envelope low-rank Mega-Kernel (`0% -> 100%`) + `25-40x` L1/L2 cache fit.
+   - `resnet_dt=True` models rescued from legacy `RuntimeError` bans or up to `~2.86 eV/A`
+     silent corruption;
+   - `fp64 -> fp32` Horner synthesis eliminating `BaseTabulate`'s `float32` U-curve floor;
+   - `DPA-4c` Sobolev-Envelope low-rank Mega-Kernel activation + L1/L2 cache fit.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import os
 import pickle
 import struct
 import zipfile
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -869,7 +871,8 @@ def rehydrate_tf_pb_to_dpmodel(pb_path: Path | str) -> tuple[Any, dict[str, Any]
         },
     }
     dp_model = load_energy_dpmodel(raw_dp_dict)
-    dp_model.atomic_model.out_bias = bias_atom_e.reshape(1, ntypes, 1).copy()
+    # `EnergyModel.call` adds both `fitting_net.bias_atom_e` and `atomic_model.out_bias`;
+    # `bias_atom_e` is already populated on `fitting_net`, so leave `out_bias` unset/zero.
 
     if already_compressed:
         comp_data: list[np.ndarray] = []
@@ -935,6 +938,19 @@ def _load_any_torch_zip(pt_or_pth: Path) -> tuple[str, Any, dict[str, np.ndarray
         flat_tensors: dict[str, np.ndarray] = {}
 
         class _TSUnpickler(pickle.Unpickler):
+            _SAFE_GLOBALS: dict[tuple[str, str], Any] = {
+                ("collections", "OrderedDict"): dict,
+                ("builtins", "set"): set,
+                ("builtins", "frozenset"): frozenset,
+                ("builtins", "slice"): slice,
+                ("builtins", "dict"): dict,
+                ("builtins", "list"): list,
+                ("builtins", "tuple"): tuple,
+                ("builtins", "object"): object,
+                ("builtins", "complex"): complex,
+                ("builtins", "bytearray"): bytearray,
+            }
+
             def find_class(self, module: str, name: str) -> Any:
                 if name == "_rebuild_tensor_v2":
 
@@ -964,12 +980,21 @@ def _load_any_torch_zip(pt_or_pth: Path) -> tuple[str, Any, dict[str, np.ndarray
                             ),
                         },
                     )
-                return super().find_class(module, name)
+                if (module, name) in self._SAFE_GLOBALS:
+                    return self._SAFE_GLOBALS[(module, name)]
+                raise pickle.UnpicklingError(
+                    f"Disallowed pickle global in TorchScript archive: {module}.{name}"
+                )
 
             def persistent_load(self, pid: Any) -> Any:
                 if isinstance(pid, tuple) and pid[0] == "storage":
                     _, st_cls, key, _, _ = pid
-                    dt = dtype_map.get(st_cls.__name__, np.uint8)
+                    st_name = getattr(st_cls, "__name__", str(st_cls))
+                    if st_name not in dtype_map:
+                        raise pickle.UnpicklingError(
+                            f"Unsupported TorchScript storage dtype: {st_name}"
+                        )
+                    dt = dtype_map[st_name]
                     dpath = (
                         f"{prefix}/data/{key}"
                         if f"{prefix}/data/{key}" in names
@@ -1097,18 +1122,21 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
     file_bytes = p.stat().st_size
     suffix = p.suffix.lower()
 
-    # Defaults populated per format/architecture
+    # Defaults populated per format/architecture (never silently assume pass!)
     is_multitask = False
     num_heads = 1
     already_compressed = False
-    o3_isotropic = True
-    slot_uniform = True
-    strict_sel_invariant = True
+    o3_isotropic: bool | None = None
+    o3_isotropy_status = "unchecked"
+    slot_uniform: bool | None = None
+    strict_sel_invariant = False
     resnet_dt = False
     activation = "silu"
     precision = "float32"
     smoothness_class = "C2"
-    rmsnorm_amp = 1.0
+    rmsnorm_amp: float | None = None
+    rmsnorm_boundary_diverges = False
+    rmsnorm_amp_is_static_formula = False
     edge_norm_flag: bool | None = None
     sandwich_rms_stages = 0
 
@@ -1117,6 +1145,7 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
     unlock_category = "uncompressed_gnn"
     stock_low_rank_active: bool | None = None
     leandp_low_rank_active: bool | None = None
+    pr6255_low_rank_active: bool | None = None
     table_memory_reduction_factor: float | None = None
     active_table_kb: float | None = None
     stock_fp32_force_err: float | None = None
@@ -1143,6 +1172,7 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
         if dp_model is not None:
             wf = audit_dp_well_formedness(dp_model)
             o3_isotropic = wf.angular_zero_mean_and_isotropy
+            o3_isotropy_status = "pass" if wf.angular_zero_mean_and_isotropy else "fail"
             slot_uniform = wf.within_species_slot_uniformity
             strict_sel_invariant = wf.strict_sel_invariance_mu0_zero
             smoothness_class = "C2" if wf.c6_eligible_activations else "C0"
@@ -1160,6 +1190,7 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
             active_table_kb = t_bytes / 1024.0
             table_memory_reduction_factor = 2.0  # fp64 table -> exact fp32 Horner table
         else:
+            o3_isotropy_status = "unchecked_precompressed"
             smoothness_class = "C2"
             compressible_stock = True
             compressible_leandp = True
@@ -1186,7 +1217,8 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
             sel_total = 0  # 100% graph-native dynamic edge list (no fixed sel truncation!)
             activation = "silu"
             precision = str(desc_cfg.get("precision", "float32")).lower()
-            smoothness_class = "C4"
+            o3_isotropy_status = "not_applicable"
+            smoothness_class = "C3"
             strict_sel_invariant = True
             compressible_stock = True
             compressible_leandp = True
@@ -1197,8 +1229,12 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
             ln_tbl = build_dpa4c_tables(
                 d_obj, stride=0.025, low_rank_mode="leandp_sobolev", min_nbor_dist=0.75
             )
+            pr_tbl = build_dpa4c_tables(
+                d_obj, stride=0.025, low_rank_mode="pr6255_sobolev", min_nbor_dist=0.75
+            )
             stock_low_rank_active = st_tbl.low_rank_adopted
             leandp_low_rank_active = ln_tbl.low_rank_adopted
+            pr6255_low_rank_active = pr_tbl.low_rank_adopted
             active_table_kb = ln_tbl.active_table_bytes / 1024.0
             table_memory_reduction_factor = ln_tbl.memory_reduction_factor
             unlock_category = (
@@ -1219,9 +1255,12 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
             n_blocks = int(desc_cfg.get("n_blocks", 2))
             eps_rms = float(desc_cfg.get("eps", 1.0e-7))
             sandwich_rms_stages = n_blocks * sum(1 for flag in sw_norm if flag)
+            o3_isotropy_status = "not_applicable"
+            rmsnorm_amp_is_static_formula = True
             if edge_norm_flag:
                 smoothness_class = "C0 (edge_norm envelope cancellation)"
-                rmsnorm_amp = float("inf")
+                rmsnorm_amp = None
+                rmsnorm_boundary_diverges = True
             elif sandwich_rms_stages > 0:
                 smoothness_class = "C4 (dimer RMSNorm boundary layer)"
                 # Single-layer dimer transition boundary slope scales as eps^(-1/2)
@@ -1256,8 +1295,37 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
                 )
             )
             table_memory_reduction_factor = 2.0 if tebd_mode == "strip" else None
+            stat_pairs: list[tuple[np.ndarray, np.ndarray]] = []
+            for k, v in tensors.items():
+                if v.ndim >= 2 and v.shape[-1] == 4:
+                    if k.endswith("davg"):
+                        sk = f"{k[:-4]}dstd"
+                        if sk in tensors and tensors[sk].shape == v.shape:
+                            stat_pairs.append((v, tensors[sk]))
+                    elif k.endswith("repinit.mean"):
+                        sk = f"{k[:-4]}stddev"
+                        if sk in tensors and tensors[sk].shape == v.shape:
+                            stat_pairs.append((v, tensors[sk]))
+            if stat_pairs:
+                o3_isotropic = all(
+                    bool(
+                        np.all(np.isfinite(mv))
+                        and np.all(np.isfinite(sv))
+                        and np.all(sv[..., 1:4] > 0.0)
+                        and np.max(np.abs(mv[..., 1:4])) <= 1e-6
+                        and np.max(np.abs(sv[..., 1] - sv[..., 2])) <= 1e-6
+                        and np.max(np.abs(sv[..., 1] - sv[..., 3])) <= 1e-6
+                    )
+                    for mv, sv in stat_pairs
+                )
+                o3_isotropy_status = "pass" if o3_isotropic else "fail"
+            else:
+                o3_isotropy_status = (
+                    "unchecked_torchscript" if kind == "torchscript" else "unchecked"
+                )
 
         elif dtype_str == "dpa3":
+            o3_isotropy_status = "not_applicable"
             repflow = desc_cfg.get("repflow", {})
             rcut = float(repflow.get("e_rcut", desc_cfg.get("rcut", 6.0)))
             rcut_smth = float(repflow.get("e_rcut_smth", desc_cfg.get("rcut_smth", 5.0)))
@@ -1291,9 +1359,17 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
             dstd_t = next((v for k, v in tensors.items() if k.endswith("dstd")), None)
             if davg_t is not None and dstd_t is not None and davg_t.shape[-1] == 4:
                 o3_isotropic = bool(
-                    np.max(np.abs(davg_t[..., 1:4])) <= 1e-6
+                    np.all(np.isfinite(davg_t))
+                    and np.all(np.isfinite(dstd_t))
+                    and np.all(dstd_t[..., 1:4] > 0.0)
+                    and np.max(np.abs(davg_t[..., 1:4])) <= 1e-6
                     and np.max(np.abs(dstd_t[..., 1] - dstd_t[..., 2])) <= 1e-6
                     and np.max(np.abs(dstd_t[..., 1] - dstd_t[..., 3])) <= 1e-6
+                )
+                o3_isotropy_status = "pass" if o3_isotropic else "fail"
+            else:
+                o3_isotropy_status = (
+                    "unchecked_torchscript" if kind == "torchscript" else "unchecked"
                 )
     elif suffix == ".dp":
         dp_model = load_energy_dpmodel(p)
@@ -1312,6 +1388,7 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
 
         wf = audit_dp_well_formedness(dp_model)
         o3_isotropic = wf.angular_zero_mean_and_isotropy
+        o3_isotropy_status = "pass" if wf.angular_zero_mean_and_isotropy else "fail"
         slot_uniform = wf.within_species_slot_uniformity
         strict_sel_invariant = wf.strict_sel_invariance_mu0_zero
         smoothness_class = "C2" if wf.c6_eligible_activations else "C0"
@@ -1332,6 +1409,12 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
     is_graph_native_unbounded = dtype_str == "dpa4c"
     rho_crit = None if is_graph_native_unbounded else _critical_overflow_density(rcut, sel_total)
     density_margin = None if rho_crit is None else (rho_crit / spec.reference_density_ang3)
+    if "askusk521-cyber/LeanDP" in spec.source_url:
+        source_group = "authors_frozen_toy"
+    elif "github.com/deepmodeling/deepmd-kit" in spec.source_url:
+        source_group = "deepmodeling_fixture"
+    else:
+        source_group = "community_external"
 
     return {
         "model_id": spec.model_id,
@@ -1339,6 +1422,7 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
         "generation": spec.generation,
         "domain": spec.domain,
         "format": suffix,
+        "source_group": source_group,
         "source_url": spec.source_url,
         "sha256": sha256,
         "file_bytes": file_bytes,
@@ -1357,6 +1441,7 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
         "already_compressed_in_checkpoint": already_compressed,
         # Dimension 2: Symmetry & sel invariance
         "o3_angular_zero_mean_and_isotropy": o3_isotropic,
+        "o3_isotropy_status": o3_isotropy_status,
         "within_species_slot_uniformity": slot_uniform,
         "strict_sel_invariance": strict_sel_invariant,
         # Dimension 3: Smoothness, RMSNorm amplification & sel-overflow safety
@@ -1364,16 +1449,25 @@ def audit_single_corpus_entry(spec: CorpusEntrySpec, corpus_root: Path) -> dict[
         "dpa4_edge_norm": edge_norm_flag,
         "dpa4_sandwich_rms_stages": sandwich_rms_stages,
         "rmsnorm_dimer_boundary_amplification": rmsnorm_amp,
+        "rmsnorm_boundary_diverges": rmsnorm_boundary_diverges,
+        "rmsnorm_amp_is_static_formula": rmsnorm_amp_is_static_formula,
         "critical_overflow_density_ang3": rho_crit,
         "reference_condensed_density_ang3": spec.reference_density_ang3,
         "sel_overflow_safety_margin": density_margin,
         "high_tp_sel_overflow_risk": (False if density_margin is None else (density_margin < 1.15)),
+        "high_tp_sel_overflow_risk_lt_1_15": (
+            False if density_margin is None else (density_margin < 1.15)
+        ),
+        "high_tp_sel_overflow_risk_lt_1_35": (
+            False if density_margin is None else (density_margin < 1.35)
+        ),
         # Dimension 4: Constructive Unlocking & Cache-Accuracy Pareto Gains
         "compressible_in_stock_deepmd": compressible_stock,
         "compressible_with_leandp": compressible_leandp,
         "unlock_category": unlock_category,
         "stock_dpa4c_low_rank_active": stock_low_rank_active,
         "leandp_dpa4c_low_rank_active": leandp_low_rank_active,
+        "pr6255_dpa4c_low_rank_active": pr6255_low_rank_active,
         "active_table_kb": active_table_kb,
         "table_memory_reduction_factor": table_memory_reduction_factor,
         "stock_fp32_force_error_ev_a": stock_fp32_force_err,
@@ -1417,20 +1511,33 @@ def run_community_corpus_audit(
         for r in records
         if r["fp32_precision_gain_factor"] is not None
     ]
-    sel_risk_models = [r["model_id"] for r in records if r["high_tp_sel_overflow_risk"]]
-    dpa4_boundary_models = [
-        r["model_id"] for r in records if r["rmsnorm_dimer_boundary_amplification"] > 1.0
+    sel_risk_models_1_15 = [
+        r["model_id"] for r in records if r["high_tp_sel_overflow_risk_lt_1_15"]
     ]
+    sel_risk_models_1_35 = [
+        r["model_id"] for r in records if r["high_tp_sel_overflow_risk_lt_1_35"]
+    ]
+    dpa4_boundary_models = [
+        r["model_id"]
+        for r in records
+        if r["rmsnorm_boundary_diverges"]
+        or (
+            r["rmsnorm_dimer_boundary_amplification"] is not None
+            and r["rmsnorm_dimer_boundary_amplification"] > 1.0
+        )
+    ]
+    source_group_counts = dict(sorted(Counter(r["source_group"] for r in records).items()))
 
     generations = sorted({r["generation"] for r in records})
     manifest: dict[str, Any] = {
-        "manifest_version": "2.0",
+        "manifest_version": "2.1",
         "benchmark": (
-            "LeanDP v2.0 Cross-Generational Open-Source Community MLIP Health & Unlock Census"
+            "LeanDP v2.1 Cross-Generational Open-Source Community MLIP Health & Unlock Census"
         ),
         "total_models_audited": len(records),
         "generations_covered": generations,
         "summary_statistics": {
+            "source_group_counts": source_group_counts,
             "compressible_in_stock_deepmd_count": len(comp_stock),
             "compressible_with_leandp_count": len(comp_leandp),
             "resnet_dt_models_unlocked_count": len(resnet_dt_rescued),
@@ -1438,6 +1545,9 @@ def run_community_corpus_audit(
                 1 for r in records if r["stock_dpa4c_low_rank_active"] is True
             ),
             "dpa4c_leandp_low_rank_activated_count": len(dpa4c_lr_eligible),
+            "dpa4c_pr6255_low_rank_activated_count": sum(
+                1 for r in records if r["pr6255_dpa4c_low_rank_active"] is True
+            ),
             "median_fp32_horner_precision_gain_factor": (
                 float(np.median(fp32_gains)) if fp32_gains else 0.0
             ),
@@ -1445,11 +1555,23 @@ def run_community_corpus_audit(
                 float(np.max(fp32_gains)) if fp32_gains else 0.0
             ),
             "o3_isotropy_pass_count": sum(
-                1 for r in records if r["o3_angular_zero_mean_and_isotropy"]
+                1 for r in records if r["o3_angular_zero_mean_and_isotropy"] is True
+            ),
+            "o3_isotropy_fail_count": sum(
+                1 for r in records if r["o3_angular_zero_mean_and_isotropy"] is False
+            ),
+            "o3_isotropy_unchecked_count": sum(
+                1 for r in records if str(r["o3_isotropy_status"]).startswith("unchecked")
+            ),
+            "o3_isotropy_not_applicable_count": sum(
+                1 for r in records if r["o3_isotropy_status"] == "not_applicable"
             ),
             "strict_sel_invariant_count": sum(1 for r in records if r["strict_sel_invariance"]),
-            "high_tp_sel_overflow_risk_count": len(sel_risk_models),
-            "high_tp_sel_overflow_risk_models": sel_risk_models,
+            "high_tp_sel_overflow_risk_count": len(sel_risk_models_1_15),
+            "high_tp_sel_overflow_risk_models": sel_risk_models_1_15,
+            "high_tp_sel_overflow_risk_count_below_1_15": len(sel_risk_models_1_15),
+            "high_tp_sel_overflow_risk_count_below_1_35": len(sel_risk_models_1_35),
+            "high_tp_sel_overflow_risk_models_below_1_35": sel_risk_models_1_35,
             "dpa4_rmsnorm_boundary_layer_models_count": len(dpa4_boundary_models),
         },
         "models": records,
@@ -1458,6 +1580,6 @@ def run_community_corpus_audit(
     if write_manifest:
         manifests_dir.mkdir(parents=True, exist_ok=True)
         (manifests_dir / "community_corpus_audit.json").write_text(
-            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+            json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
         )
     return manifest

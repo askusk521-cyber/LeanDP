@@ -17,9 +17,13 @@ from leandp.constants import (
     M4_REQUIRED_BOUNDARY_MANIFOLDS,
 )
 
-_BLOCK_COMMENT_RE = re.compile(r"/-.*?-/", re.DOTALL)
-_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
 _SORRY_TOKEN_RE = re.compile(r"\bsorry\b")
+_FORBIDDEN_LEAN_TOKEN_RE = re.compile(
+    r"\b(sorry|sorryAx|mkSorry|admit|implemented_by|csimp|native_decide|extern)\b|"
+    r"^[ \t]*((@\[[^\]]*\]|private|protected|noncomputable|unsafe|partial)[ \t]+)*axiom[ \t]+|"
+    r"^[ \t]*((@\[[^\]]*\]|private|protected|noncomputable|public)[ \t]+)*(unsafe|partial)[ \t]+",
+    re.MULTILINE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,20 +87,97 @@ class M4PromotionMetrics:
 
 
 def strip_lean_comments(source: str) -> str:
-    """Strip nested-free Lean block comments ``/- ... -/`` and line comments ``-- ...``."""
-    no_blocks = _BLOCK_COMMENT_RE.sub(" ", source)
-    return _LINE_COMMENT_RE.sub(" ", no_blocks)
+    """Strip nested Lean block comments ``/- ... -/``, line comments ``-- ...``, and strings.
+
+    Preserves newlines so line-anchored checks stay accurate, and ignores comment delimiters
+    inside double-quoted string literals.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    block_depth = 0
+    in_line_comment = False
+    in_string = False
+
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+                out.append("\n")
+            i += 1
+        elif block_depth > 0:
+            if ch == "/" and nxt == "-":
+                block_depth += 1
+                i += 2
+            elif ch == "-" and nxt == "/":
+                block_depth -= 1
+                out.append(" ")
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+        elif in_string:
+            if ch == "\\" and i + 1 < n:
+                out.append("  ")
+                i += 2
+            elif ch == '"':
+                in_string = False
+                out.append('"')
+                i += 1
+            else:
+                out.append("\n" if ch == "\n" else " ")
+                i += 1
+        else:
+            if ch == "-" and nxt == "-":
+                in_line_comment = True
+                out.append(" ")
+                i += 2
+            elif ch == "/" and nxt == "-":
+                block_depth = 1
+                out.append(" ")
+                i += 2
+            elif ch == '"':
+                in_string = True
+                out.append('"')
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
+_SKIP_DIRS = frozenset({".lake", ".venv", ".git", "__pycache__"})
+
+
+def _iter_lean_files(base: Path) -> list[Path]:
+    return sorted(
+        p for p in base.rglob("*.lean") if not any(part in _SKIP_DIRS for part in p.parts)
+    )
 
 
 def count_lean_sorries(root_dir: str | Path) -> dict[str, int]:
     """Count active ``sorry`` proof placeholders per ``.lean`` file under ``root_dir``."""
     base = Path(root_dir)
     counts: dict[str, int] = {}
-    for lean_file in sorted(base.rglob("*.lean")):
+    for lean_file in _iter_lean_files(base):
         cleaned = strip_lean_comments(lean_file.read_text(encoding="utf-8"))
         rel = lean_file.relative_to(base).as_posix()
         counts[rel] = len(_SORRY_TOKEN_RE.findall(cleaned))
     return counts
+
+
+def find_forbidden_lean_tokens(paths: list[Path] | tuple[Path, ...]) -> dict[str, list[str]]:
+    """Scan ``.lean`` files (comment- and string-stripped) for forbidden TCB proof/trust tokens."""
+    hits: dict[str, list[str]] = {}
+    for lean_file in sorted(paths):
+        cleaned = strip_lean_comments(lean_file.read_text(encoding="utf-8"))
+        found = [m.group(0).strip() for m in _FORBIDDEN_LEAN_TOKEN_RE.finditer(cleaned)]
+        if found:
+            hits[str(lean_file)] = found
+    return hits
 
 
 def evaluate_m1_gate(metrics: M1SpecMetrics) -> GateReport:

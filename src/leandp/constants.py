@@ -28,8 +28,9 @@ QUINTIC_DERIV_ROUNDING_FACTOR: float = 6.0
 # DeePMD-kit v3 smooth attention and exponential switch constants.
 DPA1_DEFAULT_ATTNW_SHIFT: float = 20.0
 EXP_SWITCH_SLOPE_FACTOR: float = 20.0
-# Minimum rc / rs ratio ensuring exp(-exp(20 * (rc / rs - 1))) < 1e-16 (below float64 eps).
+# Minimum rc / rs ratios ensuring exp(-exp(20 * (rc / rs - 1))) < precision floor at r_c.
 EXP_SWITCH_FLOAT64_MIN_RC_RS_RATIO: float = 1.0 + math.log(37.0) / 20.0
+EXP_SWITCH_FLOAT32_MIN_RC_RS_RATIO: float = 1.0 + math.log(17.0) / 20.0
 
 # Smooth C^inf activation functions eligible for C^6 Peano derivative certification.
 C6_ELIGIBLE_ACTIVATIONS: frozenset[str] = frozenset(

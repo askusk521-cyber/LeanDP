@@ -96,3 +96,14 @@ def test_audit_env_stat_invariants_o3_and_sorting() -> None:
     audit_zero = audit_env_stat_invariants(davg_zero, dstd, sel=(2, 4))
     assert audit_zero.o3_and_sorting_valid
     assert audit_zero.is_sel_invariant
+
+    # Non-finite (NaN / Inf) statistics must fail-closed!
+    for bad_val in (float("nan"), float("inf"), float("-inf")):
+        bad_davg = davg.copy()
+        bad_davg[0, 0, 1] = bad_val
+        with pytest.raises(ValueError, match="finite"):
+            audit_env_stat_invariants(bad_davg, dstd, sel=(2, 4))
+        bad_dstd = dstd.copy()
+        bad_dstd[0, 0, 0] = bad_val
+        with pytest.raises(ValueError, match="finite"):
+            audit_env_stat_invariants(davg, bad_dstd, sel=(2, 4))

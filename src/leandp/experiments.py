@@ -62,12 +62,25 @@ def _cast_dpmodel_to_float32_compressed(
     return comp
 
 
-def _resize_dpmodel_sel(raw_model: Any, new_sel: list[int]) -> Any:
-    """Clone an ``EnergyModel`` with a modified neighbor ``sel`` capacity and uniform stats."""
-    ser = raw_model.serialize()
+def _resize_dpmodel_sel(
+    raw_model: Any,
+    new_sel: list[int],
+    *,
+    rescale_fitting: bool = True,
+) -> Any:
+    """Clone an ``EnergyModel`` with a modified neighbor ``sel`` capacity and uniform stats.
+
+    Upstream ``DescrptSeA.call`` divides ``gr`` by ``nnei`` (so ``D = gr @ gr1^T`` scales as
+    ``1 / nnei^2``) and ``DescrptSeR`` divides ``D`` by ``nnei``. When ``rescale_fitting=True``
+    (default), the first fitting-net weight matrix is multiplied by ``(new_nnei / old_nnei)^p``
+    (``p = 2`` for ``se_e2_a``, ``p = 1`` for ``se_r``) so a non-overflowing ``set_davg_zero``
+    model preserves identical descriptor-to-fitting inputs instead of inflating ``D``.
+    """
+    ser = deepcopy(raw_model.serialize())
     old_davg = np.asarray(ser["descriptor"]["@variables"]["davg"], dtype=np.float64)
     old_dstd = np.asarray(ser["descriptor"]["@variables"]["dstd"], dtype=np.float64)
     old_sel = [int(x) for x in ser["descriptor"]["sel"]]
+    old_nnei = int(sum(old_sel))
     old_sec = [0, *np.cumsum(old_sel).tolist()]
     ntypes = len(new_sel)
     n_cols = old_davg.shape[-1]
@@ -87,6 +100,25 @@ def _resize_dpmodel_sel(raw_model: Any, new_sel: list[int]) -> Any:
     ser["descriptor"]["sel"] = list(new_sel)
     ser["descriptor"]["@variables"]["davg"] = new_davg
     ser["descriptor"]["@variables"]["dstd"] = new_dstd
+
+    if rescale_fitting and new_nnei != old_nnei:
+        if np.max(np.abs(old_davg[..., 0])) > 1.0e-12:
+            raise ValueError(
+                "Cannot rescale fitting weights for sel mutation when davg[..., 0] != 0; "
+                "retrain or pass rescale_fitting=False explicitly."
+            )
+        ratio = float(new_nnei) / float(old_nnei)
+        scale = ratio if n_cols == 1 else (ratio * ratio)
+        fit_d = ser.get("fitting") or ser["fitting_net"]
+        for net_ser in fit_d["nets"]["networks"]:
+            lyr0 = net_ser["layers"][0]
+            w0 = np.asarray(lyr0["@variables"]["w"], dtype=np.float64)
+            if bool(lyr0.get("resnet", False)) and w0.shape[1] in (w0.shape[0], 2 * w0.shape[0]):
+                raise ValueError(
+                    "First fitting layer has an active skip connection; cannot rescale input w0"
+                )
+            lyr0["@variables"]["w"] = (w0 * scale).astype(lyr0["@variables"]["w"].dtype)
+
     return load_energy_dpmodel(ser)
 
 
@@ -411,7 +443,7 @@ def run_act2_tensor_axioms(
     # Compare unscaled bilinear descriptor contraction (nnei^2 * D^i) under sel resizing
     # [40, 80] -> [48, 96] to verify Theorem 1B (exact phantom cancellation iff mu0 == 0).
     w_c0, w_t0, w_cell = make_water_pbc_config(n_side=2)
-    water_sel_big = _resize_dpmodel_sel(water_raw, [48, 96])
+    water_sel_big = _resize_dpmodel_sel(water_raw, [48, 96], rescale_fitting=False)
 
     def _unscaled_se_e2_a_contraction(mdl: Any) -> np.ndarray:
         desc = mdl.atomic_model.descriptor

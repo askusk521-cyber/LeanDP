@@ -125,6 +125,14 @@ def test_stage4_archived_manifests_when_present() -> None:
         assert dpa_mk["stock_low_rank_adopted"] is False
         assert dpa_mk["leandp_low_rank_adopted"] is True
         assert dpa_mk["active_table_reduction_factor"] >= 19.0
+        for rec in dpa_mk["records"]:
+            assert "dpmodel_uncomp_energy_ev" in rec
+            assert abs(rec["dpmodel_uncomp_energy_ev"] - rec["pt2_uncomp_energy_ev"]) < 1.0e-3
+            assert abs(rec["dpmodel_lowrank_energy_ev"] - rec["pt2_lowrank_energy_ev"]) < 1.0e-3
+            if rec["uncomp_dpmodel_vs_pt2_force_diff_ev_ang"] is not None:
+                assert rec["uncomp_dpmodel_vs_pt2_force_diff_ev_ang"] < 1.0e-2
+            if rec["lowrank_dpmodel_vs_cuda_megakernel_force_diff_ev_ang"] is not None:
+                assert rec["lowrank_dpmodel_vs_cuda_megakernel_force_diff_ev_ang"] < 1.0e-2
 
     if p_lmp.is_file():
         d_lmp = json.loads(p_lmp.read_text(encoding="utf-8"))

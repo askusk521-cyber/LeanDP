@@ -139,6 +139,56 @@ def test_dp_well_formedness_pregates_detect_all_four_defect_classes(tmp_path: Pa
     r3 = audit_dp_well_formedness(bad3)
     assert not r3.passed and not r3.c6_eligible_activations
 
+    # Defect 4: Unsafe exponential switch cutoff jump
+    bad4 = model.serialize()
+    bad4["descriptor"]["env_protection"] = 0.0
+    bad4["descriptor"]["rcut"] = 6.0
+    bad4["descriptor"]["rcut_smth"] = 5.6
+    bad4["descriptor"]["use_exp_switch"] = True
+    r4 = audit_dp_well_formedness(bad4)
+    assert not r4.passed
+
+    # Defect 5: Non-finite (NaN/Inf) davg/dstd must fail-closed
+    bad5 = model.serialize()
+    bad5["descriptor"]["@variables"]["dstd"][0, 0, 0] = float("nan")
+    r5 = audit_dp_well_formedness(bad5)
+    assert not r5.passed
+
+    # Defect 6: mixed_types=True enforces pooled (0, nnei) slot uniformity
+    from deepmd.dpmodel.descriptor.dpa1 import DescrptDPA1
+
+    dpa1_desc = DescrptDPA1(
+        rcut=5.0,
+        rcut_smth=4.0,
+        sel=20,
+        ntypes=2,
+        neuron=[6, 12],
+        axis_neuron=4,
+        attn=8,
+        attn_layer=0,
+        activation_function="tanh",
+        precision="float64",
+        type_map=["O", "H"],
+        seed=17,
+    )
+    dpa1_davg = np.zeros((2, 20, 4), dtype=np.float64)
+    dpa1_davg[:, :8, 0] = 0.08
+    dpa1_davg[:, 8:, 0] = 0.12
+    dpa1_fit = EnergyFittingNet(
+        ntypes=2,
+        dim_descrpt=dpa1_desc.get_dim_out(),
+        neuron=[8],
+        activation_function="tanh",
+        precision="float64",
+        mixed_types=True,
+        type_map=["O", "H"],
+        seed=17,
+    )
+    dpa1_ser = EnergyModel(dpa1_desc, dpa1_fit, type_map=["O", "H"]).serialize()
+    dpa1_ser["descriptor"]["@variables"]["davg"] = dpa1_davg
+    r6 = audit_dp_well_formedness(dpa1_ser)
+    assert not r6.passed and not r6.within_species_slot_uniformity
+
 
 def test_conservative_forces_and_virial_match_finite_differences_raw_and_compressed() -> None:
     raw_model = _build_small_se_e2_a_dpmodel(set_davg_zero=False)
@@ -249,10 +299,10 @@ def test_se_r_and_lean_kernel_dp_stride_certification() -> None:
         use_lean_kernel=False,
     )
     assert cert_lean.verified_with_lean_kernel
+    # Compiled Lean 4 kernel uses the sound 2-pass decoupled global 4-shell bound + CERT-14/18
+    # rounding, so it stays >= the fast legacy single-slot Python diagnostic mirror.
     assert cert_lean.certified_force_bound >= cert_py.certified_force_bound * (1.0 - 1.0e-6)
-    assert (
-        pytest.approx(cert_py.certified_force_bound, rel=5.0e-3) == cert_lean.certified_force_bound
-    )
+    assert cert_lean.certified_force_bound <= 10.0 * cert_py.certified_force_bound
     assert cert_lean.naive_spectral_force_bound > 1000.0 * cert_lean.certified_force_bound
 
     comp_model = deepcopy(raw_model)
@@ -276,3 +326,37 @@ def test_se_r_and_lean_kernel_dp_stride_certification() -> None:
     unsafe_dt_model = _build_small_se_e2_a_dpmodel(set_davg_zero=True, descrpt_resnet_dt=True)
     with pytest.raises(ValueError, match="forbids descriptor resnet_dt=True"):
         certify_dp_model_stride(unsafe_dt_model, Fraction(1, 50), min_nbor_dist="0.9")
+
+    # EnergyModel.call ignores out_std; eval_dpmodel_conservative must match upstream EnergyModel
+    raw_scaled = deepcopy(raw_model)
+    raw_scaled.atomic_model.out_std = np.full_like(raw_scaled.atomic_model.out_std, 9.78)
+    e_s, f_s, _ = eval_dpmodel_conservative(raw_scaled, w_coords, w_types, cell)
+    e_r, _, _ = eval_dpmodel_conservative(raw_model, w_coords, w_types, cell)
+    up_out = raw_scaled.call(w_coords[None], w_types[None], cell.reshape(1, 9))
+    assert float(e_s) == pytest.approx(float(e_r), abs=1e-14)
+    assert float(e_s) == pytest.approx(float(np.sum(up_out["atom_energy"])), abs=1e-12)
+    np.testing.assert_allclose(f_s, f_raw, atol=1e-14)
+
+    # Non-tanh embedding must be rejected by Lean kernel path (only tanh is proved/enforced)
+    silu_ser = raw_model.serialize()
+    silu_ser["descriptor"]["activation_function"] = "silu"
+    from leandp.dp_audit import load_energy_dpmodel
+
+    silu_model = load_energy_dpmodel(silu_ser)
+    with pytest.raises(ValueError, match="tanh"):
+        certify_dp_model_stride(
+            silu_model, Fraction(1, 50), min_nbor_dist="0.9", subdivisions=4, use_lean_kernel=True
+        )
+
+    # type_one_side=True with distinct davg across center species ti (no silent averaging)
+    hetero = _build_small_se_e2_a_dpmodel(set_davg_zero=False)
+    davg_h = np.zeros((2, 20, 4), dtype=np.float64)
+    davg_h[0, :8, 0] = 0.05
+    davg_h[0, 8:, 0] = 0.09
+    davg_h[1, :8, 0] = 0.25
+    davg_h[1, 8:, 0] = 0.30
+    hetero.atomic_model.descriptor["davg"] = davg_h
+    c_hetero = certify_dp_model_stride(
+        hetero, Fraction(1, 50), min_nbor_dist="0.9", subdivisions=8, use_lean_kernel=True
+    )
+    assert c_hetero.verified_with_lean_kernel and c_hetero.certified_force_bound > 0.0

@@ -2098,7 +2098,9 @@ def run_task_water_dpa4c_variant(
 # ---------------------------------------------------------------------------
 
 
-def prepare_lyc_superionic_workspace(stage4_dir: Path, work_dir: Path) -> dict[str, Any]:
+def prepare_lyc_superionic_workspace(
+    stage4_dir: Path, work_dir: Path, *, use_lean_kernel: bool = False
+) -> dict[str, Any]:
     """Prepare 700 K superionic `Li3YCl6` models (published, overflow sel=22, safe sel=50)."""
     from deepmd.entrypoints.convert_backend import convert_backend
     from deepmd.infer import DeepPot
@@ -2131,6 +2133,12 @@ def prepare_lyc_superionic_workspace(stage4_dir: Path, work_dir: Path) -> dict[s
     )
     pb_vs_pth_e_diff = float(abs(e_pb_lmp - e_pth_lmp))
     pb_vs_pth_f_diff = float(np.max(np.linalg.norm(f_pb_lmp - f_pth_lmp, axis=-1)))
+    if pb_vs_pth_e_diff > 1.0e-3 or pb_vs_pth_f_diff > 1.0e-4:
+        raise RuntimeError(
+            "LYC1_pure.pb vs rehydrated .pth LAMMPS single-point parity failed "
+            f"(|dE|={pb_vs_pth_e_diff:.6e} eV, max|dF|={pb_vs_pth_f_diff:.6e} eV/A); "
+            "refusing to run non-equivalent trajectory."
+        )
 
     # Build stock fp32 divided-difference vs LeanDP fp64->fp32 Horner from `lyc_m64`
     lyc_lean32 = convert_dpmodel_to_native_float32(lyc_m64)
@@ -2281,22 +2289,45 @@ def prepare_lyc_superionic_workspace(stage4_dir: Path, work_dir: Path) -> dict[s
         convert_backend(INPUT=str(lyc_davg0_pth), OUTPUT=str(lyc_davg0_dp))
 
     m_safe50 = _rebuild_compat_energy_model_from_dp_file(lyc_davg0_dp)
-    cert_lyc = recommend_dp_model_stride(m_safe50, target_force_tol=1.0e-4, min_nbor_dist="1.80")
+    cert_lyc = recommend_dp_model_stride(
+        m_safe50,
+        target_force_tol=1.0e-4,
+        min_nbor_dist="1.80",
+        use_lean_kernel=use_lean_kernel,
+    )
     s0_lyc = float(cert_lyc.stride0)
 
     pth_safe50 = work_dir / "lyc_leandp_safe_sel50.pth"
     pth_ovf22 = work_dir / "lyc_overflow_sel22.pth"
     if not pth_safe50.is_file() or not pth_ovf22.is_file():
+        # Compensate `DescrptSeA.call`'s `gr /= nnei` factor (which scales D = gr @ gr1^T by
+        # (old_nnei / new_nnei)^2) on the first fitting layer; mutating `sel` without rescaling
+        # inflates D by (150/66)^2 = 5.17x even without neighbor overflow.
         ser_ovf = deepcopy(m_safe50.serialize())
-        ser_ovf["descriptor"]["sel"] = [22, 22, 22]
+        old_nnei = int(sum(ser_ovf["descriptor"]["sel"]))
+        new_sel = [22, 22, 22]
+        new_nnei = int(sum(new_sel))
+        ser_ovf["descriptor"]["sel"] = new_sel
         old_dstd = np.asarray(ser_ovf["descriptor"]["@variables"]["dstd"], dtype=np.float64)
         old_davg = np.asarray(ser_ovf["descriptor"]["@variables"]["davg"], dtype=np.float64)
+        if np.max(np.abs(old_davg[..., 0])) > 1.0e-12:
+            raise ValueError("Cannot rescale fitting weights for sel mutation when davg != 0")
         ser_ovf["descriptor"]["@variables"]["dstd"] = np.concatenate(
             [old_dstd[:, 0:22, :], old_dstd[:, 50:72, :], old_dstd[:, 100:122, :]], axis=1
         )
         ser_ovf["descriptor"]["@variables"]["davg"] = np.concatenate(
             [old_davg[:, 0:22, :], old_davg[:, 50:72, :], old_davg[:, 100:122, :]], axis=1
         )
+        d_scale = (float(new_nnei) / float(old_nnei)) ** 2
+        fit_d = ser_ovf.get("fitting") or ser_ovf["fitting_net"]
+        for net_ser in fit_d["nets"]["networks"]:
+            lyr0 = net_ser["layers"][0]
+            w0 = np.asarray(lyr0["@variables"]["w"], dtype=np.float64)
+            if bool(lyr0.get("resnet", False)) and w0.shape[1] in (w0.shape[0], 2 * w0.shape[0]):
+                raise ValueError(
+                    "Cannot rescale fitting layer 0 weights for sel mutation with active skip"
+                )
+            lyr0["@variables"]["w"] = (w0 * d_scale).astype(lyr0["@variables"]["w"].dtype)
         m_ovf22 = load_energy_dpmodel(ser_ovf)
         m_safe50_comp = synthesize_exact_compressed_dpmodel(
             convert_dpmodel_to_native_float32(m_safe50),
@@ -2350,10 +2381,11 @@ def run_task_lyc_superionic_1ns(
     *,
     variant: str = "all",
     nve_steps: int = 1000000,
+    use_lean_kernel: bool = False,
 ) -> dict[str, Any]:
     """Run 700 K superionic `Li3YCl6` (`1.00 ns = 1,000,000` steps at `dt=1.0 fs`) LAMMPS audit."""
     hw = _detect_hardware_provenance()
-    meta = prepare_lyc_superionic_workspace(stage4_dir, work_dir)
+    meta = prepare_lyc_superionic_workspace(stage4_dir, work_dir, use_lean_kernel=use_lean_kernel)
     if variant == "prep":
         output_json.parent.mkdir(parents=True, exist_ok=True)
         output_json.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")

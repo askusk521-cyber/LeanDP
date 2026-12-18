@@ -13,6 +13,7 @@ from typing import Any, Literal
 import numpy as np
 
 from leandp.constants import (
+    EXP_SWITCH_FLOAT32_MIN_RC_RS_RATIO,
     EXP_SWITCH_FLOAT64_MIN_RC_RS_RATIO,
     SUPPORTED_DESCRIPTOR_TYPES,
 )
@@ -97,12 +98,16 @@ class DescriptorSpec:
             if rs <= 0:
                 raise ValueError("rcut_smth must be > 0 when use_exp_switch=True")
             ratio = float(rc / rs)
-            if precision == "float64" and ratio < EXP_SWITCH_FLOAT64_MIN_RC_RS_RATIO:
+            min_ratio = (
+                EXP_SWITCH_FLOAT32_MIN_RC_RS_RATIO
+                if precision == "float32"
+                else EXP_SWITCH_FLOAT64_MIN_RC_RS_RATIO
+            )
+            if ratio < min_ratio:
                 jump = exp_switch_cutoff_jump(float(rs), float(rc))
                 raise ValueError(
-                    f"use_exp_switch with rc/rs = {ratio:.4f} < "
-                    f"{EXP_SWITCH_FLOAT64_MIN_RC_RS_RATIO:.4f} produces non-negligible "
-                    f"cutoff jump {jump:.3e} at r_c"
+                    f"use_exp_switch with rc/rs = {ratio:.4f} < {min_ratio:.4f} "
+                    f"({precision}) produces non-negligible cutoff jump {jump:.3e} at r_c"
                 )
 
         return cls(
@@ -287,8 +292,19 @@ def load_serialized_dp_dict(path: str | Path) -> dict[str, Any]:
         ) from exc
 
     with h5py.File(file_path, "r") as h5f:
-        raw_json = h5f["model_def_script"][()]
-        if isinstance(raw_json, bytes):
+        if "json" not in h5f.attrs:
+            avail = sorted(str(k) for k in h5f.attrs)
+            raise ValueError(
+                f"Invalid DeePMD-kit v3 .dp HDF5 archive {file_path}: missing 'json' root "
+                f"attribute (found attrs: {avail})"
+            )
+        raw_json = h5f.attrs["json"]
+        if isinstance(raw_json, (bytes, np.bytes_)):
             raw_json = raw_json.decode("utf-8")
+        if not isinstance(raw_json, str):
+            raise ValueError(
+                f"Expected UTF-8 JSON string in {file_path} attrs['json'], "
+                f"got {type(raw_json).__name__}"
+            )
         payload: dict[str, Any] = json.loads(raw_json)
     return payload

@@ -13,8 +13,9 @@ from deepmd.dpmodel.model.ener_model import EnergyModel
 
 from leandp.dpa4c_cert import (
     build_dpa4c_tables,
-    compute_dpa4c_rigorous_sensitivity,
+    estimate_dpa4c_empirical_sensitivity,
     eval_dpa4c_energy_and_forces,
+    load_pt_zip_state_dict,
 )
 from leandp.gates import count_lean_sorries
 from leandp.lean_backend import certify_dpa4c_via_lean, resolve_leandp_cert_binary
@@ -80,7 +81,7 @@ def test_native_lean_dpa4c_smooth_lowrank_bound_has_no_inv_h_blowup() -> None:
     assert art_coarse.low_rank_adopted is True
     assert art_coarse.residual_output_weight_fp64 is not None
 
-    pair_sc, ro_lip = compute_dpa4c_rigorous_sensitivity(
+    pair_sc, ro_lip = estimate_dpa4c_empirical_sensitivity(
         model, [0, 1], probe_frames=[(coords, atypes, None)]
     )
     hidden_ws = [np.asarray(lyr.w, dtype=np.float64) for lyr in desc.radial_embedding.layers[:-1]]
@@ -117,6 +118,91 @@ def test_native_lean_dpa4c_smooth_lowrank_bound_has_no_inv_h_blowup() -> None:
     _, f_lr = eval_dpa4c_energy_and_forces(model, coords, atypes, table_artifacts=art_coarse)
     emp_err = float(np.max(np.linalg.norm(f_lr - f_ref, axis=-1)))
     assert emp_err <= cert_coarse.certified_force_bound
+
+    # Batched per-stride output_weights / residual_output_weights matches singular bit-for-bit
+    batched, _ = certify_dpa4c_via_lean(
+        rcut=6.0,
+        min_nbor_dist=Fraction(9, 10),
+        n_nbor_max=8,
+        is_bessel=True,
+        freqs=np.asarray(desc.radial_basis.adam_freqs, dtype=np.float64).reshape(-1).tolist(),
+        gaussian_coeff=-1.0,
+        hidden_weights=hidden_ws,
+        output_weights=[
+            art_coarse.projected_output_weight_fp64,
+            art_coarse.projected_output_weight_fp64,
+        ],
+        output_scale=float(getattr(desc.radial_embedding, "output_scale", 1.0)),
+        mode_head_weight=mode_w,
+        residual_output_weights=[art_coarse.residual_output_weight_fp64, None],
+        pair_scale_max=pair_sc,
+        readout_and_fit_lip=ro_lip,
+        angular_lip=1.0,
+        subdivisions=32,
+        strides=strides,
+    )
+    assert batched[0].certified_force_bound_rat == cert_coarse.certified_force_bound_rat
+    assert batched[1].low_rank_force_bound_rat == Fraction(0, 1)
+
+
+def test_dpa4c_evaluator_matches_upstream_energy_model_and_unpickler_allowlist(
+    tmp_path: Path,
+) -> None:
+    """Verify no spurious sqrt(2/rcut) or out_std scaling and restricted pickle loading."""
+    import io
+    import pickle
+    import zipfile
+
+    import pytest
+
+    desc = DescrptDPA4C(
+        rcut=6.0,
+        ntypes=2,
+        channels=16,
+        lmax=2,
+        n_radial=8,
+        seed=42,
+    )
+    fit = InvarFitting(
+        "energy",
+        2,
+        desc.get_dim_out(),
+        1,
+        neuron=[8, 8],
+        activation_function="silu",
+        mixed_types=True,
+        seed=42,
+    )
+    fit.bias_atom_e = np.array([[-12.5], [-3.25]], dtype=np.float64)
+    model = EnergyModel(desc, fit, type_map=["O", "H"])
+    model.atomic_model.out_std = np.full_like(model.atomic_model.out_std, 9.78)
+    model.atomic_model.out_bias = np.array([[[1.5], [-0.5]]], dtype=np.float64)
+
+    coords = np.array(
+        [[0.0, 0.0, 0.0], [1.1, 0.2, 0.0], [-0.3, 1.0, 0.1], [2.4, -0.5, 0.3]],
+        dtype=np.float64,
+    )
+    atypes = np.array([0, 1, 1, 0], dtype=np.int64)
+    e_ours, f_ours = eval_dpa4c_energy_and_forces(model, coords, atypes)
+    up_out = model.call(coords[None], atypes[None], None)
+    e_up = float(np.sum(up_out["atom_energy"]))
+    assert abs(e_ours - e_up) < 1.0e-11
+    assert np.all(np.isfinite(f_ours))
+
+    # Malicious pickle global must be rejected fail-closed
+    class _Exploit:
+        def __reduce__(self) -> tuple[object, tuple[str]]:
+            import os
+
+            return (os.system, ("echo pwned",))
+
+    bad_pt = tmp_path / "bad.pt"
+    buf = io.BytesIO()
+    pickle.dump({"x": _Exploit()}, buf)
+    with zipfile.ZipFile(bad_pt, "w") as zf:
+        zf.writestr("archive/data.pkl", buf.getvalue())
+    with pytest.raises(pickle.UnpicklingError):
+        load_pt_zip_state_dict(bad_pt)
 
 
 def test_stage1_dpa4c_and_fp32_manifests_gates() -> None:

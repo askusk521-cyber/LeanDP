@@ -191,16 +191,27 @@ def test_leandp_cert_fail_closed_on_malformed_inputs() -> None:
                 [
                     {
                         "n_in": 1,
-                        "n_out": 1,
-                        "weight": [[{"n": 1, "d": 2}]],
-                        "bias": [{"n": 0, "d": 1}],
+                        "n_out": 2,
+                        "weight": [[{"n": 1, "d": 2}, {"n": -1, "d": 3}]],
+                        "bias": [{"n": 0, "d": 1}, {"n": 0, "d": 1}],
                         "activation": "tanh",
-                    }
+                    },
+                    {
+                        "n_in": 2,
+                        "n_out": 1,
+                        "weight": [[{"n": 1, "d": 4}], [{"n": -1, "d": 4}]],
+                        "bias": [{"n": 0, "d": 1}],
+                        "activation": "none",
+                    },
                 ]
             ],
             "out_scales": [{"n": 1, "d": 1}],
             "strides": [{"n": 1, "d": 10}],
         }
+
+    ok_dp = invoke_leandp_cert_raw(_base_dp_model(), repo_root=REPO_ROOT)
+    assert ok_dp["status"] == "ok", f"Expected valid baseline DP model, got {ok_dp}"
+    assert "soundness_tier" in ok_dp
 
     for bad_act in ("relu", "silut", "bogus_act"):
         p_act = _base_dp_model()
@@ -208,9 +219,73 @@ def test_leandp_cert_fail_closed_on_malformed_inputs() -> None:
         r_act = invoke_leandp_cert_raw(p_act, repo_root=REPO_ROOT)
         assert r_act["status"] == "error", f"Expected {bad_act!r} to be rejected, got {r_act}"
 
+    # Final fitting layer must have linear/none activation (not tanh)
+    p_final_act = _base_dp_model()
+    p_final_act["fittings"][0][-1]["activation"] = "tanh"  # type: ignore[index]
+    r_final_act = invoke_leandp_cert_raw(p_final_act, repo_root=REPO_ROOT)
+    assert r_final_act["status"] == "error"
+
+    # Embedding layer must be tanh
+    p_emb_act = _base_dp_model()
+    p_emb_act["embeddings"][0]["activation"] = "silu"  # type: ignore[index]
+    r_emb_act = invoke_leandp_cert_raw(p_emb_act, repo_root=REPO_ROOT)
+    assert r_emb_act["status"] == "error"
+
+    # Narrowed s_min / s_ext that fail to cover [-davg/dstd, s_max/dstd] must be rejected
+    p_narrow_lo = _base_dp_model()
+    p_narrow_lo["s_min"] = 1
+    p_narrow_lo["s_ext"] = 5
+    r_narrow_lo = invoke_leandp_cert_raw(p_narrow_lo, repo_root=REPO_ROOT)
+    assert r_narrow_lo["status"] == "error"
+
+    p_narrow_hi = _base_dp_model()
+    p_narrow_hi["s_min"] = -1
+    p_narrow_hi["s_ext"] = 0
+    r_narrow_hi = invoke_leandp_cert_raw(p_narrow_hi, repo_root=REPO_ROOT)
+    assert r_narrow_hi["status"] == "error"
+
+    # resnet_jet6 rejects layers[0].n_in != 1
+    bad_nin = _valid_resnet_payload()
+    bad_nin["layers"] = [
+        {
+            "n_in": 2,
+            "n_out": 1,
+            "weight": [[{"n": 1, "d": 2}], [{"n": 1, "d": 3}]],
+            "bias": [{"n": 0, "d": 1}],
+        }
+    ]
+    r_nin = invoke_leandp_cert_raw(bad_nin, repo_root=REPO_ROOT)
+    assert r_nin["status"] == "error"
+
+    # certify_dpa4c rejects odd SwiGLU hidden n_out and negative low_rank_delta0
+    base_dpa4c = {
+        "mode": "certify_dpa4c",
+        "rcut": {"n": 6, "d": 1},
+        "min_nbor_dist": {"n": 1, "d": 1},
+        "n_nbor_max": 4,
+        "is_bessel": True,
+        "freqs": [{"n": 1, "d": 1}],
+        "hidden_layers": [
+            {"n_in": 1, "n_out": 2, "weight": [[{"n": 1, "d": 2}, {"n": 1, "d": 2}]]}
+        ],
+        "output_layer": {"n_in": 1, "n_out": 1, "weight": [[{"n": 1, "d": 1}]]},
+        "pair_scale_max": {"n": 1, "d": 1},
+        "readout_and_fit_lip": {"n": 1, "d": 1},
+        "angular_lip": {"n": 1, "d": 1},
+        "subdivisions": 4,
+        "strides": [{"n": 1, "d": 10}],
+    }
+    bad_odd = dict(base_dpa4c)
+    bad_odd["hidden_layers"] = [
+        {"n_in": 1, "n_out": 3, "weight": [[{"n": 1, "d": 2}, {"n": 1, "d": 2}, {"n": 1, "d": 2}]]}
+    ]
+    assert invoke_leandp_cert_raw(bad_odd, repo_root=REPO_ROOT)["status"] == "error"
+    bad_neg = dict(base_dpa4c, low_rank_delta0=[{"n": -1, "d": 100}])
+    assert invoke_leandp_cert_raw(bad_neg, repo_root=REPO_ROOT)["status"] == "error"
+
     p_inv_s = _base_dp_model()
-    p_inv_s["s_min"] = 5
-    p_inv_s["s_ext"] = 5
+    p_inv_s["s_min"] = 0
+    p_inv_s["s_ext"] = 0
     r_inv_s = invoke_leandp_cert_raw(p_inv_s, repo_root=REPO_ROOT)
     assert r_inv_s["status"] == "error" and "s_ext" in str(r_inv_s["error"])
 

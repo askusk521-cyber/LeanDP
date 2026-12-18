@@ -12,8 +12,8 @@ changing a single line of the C++/CUDA `tabulate_fusion` runtime kernel:
    runtime speed and memory footprint).
 2. **Unlocking `resnet_dt=True` (`idt`) compression across `se_e2_a`, `se_r`, and `dpa1`**:
    Stock `deepmd-kit <= 3.2.1` raises `RuntimeError` on `dpa1`/`dpa2` when `resnet_dt=True` and
-   silently drops `idt` on `se_e2_a`/`se_r` (`~45 meV/A` force corruption). Propagating `idt`
-   through 0th, 1st, and 2nd derivatives produces bit-compatible `compress_data` tables.
+   silently drops `idt` on `se_e2_a`/`se_r` (up to `~2.86 eV/A` force corruption with `idt~0.15`).
+   Propagating `idt` through 0th, 1st, and 2nd derivatives produces bit-compatible `compress_data`.
 """
 
 from __future__ import annotations
@@ -59,6 +59,11 @@ class Fp32HornerStrideComparison:
     precision_gain_factor: float
     stock_f32_certified_bound: float
     leandp_horner_f32_certified_bound: float
+    leandp_horner_f32_heuristic_bound: float
+    horner_bound_is_heuristic: bool
+    horner_bound_is_lean_kernel_checked: bool
+    stock_bound_is_lean_kernel_checked: bool
+    horner_bound_method: str
     horner_bound_violated: bool
     table_bytes_f32: int
 
@@ -166,11 +171,11 @@ def eval_embedding_net_d012_with_idt(
 
         has_resnet = bool(lyr.get("resnet", True))
         if idx == 0:
-            if n_out == 1:
+            if has_resnet and n_out == 1:
                 yy = val_branch + yy
                 dy = d1_branch + 1.0
                 d2y = d2_branch
-            elif n_out == 2:
+            elif has_resnet and n_out == 2:
                 yy = val_branch + np.concatenate([yy, yy], axis=1)
                 dy = d1_branch + 1.0
                 d2y = d2_branch
@@ -204,28 +209,47 @@ def _spline5_switch_scalar(r: float, rmin: float, rmax: float) -> float:
     return 0.0
 
 
+def _to_exact_decimal_fraction(value: Fraction | int | str | float, name: str) -> Fraction:
+    """Parse a rational grid parameter as an exact decimal/rational ``Fraction``."""
+    if isinstance(value, bool):
+        raise TypeError(f"{name} must not be bool")
+    if isinstance(value, Fraction):
+        return value
+    if isinstance(value, (int, str)):
+        return Fraction(value)
+    f_val = float(value)
+    if not math.isfinite(f_val):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return Fraction(str(f_val))
+
+
 def _build_quintic_table_fp64(
     layers: list[dict[str, Any]],
     activation: str,
-    ll: float,
-    uu: float,
-    extrapolate: float,
-    stride0: float,
-    stride1: float,
+    ll: Fraction | int | str | float,
+    uu: Fraction | int | str | float,
+    extrapolate: Fraction | int | str | float,
+    stride0: Fraction | int | str | float,
+    stride1: Fraction | int | str | float,
 ) -> np.ndarray:
     """Synthesize `[a0..a5]` quintic Hermite coefficients in `float64` on `[ll, uu, ext*uu]`."""
-    span_fine = float(uu) - float(ll)
-    span_high = float(extrapolate) * float(uu) - float(uu)
-    n_fine = round(span_fine / float(stride0))
-    n_high = round(span_high / float(stride1))
-    if n_fine <= 0 or not math.isclose(
-        n_fine * float(stride0), span_fine, rel_tol=0.0, abs_tol=1e-9
-    ):
-        raise ValueError(f"Non-divisible fine span {span_fine} for stride0={stride0}")
-    if n_high < 0 or not math.isclose(
-        n_high * float(stride1), span_high, rel_tol=0.0, abs_tol=1e-9
-    ):
-        raise ValueError(f"Non-divisible coarse span {span_high} for stride1={stride1}")
+    ll_q = _to_exact_decimal_fraction(ll, "ll")
+    uu_q = _to_exact_decimal_fraction(uu, "uu")
+    ext_q = _to_exact_decimal_fraction(extrapolate, "extrapolate")
+    s0_q = _to_exact_decimal_fraction(stride0, "stride0")
+    s1_q = _to_exact_decimal_fraction(stride1, "stride1")
+    if s0_q <= 0 or s1_q <= 0:
+        raise ValueError(f"Strides must be strictly positive, got stride0={s0_q}, stride1={s1_q}")
+    span_fine_q = uu_q - ll_q
+    span_high_q = ext_q * uu_q - uu_q
+    fine_ratio = span_fine_q / s0_q
+    high_ratio = span_high_q / s1_q
+    if fine_ratio.denominator != 1 or fine_ratio.numerator <= 0:
+        raise ValueError(f"Non-divisible fine span {span_fine_q} for stride0={s0_q}")
+    if high_ratio.denominator != 1 or high_ratio.numerator < 0:
+        raise ValueError(f"Non-divisible coarse span {span_high_q} for stride1={s1_q}")
+    n_fine = int(fine_ratio.numerator)
+    n_high = int(high_ratio.numerator)
 
     xx_fine = float(ll) + np.arange(n_fine, dtype=np.float64) * float(stride0)
     xx_high = float(uu) + np.arange(n_high, dtype=np.float64) * float(stride1)
@@ -405,11 +429,14 @@ def certify_fp64_to_fp32_horner_stride(
     subdivisions: int = 256,
     use_lean_kernel: bool = True,
 ) -> tuple[float, float, float, int]:
-    """Return `(total_bound, peano_trunc_bound, horner_round_bound, table_bytes_f32)`.
+    """Return `(heuristic_total, peano_trunc_bound, heuristic_horner_round, table_bytes_f32)`.
 
-    Combines the native Lean 4 TCB Peano truncation + `fp64` table-construction bound with
-    the `quinticHornerFp64ToFp32_error_bounds` `fp32` Horner evaluation floor (which scales as
-    $O(\\epsilon_{32} M_1)$ without $1/\\Delta s_1$ amplification).
+    .. note::
+       **Heuristic (not a formal `M_1..M_5` Lean bound).** `peano_trunc_bound` comes from
+       `certify_dp_model_stride`, whereas `heuristic_horner_round` rescales the `M_0`-based
+       `fp64` rounding sensitivity by `2 * (1 + h) * (eps_32 / eps_64)` without querying Lean
+       for explicit `M_1..M_5` Horner derivative bounds. Treat the returned total as an empirical
+       estimate rather than a kernel-checked certificate.
     """
     cert_f64 = certify_dp_model_stride(
         raw_model,
@@ -512,9 +539,10 @@ def run_fp32_horner_and_resnet_dt_unlock_benchmark(
             eval_dpmodel_conservative(raw32, cf, tf, cellf)[1] for cf, tf, cellf in probe_frames
         ]
 
-        # Batch all 7 strides into ONE compiled Lean 4 `leandp-cert` TCB call per model (7x faster)
+        # Batch all 7 strides into ONE compiled Lean 4 `leandp-cert` TCB call per model (7x faster).
+        # Pass `raw32` (whose float32 weights widen losslessly to binary64) to match `ref32_forces`.
         lean_certs_f64, _ = certify_dp_model_via_lean(
-            raw64,
+            raw32,
             strides,
             min_nbor_dist=Fraction(r_min_str),
             eps_mach=IEEE754_FLOAT64_UNIT_ROUNDOFF,
@@ -551,7 +579,7 @@ def run_fp32_horner_and_resnet_dt_unlock_benchmark(
                 err_lean = max(err_lean, float(np.max(np.linalg.norm(f_ln - f_ref, axis=-1))))
 
             stock_cert = certify_dp_model_stride(
-                raw64,
+                raw32,
                 ds0,
                 min_nbor_dist=r_min_str,
                 precision_override="float32",
@@ -581,18 +609,28 @@ def run_fp32_horner_and_resnet_dt_unlock_benchmark(
                     precision_gain_factor=gain,
                     stock_f32_certified_bound=stock_cert.certified_force_bound,
                     leandp_horner_f32_certified_bound=horner_tot,
+                    leandp_horner_f32_heuristic_bound=horner_tot,
+                    horner_bound_is_heuristic=True,
+                    horner_bound_is_lean_kernel_checked=False,
+                    stock_bound_is_lean_kernel_checked=False,
+                    horner_bound_method="heuristic_m0_rescaling_from_leandp_cert_fp64",
                     horner_bound_violated=violated,
                     table_bytes_f32=bytes32,
                 ).__dict__
             )
 
+        min_st = min(r["stock_f32_max_force_error"] for r in rows)
+        min_ln = min(r["leandp_fp64_to_f32_max_force_error"] for r in rows)
+        default_row = next((r for r in rows if r["stride0_rational"] == "1/100"), None)
         fp32_models_report[sys_name] = {
             "min_nbor_dist": r_min_str,
             "max_precision_gain_factor": max(r["precision_gain_factor"] for r in rows),
-            "min_stock_f32_force_error": min(r["stock_f32_max_force_error"] for r in rows),
-            "min_leandp_f32_force_error": min(
-                r["leandp_fp64_to_f32_max_force_error"] for r in rows
+            "default_0p01_precision_gain_factor": (
+                float(default_row["precision_gain_factor"]) if default_row is not None else None
             ),
+            "optimal_vs_optimal_precision_gain_factor": min_st / max(min_ln, 1.0e-30),
+            "min_stock_f32_force_error": min_st,
+            "min_leandp_f32_force_error": min_ln,
             "stride_sweep": rows,
         }
 
@@ -690,14 +728,30 @@ def run_fp32_horner_and_resnet_dt_unlock_benchmark(
     f_dpa1_lean = _central_diff_forces(dpa1_lean, c18, t18)
     lean_dpa1_idt_force_err = float(np.max(np.linalg.norm(f_dpa1_lean - f_dpa1_ref, axis=-1)))
 
+    default_gains = [
+        float(m["default_0p01_precision_gain_factor"])
+        for m in fp32_models_report.values()
+        if m["default_0p01_precision_gain_factor"] is not None
+    ]
+    opt_gains = [
+        float(m["optimal_vs_optimal_precision_gain_factor"]) for m in fp32_models_report.values()
+    ]
     manifest: dict[str, Any] = {
         "benchmark": (
             "LeanDP v2.0 - Offline fp64->fp32 Horner Synthesis & resnet_dt Compression Unlock"
         ),
+        "horner_bound_method": "heuristic_m0_rescaling_from_leandp_cert_fp64",
+        "horner_bound_is_heuristic": True,
+        "horner_bound_is_lean_kernel_checked": False,
+        "stock_bound_is_lean_kernel_checked": False,
         "total_horner_evaluations": total_horner_evals,
         "horner_bound_violation_count": horner_violation_count,
         "horner_bound_violation_rate": horner_violation_count / max(1, total_horner_evals),
         "max_fp32_precision_gain_factor": max_gain_factor,
+        "min_default_0p01_precision_gain_factor": min(default_gains) if default_gains else None,
+        "max_default_0p01_precision_gain_factor": max(default_gains) if default_gains else None,
+        "min_optimal_vs_optimal_precision_gain_factor": min(opt_gains) if opt_gains else None,
+        "max_optimal_vs_optimal_precision_gain_factor": max(opt_gains) if opt_gains else None,
         "malonaldehyde_ts_hessian_fp32_stride_0p002": {
             "ref_fp64_imaginary_freq_cm1": float(freqs_ref64[0]),
             "stock_fp32_compress_imaginary_freq_cm1": float(freqs_stock32[0]),
@@ -723,6 +777,6 @@ def run_fp32_horner_and_resnet_dt_unlock_benchmark(
     if write_manifest:
         manifests_dir.mkdir(parents=True, exist_ok=True)
         (manifests_dir / "v2_fp32_horner_unlock.json").write_text(
-            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+            json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
         )
     return manifest
