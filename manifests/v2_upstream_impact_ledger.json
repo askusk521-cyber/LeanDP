@@ -98,7 +98,7 @@
       ],
       "lean_theorem_origin": "LeanDP.Cert.quinticHornerFp64ToFp32_error_bounds",
       "defect_or_bottleneck": "BaseTabulate quantized knot values to float32 before computing 1/h^5 quintic Hermite divided differences, creating an O(eps_f32 * M0 / h) U-curve force error floor.",
-      "quantitative_impact": "On the 4 frozen benchmark models, reduces float32 compressed force error by 6.2x-110.4x at default dimensionless stride 0.01, 3.4x-31.6x comparing optimal-vs-optimal strides, and up to 1,327.0x at fine stride 0.0005 (water_spc_se_e2_a); on the SCAN-DFT liquid water RTX 5090 benchmark, achieves 2,480.2x single-frame force error reduction and 6,092x lower 1.00 ns NVE drift (44.14 vs -0.0072 meV/atom/ns) at identical C++/CUDA float32 runtime speed and memory."
+      "quantitative_impact": "On the 4 frozen benchmark models, reduces float32 compressed force error by 6.2x-110.4x at default dimensionless stride 0.01, 3.4x-31.6x comparing optimal-vs-optimal strides, and up to 1,327.0x at fine stride 0.0005 (water_spc_se_e2_a); on the SCAN-DFT liquid water RTX 5090 benchmark, achieves 2,480.2x single-frame force error reduction and >10^3x NVE drift suppression over 1.00 ns (44.14 vs -0.0072 meV/atom/ns full window; half-window -0.013 to +0.008, within the fp64 baseline half-window noise floor of +0.033 to -0.017 meV/atom/ns) at identical C++/CUDA float32 runtime speed and memory."
     }
   ]
 }

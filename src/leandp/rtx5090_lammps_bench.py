@@ -814,7 +814,13 @@ def run_task_6stack_parity_and_dissociation(
         sigma0=float(cu_dstd[0, 0, 0]),
     )
 
-    # 10,000-frame random thermal baseline vs 9/9 deterministic Boundary Golden Suite v2
+    # 10,000-frame random thermal baseline vs 9/9 deterministic Boundary Golden Suite v2.
+    # NOTE (known limitations): (1) the 2x2x2 FCC Cu cell has only 32 atoms (box_l = 7.23 A) and
+    # uses minimum-image convention (dropping images in (3.615, 4.8) A), so `in_cut.size <= 31`
+    # and `equidistant_sel_overflow_singularity` (`> 56`) is mathematically impossible here;
+    # (2) `zero_padded_coincident_dummy_ad` is not checked/incremented in this loop;
+    # (3) `0.80 A` / `0.50 A` clamp hits are >20 sigma from the 2.556 A Cu NN distance under
+    # sigma = 0.08 A jitter. Do not report this 0/9 count as an unbiased empirical baseline.
     c_cu, _t_cu, cell_cu = make_copper_fcc_config(n_cell=2, a_lat=3.615)
     rng = np.random.default_rng(20261213)
     rand_hits = {case.manifold_id: 0 for case in golden9}
@@ -1130,7 +1136,7 @@ def run_task_6stack_parity_and_dissociation(
             "dpa4c_neo_leandp_lowrank_0p025_pt2": _scan_dpa4c_pot(pot_neo_lowrank),
         }
 
-        # System 3B: Malonaldehyde Proton-Transfer TS Normal Modes in Native C++/CUDA (.pth)
+        # System 3B: Malonaldehyde fixed-geometry Hessian normal modes in `dpmodel`
         mal64 = _rebuild_compat_energy_model_from_dp_file(
             frozen_dir / "malonaldehyde_reactive_se_e2_a.dp"
         )

@@ -237,12 +237,16 @@ def ref_copper_morse_pbc(
 
 
 def make_malonaldehyde_ts_config() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return 9-atom planar C_2v proton-transfer transition state of malonaldehyde (C3H4O2).
+    """Return hardcoded non-stationary 9-atom planar C_2v malonaldehyde diagnostic geometry.
+
+    This is a fixed-geometry curvature diagnostic (NOT a converged 1st-order transition state on
+    the frozen `malonaldehyde_reactive_se_e2_a.dp` model: max residual force is `0.03595 eV/A` and
+    the TR-projected Hessian has two imaginary modes, `-1830.45` and `-66.97 cm^-1` at `1e-4 A`).
 
     Atom ordering & types (`type_map=['C', 'O', 'H']`):
     0: C_center (0), 1: C_left (0), 2: C_right (0),
     3: O_left (1),   4: O_right (1),
-    5: H_transfer (2) at symmetric midpoint (0, 0.98, 0),
+    5: H_transfer (2) at symmetric midpoint (0, 0.960, 0),
     6: H_center (2), 7: H_left (2), 8: H_right (2).
     """
     coords = np.array(
