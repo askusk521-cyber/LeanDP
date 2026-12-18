@@ -14,6 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Reclaim unused preinstalled SDK disk space for Mathlib + LeanCert build
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h /
+
       - name: Guard - no user axioms, sorry, synthetic holes, or unsafe overrides
         run: |
           if find LeanDP Main.lean -name '*.lean' -print0 | xargs -0 grep -nE \
@@ -41,6 +46,7 @@ jobs:
       - name: Build leandp-cert, FormalTests (AxiomAudit + ReferenceCheck), and sequential kernel replay
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
+          rm -rf "$HOME/.cache/mathlib"
           lake build LeanDP leandp-cert
           lake build FormalTests
           for f in LeanDP/Spec/*.lean LeanDP/Cert/*.lean Main.lean Tests/*.lean; do
