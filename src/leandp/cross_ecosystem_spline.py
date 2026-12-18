@@ -278,24 +278,52 @@ def _build_mace_radial_models(mace_repo: Path | None) -> tuple[dict[str, Any], d
 
 
 def _eval_torch_d012(
-    model: Any, r_np: np.ndarray, *, dtype: Any, chunk_size: int = 2048
+    model: Any,
+    r_np: np.ndarray,
+    *,
+    dtype: Any,
+    need_d2: bool = True,
+    chunk_size: int = 2048,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute exact vectorized `(G, G', G'')` of a 1D-to-M PyTorch module via forward-mode AD."""
+    """Compute `(G, G', G'')` of a 1D-to-M PyTorch module using exact `torch.func.jvp` for `G'`.
+
+    PyTorch does not implement forward-over-forward AD for `aten::silu_backward`, so when
+    `need_d2=True` we evaluate `G''` via a 4th-order central difference of the exact `jvp` first
+    derivative in `float64` (`eps = 2e-4`, truncation `O(eps^4) ~ 1e-15`) and a 2nd-order central
+    difference of `jvp` `G'` in `float32` (`eps = 2e-3`). When `need_d2=False`, returns a zero
+    placeholder for `G''`.
+    """
     import torch
 
     r_arr = np.asarray(r_np, dtype=np.float64).reshape(-1)
     vs, d1s, d2s = [], [], []
+    is_f64 = dtype == torch.float64
 
-    def _val_and_d1(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        return torch.func.jvp(model, (x,), (torch.ones_like(x),))
+    def _chunk_jvp(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        rc = torch.tensor(arr[:, None], dtype=dtype)
+        v_t, d1_t = torch.func.jvp(model, (rc,), (torch.ones_like(rc),))
+        return v_t.detach().cpu().numpy(), d1_t.detach().cpu().numpy()
 
     with torch.no_grad():
         for start in range(0, r_arr.size, chunk_size):
-            rc = torch.tensor(r_arr[start : start + chunk_size, None], dtype=dtype)
-            (v, d1), (_, d2) = torch.func.jvp(_val_and_d1, (rc,), (torch.ones_like(rc),))
-            vs.append(v.detach().cpu().numpy())
-            d1s.append(d1.detach().cpu().numpy())
-            d2s.append(d2.detach().cpu().numpy())
+            sl = r_arr[start : start + chunk_size]
+            v, d1 = _chunk_jvp(sl)
+            vs.append(v)
+            d1s.append(d1)
+            if not need_d2:
+                d2s.append(np.zeros_like(d1))
+            elif is_f64:
+                eps = 2.0e-4
+                _, dp1 = _chunk_jvp(sl + eps)
+                _, dm1 = _chunk_jvp(sl - eps)
+                _, dp2 = _chunk_jvp(sl + 2.0 * eps)
+                _, dm2 = _chunk_jvp(sl - 2.0 * eps)
+                d2s.append((-dp2 + 8.0 * dp1 - 8.0 * dm1 + dm2) / (12.0 * eps))
+            else:
+                eps = 2.0e-3
+                _, dp1 = _chunk_jvp(sl + eps)
+                _, dm1 = _chunk_jvp(sl - eps)
+                d2s.append((dp1 - dm1) / np.float32(2.0 * eps))
     return np.concatenate(vs, axis=0), np.concatenate(d1s, axis=0), np.concatenate(d2s, axis=0)
 
 
@@ -359,7 +387,9 @@ def _build_mace_table(
     cache_key = "x32" if mode == "x32_only" else ("x32_ar" if mode == "x32_arange" else "exact")
     if mode == "stock_fp32":
         x_k, _ = _build_mace_knots(r_min, r_max, h, mode)
-        v32, d1_32, d2_32 = _eval_torch_d012(model_f32, x_k, dtype=torch.float32)
+        v32, d1_32, d2_32 = _eval_torch_d012(
+            model_f32, x_k, dtype=torch.float32, need_d2=(order == 5)
+        )
         if order == 3:
             c = _assemble_cubic(v32, d1_32, h_f, dtype=np.dtype(np.float32))
         else:
@@ -370,7 +400,9 @@ def _build_mace_table(
         v, d1, d2 = exact_cache[cache_key]
     else:
         x_k, _ = _build_mace_knots(r_min, r_max, h, mode)
-        v, d1, d2 = _eval_torch_d012(model_f64, x_k, dtype=torch.float64)
+        v, d1, d2 = _eval_torch_d012(
+            model_f64, x_k, dtype=torch.float64, need_d2=(order == 5 or exact_cache is not None)
+        )
         if exact_cache is not None:
             exact_cache[cache_key] = (v, d1, d2)
 
