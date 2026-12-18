@@ -173,13 +173,15 @@ lemma quinticSwitchDivRRat_eq {rs rc r : ℚ} (h : rs < rc) (hr : 0 < r) :
 end RealEnvMonotonicity
 
 /-- Exact rational bracket `[rLo, rHi] ⊆ [rMin, rc]` enclosing
-`{r ∈ [rMin, rc] | (w(r)/r - μ₀)/σ_r ∈ [sLo, sHi]}` via 54-step dyadic bisection. -/
-def bisectRadialPreimageRat (sLo sHi rMin rs rc mu0 sigR : ℚ) (prec : Int := -53) :
-    Option (ℚ × ℚ) :=
-  let rawLo := sLo * sigR + mu0
-  let rawHi := sHi * sigR + mu0
+`{r ∈ [rMin, rc] | ∃ μ ∈ [mu0Min, mu0Max], σ ∈ [sigRMin, sigRMax], (w(r)/r - μ)/σ ∈ [sLo, sHi]}`
+via 54-step outward dyadic bisection (unverified executable helper; matches `quinticSwitchDivR_strictAntiOn`). -/
+def bisectRadialPreimageRatRange (sLo sHi rMin rs rc mu0Min mu0Max sigRMin sigRMax : ℚ)
+    (prec : Int := -53) : Option (ℚ × ℚ) :=
+  let rawLo := min (sLo * sigRMin) (sLo * sigRMax) + mu0Min
+  let rawHi := max (sHi * sigRMin) (sHi * sigRMax) + mu0Max
   let fMin := quinticSwitchDivRRat rs rc rMin
-  if rMin ≤ 0 ∨ rc ≤ rMin ∨ rc ≤ rs ∨ rawHi < 0 ∨ fMin < rawLo then
+  if rMin ≤ 0 ∨ rc ≤ rMin ∨ rc ≤ rs ∨ mu0Max < mu0Min ∨ sigRMin ≤ 0 ∨ sigRMax < sigRMin ∨
+      rawHi < 0 ∨ fMin < rawLo then
     none
   else
     Id.run do
@@ -206,13 +208,20 @@ def bisectRadialPreimageRat (sLo sHi rMin rs rc mu0 sigR : ℚ) (prec : Int := -
       else
         return none
 
-/-- Computable dyadic-rounded environment bounds `(‖R̃‖₂, |∇s|, ‖∂R̃/∂r‖_op)` over `s(r) ∈ [sLo, sHi]`
-and `r ∈ [rMin, rc]`, subdividing `[rLo, rHi]` into 8 monotone sub-cells with zero heuristic slack. -/
-def subintervalEnvBoundsDyadic (sLo sHi rMin rs rc mu0 sigR sigA : ℚ)
+/-- Single-`(mu0, sigR)` specialization of `bisectRadialPreimageRatRange`. -/
+def bisectRadialPreimageRat (sLo sHi rMin rs rc mu0 sigR : ℚ) (prec : Int := -53) :
+    Option (ℚ × ℚ) :=
+  bisectRadialPreimageRatRange sLo sHi rMin rs rc mu0 mu0 sigR sigR prec
+
+/-- Computable dyadic-rounded environment bounds `(‖R̃‖₂, |∇s|, ‖∂R̃/∂r‖_op)` over `s(r) ∈ [sLo, sHi]`,
+`r ∈ [rMin, rc]`, `μ₀ ∈ [mu0Min, mu0Max]`, and `σ_r ∈ [sigRMin, sigRMax]`, subdividing `[rLo, rHi]`
+into 8 monotone sub-cells (preconditions `0 < sigRMin ≤ sigRMax`, `0 < sigA`, `mu0Min ≤ mu0Max`
+enforced by `Main.lean`; note `rnVal`/`je`/bisection are executable helpers not yet formally proved). -/
+def subintervalEnvBoundsDyadicRange (sLo sHi rMin rs rc mu0Min mu0Max sigRMin sigRMax sigA : ℚ)
     (isSeR : Bool) (prec : Int := -53) : ℚ × ℚ × ℚ :=
-  if sigR ≤ 0 ∨ (!isSeR && sigA ≤ 0) then (0, 0, 0)
+  if sigRMin ≤ 0 ∨ sigRMax < sigRMin ∨ mu0Max < mu0Min ∨ (!isSeR && sigA ≤ 0) then (0, 0, 0)
   else
-    match bisectRadialPreimageRat sLo sHi rMin rs rc mu0 sigR prec with
+    match bisectRadialPreimageRatRange sLo sHi rMin rs rc mu0Min mu0Max sigRMin sigRMax prec with
     | none => (0, 0, 0)
     | some (rLo, rHi) =>
       Id.run do
@@ -226,16 +235,15 @@ def subintervalEnvBoundsDyadic (sLo sHi rMin rs rc mu0 sigR sigA : ℚ)
           if 0 < ak ∧ ak ≤ bk then
             let fa := quinticSwitchDivRRat rs rc ak
             let fb := quinticSwitchDivRRat rs rc bk
-            let sa := (fa - mu0) / sigR
-            let sb := (fb - mu0) / sigR
-            let sAbs := dyadicHi (max |sa| |sb|) prec
+            let numAbs := max (max |fa - mu0Min| |fa - mu0Max|) (max |fb - mu0Min| |fb - mu0Max|)
+            let sAbs := dyadicHi (numAbs / sigRMin) prec
             let dMax : ℚ :=
               if bk ≤ rs ∨ rc ≤ ak then 0
               else
                 let uLo := max 0 ((ak - rs) / (rc - rs))
                 let uHi := min 1 ((bk - rs) / (rc - rs))
                 dyadicHi (30 * uHi ^ 2 * (1 - uLo) ^ 2 / (rc - rs)) prec
-            let gs := dyadicHi ((fa + dMax) / (sigR * ak)) prec
+            let gs := dyadicHi ((fa + dMax) / (sigRMin * ak)) prec
             let (rn, je) :=
               if isSeR then
                 (sAbs, gs)
@@ -250,6 +258,11 @@ def subintervalEnvBoundsDyadic (sLo sHi rMin rs rc mu0 sigR sigA : ℚ)
             if maxGs < gs then maxGs := gs
             if maxJe < je then maxJe := je
         return (maxRn, maxGs, maxJe)
+
+/-- Single-`(mu0, sigR)` specialization of `subintervalEnvBoundsDyadicRange`. -/
+def subintervalEnvBoundsDyadic (sLo sHi rMin rs rc mu0 sigR sigA : ℚ)
+    (isSeR : Bool) (prec : Int := -53) : ℚ × ℚ × ℚ :=
+  subintervalEnvBoundsDyadicRange sLo sHi rMin rs rc mu0 mu0 sigR sigR sigA isSeR prec
 
 noncomputable section EnvBoundSoundness
 

@@ -28,7 +28,8 @@ Zero-`sorry` machine-checked proofs of the complete radial cutoff switch taxonom
    polynomial of degree $\le 5$ satisfying $0, 1, 2$-order Hermite boundary conditions at $0$ and
    $1$, and no polynomial of degree $\le 4$ satisfies them.
 2. **Quintic switch exact class ($C^2 \setminus C^3$)**: `quinticSwitch rs rc` is globally $C^2$
-   on $\mathbb{R}$, and is strictly **not** $C^3$ (3rd derivative jumps by $-60 / (r_c - r_s)^3$).
+   on $\mathbb{R}$, and is strictly **not** $C^3$ (proved via the nonzero 3rd-derivative jump
+   $-60 / (r_c - r_s)^3$ at $r = r_s$; the exported theorem states `¬ ContDiff ℝ 3`).
 3. **Legacy cosine switch exact class ($C^1 \setminus C^2$)**: `cosineSwitch rs rc` is globally
    $C^1$ on $\mathbb{R}$, and is strictly **not** $C^2$ (2nd derivative jumps by
    $-\pi^2 / (2 (r_c - r_s)^2)$).

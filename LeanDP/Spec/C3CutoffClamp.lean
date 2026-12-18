@@ -14,8 +14,10 @@ public import Mathlib.Analysis.SpecialFunctions.Pow.Deriv
 # Higher-Order $C^3 / C^4$ Splicing, `C3CutoffEnvelope` & `ContactClamp` (`LeanDP-Spec`)
 
 ## Physical & Upstream Grounding
-- **Upstream Anchor**: `deepmd/pt_expt/descriptor/dpa4_nn/radial.py::C3CutoffEnvelope` (`p=5` / `p=7`)
-  & `deepmd/pt_expt/utils/contact_clamp.py::ContactClamp` (`deepmd-kit` v3.2.1).
+- **Upstream Anchor**: `deepmd/dpmodel/descriptor/dpa4_nn/radial.py::C3CutoffEnvelope` (`p=5` / `p=7`,
+  shared with `pt_expt/descriptor/dpa4_nn/radial.py`) &
+  `deepmd/dpmodel/utils/contact_clamp.py::ContactClamp` (shared with `pt_expt/utils/contact_clamp.py`,
+  `deepmd-kit` v3.2.1).
 - **Physical Units & Regime**: Interatomic distance $r > 0$, cutoff $r_c > 0$, and pairwise equilibrium
   contact distance $e_{ab} > 0$ in `Å`; clamping ratio $0 < a < 1$ dimensionless.
 - **Smoothness Contract**: Proves `C3CutoffEnvelope` $\in C^3(\mathbb{R}) \setminus C^4(\mathbb{R})$

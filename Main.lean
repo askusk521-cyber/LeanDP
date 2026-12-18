@@ -14,14 +14,15 @@ Exposes three JSON certification protocols over `--stdin` / `--json` with strict
 deserialization (zero silent `0` or `[0, 0]` fallbacks on malformed denominators, inverted
 intervals, positive dyadic exponents, or mismatched tensor dimensions):
 
-1. **Channel 6-Jet Mode (`mode = "resnet_jet6"`)**: Evaluates `LeanDP.Cert`'s formally verified
-   dyadic 6th-order Riccati Taylor-jet propagator across arbitrary subinterval lists.
-2. **End-to-End `.dp` Model Mode (`mode = "certify_dp_model"`)**: Executes the tightened
-   force-error certification pipeline (`certifyDPModelStridesDyadic`) inside compiled Lean 4
-   machine code with zero Python numerical arithmetic in the Trusted Computing Base (TCB).
-3. **`DPA-4c` Radial Spline Mode (`mode = "certify_dpa4c"`)**: Executes `certifyDPA4CStridesDyadic`
-   across `Bessel`/`Gaussian` + `SwiGLUMLP` radial branches with low-rank SVD and `fp64→fp32`
-   Horner bounds.
+1. **Channel 6-Jet Mode (`mode = "resnet_jet6"`)**: Evaluates `LeanDP.Cert`'s dyadic 6th-order
+   Riccati Taylor-jet propagator across arbitrary subinterval lists.
+2. **End-to-End `.dp` Model Mode (`mode = "certify_dp_model"`)**: Executes the compiled Lean 4
+   certifier `certifyDPModelStridesDyadic` (an executable `def` composed from kernel-checked leaf
+   lemmas, not yet proved-sound end-to-end) with fail-closed exact rational decoding.
+3. **`DPA-4c` Radial Spline Mode (`mode = "certify_dpa4c"`)**: Executes the compiled Lean 4
+   certifier `certifyDPA4CStridesDyadic` (an executable `def` composed from kernel-checked leaf
+   lemmas, consuming caller-supplied sensitivity parameters) across `Bessel`/`Gaussian` +
+   `SwiGLUMLP` radial branches with low-rank SVD and `fp64→fp32` Horner bounds.
 -/
 
 @[expose] public section
@@ -199,51 +200,6 @@ def RawFittingLayer.toFittingLayerRatChecked (raw : RawFittingLayer) :
     activation := raw.activation
   }
 
-structure RawEmbeddingEntry where
-  ti_owner : Option Nat := none
-  layers : Array RawTanhLayer
-  resnet : Bool := true
-  mu0 : RawRat
-  sigma_r : RawRat
-  sigma_a : RawRat
-
-instance : FromJson RawEmbeddingEntry where
-  fromJson? j := do
-    let ti_owner ←
-      match j.getObjVal? "ti_owner" with
-      | .error _ => pure none
-      | .ok Json.null => pure none
-      | .ok v => some <$> fromJson? (α := Nat) v
-    let layers ← j.getObjValAs? (Array RawTanhLayer) "layers"
-    let resnet ←
-      match j.getObjVal? "resnet" with
-      | .error _ => pure true
-      | .ok v => fromJson? (α := Bool) v
-    let mu0 ← j.getObjValAs? RawRat "mu0"
-    let sigma_r ← j.getObjValAs? RawRat "sigma_r"
-    let sigma_a ← j.getObjValAs? RawRat "sigma_a"
-    return { ti_owner, layers, resnet, mu0, sigma_r, sigma_a }
-
-def RawEmbeddingEntry.toEmbeddingEntryRatChecked (raw : RawEmbeddingEntry) (isSeR : Bool) :
-    Except String EmbeddingEntryRat := do
-  let layersQ ← raw.layers.mapM RawTanhLayer.toLayerRatChecked
-  validateTanhLayerChain layersQ "RawEmbeddingEntry"
-  let mu0Q ← raw.mu0.toRatChecked
-  let sigRQ ← raw.sigma_r.toRatChecked
-  let sigAQ ← raw.sigma_a.toRatChecked
-  if sigRQ ≤ 0 then
-    throw s!"RawEmbeddingEntry: sigma_r ({sigRQ}) must be strictly positive"
-  if !isSeR && sigAQ ≤ 0 then
-    throw s!"RawEmbeddingEntry: sigma_a ({sigAQ}) must be strictly positive for angular descriptors"
-  return {
-    tiOwner := raw.ti_owner
-    layers := layersQ
-    resnet := raw.resnet
-    mu0 := mu0Q
-    sigmaR := sigRQ
-    sigmaA := sigAQ
-  }
-
 def getOptField {α : Type} [FromJson α] (j : Json) (key : String) (defaultVal : α) :
     Except String α :=
   match j.getObjVal? key with
@@ -258,6 +214,94 @@ def getOptFieldNone {α : Type} [FromJson α] (j : Json) (key : String) :
   | .ok Json.null => .ok none
   | .ok v => some <$> fromJson? (α := α) v
 
+structure RawEmbeddingEntry where
+  ti_owner : Option Nat := none
+  layers : Array RawTanhLayer
+  resnet : Bool := true
+  activation : String := "tanh"
+  mu0 : RawRat
+  mu0_min : Option RawRat := none
+  mu0_max : Option RawRat := none
+  sigma_r : RawRat
+  sigma_r_max : Option RawRat := none
+  sigma_a : RawRat
+  davg_ang : Option (Array RawRat) := none
+  dstd_ang : Option (Array RawRat) := none
+
+instance : FromJson RawEmbeddingEntry where
+  fromJson? j := do
+    let ti_owner ← getOptFieldNone j "ti_owner"
+    let layers ← j.getObjValAs? (Array RawTanhLayer) "layers"
+    let resnet ← getOptField j "resnet" true
+    let activation ← getOptField j "activation" "tanh"
+    let mu0 ← j.getObjValAs? RawRat "mu0"
+    let mu0_min ← getOptFieldNone j "mu0_min"
+    let mu0_max ← getOptFieldNone j "mu0_max"
+    let sigma_r ← j.getObjValAs? RawRat "sigma_r"
+    let sigma_r_max ← getOptFieldNone j "sigma_r_max"
+    let sigma_a ← j.getObjValAs? RawRat "sigma_a"
+    let davg_ang ← getOptFieldNone j "davg_ang"
+    let dstd_ang ← getOptFieldNone j "dstd_ang"
+    return {
+      ti_owner, layers, resnet, activation, mu0, mu0_min, mu0_max,
+      sigma_r, sigma_r_max, sigma_a, davg_ang, dstd_ang
+    }
+
+def RawEmbeddingEntry.toEmbeddingEntryRatChecked (raw : RawEmbeddingEntry) (ng : Nat)
+    (mu0MinGlobal mu0MaxGlobal sig0MinGlobal : ℚ) : Except String EmbeddingEntryRat := do
+  if raw.activation != "tanh" then
+    throw s!"RawEmbeddingEntry: unsupported activation '{raw.activation}' (only 'tanh' is supported)"
+  let layersQ ← raw.layers.mapM RawTanhLayer.toLayerRatChecked
+  validateTanhLayerChain layersQ "RawEmbeddingEntry"
+  if h : 0 < layersQ.size then
+    if layersQ[0].nIn != 1 then
+      throw s!"RawEmbeddingEntry: first layer n_in ({layersQ[0].nIn}) must be 1"
+    if layersQ[layersQ.size - 1].nOut != ng then
+      throw s!"RawEmbeddingEntry: final layer n_out ({layersQ[layersQ.size - 1].nOut}) != ng ({ng})"
+  let mu0Q ← raw.mu0.toRatChecked
+  let mu0MinQ ← match raw.mu0_min with | none => pure mu0Q | some r => r.toRatChecked
+  let mu0MaxQ ← match raw.mu0_max with | none => pure mu0Q | some r => r.toRatChecked
+  if mu0MinQ < mu0MinGlobal ∨ mu0Q < mu0MinQ ∨ mu0MaxQ < mu0Q ∨ mu0MaxGlobal < mu0MaxQ then
+    throw s!"RawEmbeddingEntry: mu0 range [{mu0MinQ}, {mu0MaxQ}] containing {mu0Q} must lie in [{mu0MinGlobal}, {mu0MaxGlobal}]"
+  let sigRQ ← raw.sigma_r.toRatChecked
+  if sigRQ ≤ 0 then
+    throw s!"RawEmbeddingEntry: sigma_r ({sigRQ}) must be strictly positive"
+  if sigRQ < sig0MinGlobal then
+    throw s!"RawEmbeddingEntry: sigma_r ({sigRQ}) < dstd0_min ({sig0MinGlobal})"
+  let sigRMaxQ ← match raw.sigma_r_max with | none => pure sigRQ | some r => r.toRatChecked
+  if sigRMaxQ < sigRQ then
+    throw s!"RawEmbeddingEntry: sigma_r_max ({sigRMaxQ}) < sigma_r ({sigRQ})"
+  let sigAQ ← raw.sigma_a.toRatChecked
+  if sigAQ ≤ 0 then
+    throw s!"RawEmbeddingEntry: sigma_a ({sigAQ}) must be strictly positive"
+  if let some arr := raw.davg_ang then
+    if arr.size != 3 then
+      throw s!"RawEmbeddingEntry: davg_ang length ({arr.size}) must be 3"
+    for r in arr do
+      let v ← r.toRatChecked
+      if v != 0 then
+        throw s!"RawEmbeddingEntry: davg_ang entry ({v}) must be 0 (angular zero-mean pre-gate)"
+  if let some arr := raw.dstd_ang then
+    if arr.size != 3 then
+      throw s!"RawEmbeddingEntry: dstd_ang length ({arr.size}) must be 3"
+    let vals ← arr.mapM RawRat.toRatChecked
+    let v0 := vals.getD 0 0; let v1 := vals.getD 1 0; let v2 := vals.getD 2 0
+    if v0 ≤ 0 ∨ v0 != v1 ∨ v0 != v2 then
+      throw s!"RawEmbeddingEntry: dstd_ang ({v0}, {v1}, {v2}) must be strictly positive and isotropic"
+    if v0 < sigAQ then
+      throw s!"RawEmbeddingEntry: dstd_ang ({v0}) < sigma_a ({sigAQ})"
+  return {
+    tiOwner := raw.ti_owner
+    layers := layersQ
+    resnet := raw.resnet
+    mu0 := mu0Q
+    sigmaR := sigRQ
+    sigmaA := sigAQ
+    mu0Min := mu0MinQ
+    mu0Max := mu0MaxQ
+    sigmaRMax := sigRMaxQ
+  }
+
 structure RawDPModelCertRequest where
   is_se_r : Bool
   rcut : RawRat
@@ -268,6 +312,8 @@ structure RawDPModelCertRequest where
   dstd0_min : RawRat
   s_min_override : Option Int := none
   s_ext_override : Option Int := none
+  stride1 : Option RawRat := none
+  s_max : Option RawRat := none
   sel : Array Nat
   ng : Nat
   axis_neuron : Nat
@@ -294,6 +340,8 @@ instance : FromJson RawDPModelCertRequest where
     let dstd0_min ← j.getObjValAs? RawRat "dstd0_min"
     let s_min_override ← getOptFieldNone j "s_min"
     let s_ext_override ← getOptFieldNone j "s_ext"
+    let stride1 ← getOptFieldNone j "stride1"
+    let s_max ← getOptFieldNone j "s_max"
     let sel ← j.getObjValAs? (Array Nat) "sel"
     let ng ← j.getObjValAs? Nat "ng"
     let axis_neuron ← j.getObjValAs? Nat "axis_neuron"
@@ -310,7 +358,7 @@ instance : FromJson RawDPModelCertRequest where
     let depth ← getOptField j "depth" 12
     return {
       is_se_r, rcut, rcut_smth, min_nbor_dist, davg0_min, davg0_max, dstd0_min,
-      s_min_override, s_ext_override, sel, ng, axis_neuron, subdivisions, eps_mach,
+      s_min_override, s_ext_override, stride1, s_max, sel, ng, axis_neuron, subdivisions, eps_mach,
       extra_eps_mach, mixed_types_fitting, embeddings, fittings, out_scales, strides,
       target_force_tol, prec, depth
     }
@@ -354,13 +402,16 @@ structure RawDPA4CCertRequest where
   freqs : Array RawRat
   gaussian_coeff : RawRat
   hidden_layers : Array RawLinearNoBias
-  output_layer : RawLinearNoBias
+  output_layer : Option RawLinearNoBias := none
+  output_layers : Option (Array RawLinearNoBias) := none
   output_scale : RawRat
   mode_head : Option RawLinearNoBias := none
   residual_output_layer : Option RawLinearNoBias := none
+  residual_output_layers : Option (Array (Option RawLinearNoBias)) := none
   pair_scale_max : RawRat
   readout_and_fit_lip : RawRat
   envelope_deriv_max : RawRat
+  env_p : Nat := 5
   angular_lip : RawRat
   low_rank_delta0 : Array RawRat := #[]
   low_rank_delta1 : Array RawRat := #[]
@@ -383,20 +434,32 @@ instance : FromJson RawDPA4CCertRequest where
     let freqs ← j.getObjValAs? (Array RawRat) "freqs"
     let gaussian_coeff ← getOptField j "gaussian_coeff" ({ n := -1, d := 1 } : RawRat)
     let hidden_layers ← j.getObjValAs? (Array RawLinearNoBias) "hidden_layers"
-    let output_layer ← j.getObjValAs? RawLinearNoBias "output_layer"
+    let output_layer ← getOptFieldNone j "output_layer"
+    let output_layers ← getOptFieldNone j "output_layers"
     let output_scale ← j.getObjValAs? RawRat "output_scale"
     let mode_head ← getOptFieldNone j "mode_head"
     let residual_output_layer ← getOptFieldNone j "residual_output_layer"
+    let residual_output_layers ←
+      match j.getObjVal? "residual_output_layers" with
+      | .error _ => pure none
+      | .ok Json.null => pure none
+      | .ok v =>
+        let arr ← fromJson? (α := Array Json) v
+        some <$> arr.mapM fun elem =>
+          match elem with
+          | Json.null => pure none
+          | _ => some <$> fromJson? (α := RawLinearNoBias) elem
     let pair_scale_max ← j.getObjValAs? RawRat "pair_scale_max"
     let readout_and_fit_lip ← j.getObjValAs? RawRat "readout_and_fit_lip"
     let envelope_deriv_max ← j.getObjValAs? RawRat "envelope_deriv_max"
+    let env_p ← getOptField j "env_p" 5
     let angular_lip ← j.getObjValAs? RawRat "angular_lip"
     let low_rank_delta0 ← getOptField j "low_rank_delta0" (#[] : Array RawRat)
     let low_rank_delta1 ← getOptField j "low_rank_delta1" (#[] : Array RawRat)
     let low_rank_delta2 ← getOptField j "low_rank_delta2" (#[] : Array RawRat)
     let eps_fp32 ← getOptField j "eps_fp32" ({ n := 1, d := 16777216 } : RawRat)
     let eps_fp64 ← getOptField j "eps_fp64" ({ n := 1, d := 9007199254740992 } : RawRat)
-    let horner_factor ← getOptField j "horner_factor" ({ n := 5, d := 1 } : RawRat)
+    let horner_factor ← getOptField j "horner_factor" ({ n := 13, d := 1 } : RawRat)
     let subdivisions ← getOptField j "subdivisions" 1024
     let strides ← j.getObjValAs? (Array RawRat) "strides"
     let target_force_tol ← getOptFieldNone j "target_force_tol"
@@ -404,8 +467,9 @@ instance : FromJson RawDPA4CCertRequest where
     let depth ← getOptField j "depth" 14
     return {
       rcut, min_nbor_dist, n_nbor_max, is_bessel, freqs, gaussian_coeff,
-      hidden_layers, output_layer, output_scale, mode_head, residual_output_layer,
-      pair_scale_max, readout_and_fit_lip, envelope_deriv_max, angular_lip,
+      hidden_layers, output_layer, output_layers, output_scale, mode_head,
+      residual_output_layer, residual_output_layers,
+      pair_scale_max, readout_and_fit_lip, envelope_deriv_max, env_p, angular_lip,
       low_rank_delta0, low_rank_delta1, low_rank_delta2,
       eps_fp32, eps_fp64, horner_factor, subdivisions, strides,
       target_force_tol, prec, depth
@@ -421,6 +485,10 @@ def handleDPA4CCertChecked (req : RawDPA4CCertRequest) : Except String Json := d
     throw "certify_dpa4c: freqs must be non-empty"
   if req.strides.isEmpty then
     throw "certify_dpa4c: strides must be non-empty"
+  if req.env_p == 0 then
+    throw "certify_dpa4c: env_p must be >= 1"
+  if req.hidden_layers.isEmpty then
+    throw "certify_dpa4c: hidden_layers must be non-empty"
   let rcutQ ← req.rcut.toRatChecked
   let rMinQ ← req.min_nbor_dist.toRatChecked
   if rcutQ ≤ 0 ∨ rMinQ < 0 ∨ rcutQ ≤ rMinQ then
@@ -428,16 +496,71 @@ def handleDPA4CCertChecked (req : RawDPA4CCertRequest) : Except String Json := d
   let freqsQ ← req.freqs.mapM RawRat.toRatChecked
   let gaussQ ← req.gaussian_coeff.toRatChecked
   let hiddenQ ← req.hidden_layers.mapM RawLinearNoBias.toLinearRatChecked
-  let outLayerQ ← req.output_layer.toLinearRatChecked
   let outScaleQ ← req.output_scale.toRatChecked
   let modeHeadQ ←
     match req.mode_head with
     | none => pure none
     | some mh => some <$> mh.toLinearRatChecked
-  let resOutLayerQ ←
-    match req.residual_output_layer with
-    | none => pure none
-    | some rl => some <$> rl.toLinearRatChecked
+  let mut prevDim := freqsQ.size
+  for idx in [0 : hiddenQ.size] do
+    if h : idx < hiddenQ.size then
+      let lyr := hiddenQ[idx]
+      if lyr.nIn != prevDim then
+        throw s!"certify_dpa4c: hidden_layers[{idx}] n_in ({lyr.nIn}) != expected ({prevDim})"
+      if lyr.nOut % 2 != 0 then
+        throw s!"certify_dpa4c: hidden_layers[{idx}] n_out ({lyr.nOut}) must be even for SwiGLU"
+      prevDim := lyr.nOut / 2
+  let (outLayerQ, outLayersQ) ←
+    match req.output_layer, req.output_layers with
+    | none, none =>
+      throw "certify_dpa4c: must provide either output_layer or output_layers"
+    | some _, some _ =>
+      throw "certify_dpa4c: provide either output_layer or output_layers, not both"
+    | some ol, none =>
+      let olQ ← ol.toLinearRatChecked
+      if olQ.nIn != prevDim then
+        throw s!"certify_dpa4c: output_layer n_in ({olQ.nIn}) != last hidden SwiGLU dim ({prevDim})"
+      pure (olQ, #[])
+    | none, some ols =>
+      if ols.size != req.strides.size then
+        throw s!"certify_dpa4c: output_layers length ({ols.size}) != strides length ({req.strides.size})"
+      let olsQ ← ols.mapM RawLinearNoBias.toLinearRatChecked
+      for idx in [0 : olsQ.size] do
+        if h : idx < olsQ.size then
+          if olsQ[idx].nIn != prevDim then
+            throw s!"certify_dpa4c: output_layers[{idx}] n_in ({olsQ[idx].nIn}) != last hidden SwiGLU dim ({prevDim})"
+      pure (olsQ.getD 0 { nIn := prevDim, nOut := 1, weight := #[] }, olsQ)
+  if let some mh := modeHeadQ then
+    if mh.nIn != prevDim then
+      throw s!"certify_dpa4c: mode_head n_in ({mh.nIn}) != last hidden SwiGLU dim ({prevDim})"
+  let outAt (idx : Nat) : LinearNoBiasRat :=
+    if outLayersQ.isEmpty then outLayerQ else outLayersQ.getD idx outLayerQ
+  let (resOutLayerQ, resOutLayersQ) ←
+    match req.residual_output_layer, req.residual_output_layers with
+    | none, none => pure (none, #[])
+    | some _, some _ =>
+      throw "certify_dpa4c: provide either residual_output_layer or residual_output_layers, not both"
+    | some rl, none =>
+      let rlQ ← rl.toLinearRatChecked
+      let nCheck := if outLayersQ.isEmpty then 1 else outLayersQ.size
+      for idx in [0 : nCheck] do
+        let o := outAt idx
+        if rlQ.nIn != o.nIn ∨ rlQ.nOut != o.nOut then
+          throw s!"certify_dpa4c: residual_output_layer shape ({rlQ.nIn}, {rlQ.nOut}) != output layer shape ({o.nIn}, {o.nOut})"
+      pure (some rlQ, #[])
+    | none, some rls =>
+      if rls.size != req.strides.size then
+        throw s!"certify_dpa4c: residual_output_layers length ({rls.size}) != strides length ({req.strides.size})"
+      let rlsQ ← rls.mapM fun opt =>
+        match opt with
+        | none => pure none
+        | some rl => some <$> rl.toLinearRatChecked
+      for idx in [0 : rlsQ.size] do
+        if let some rlQ := rlsQ.getD idx none then
+          let o := outAt idx
+          if rlQ.nIn != o.nIn ∨ rlQ.nOut != o.nOut then
+            throw s!"certify_dpa4c: residual_output_layers[{idx}] shape ({rlQ.nIn}, {rlQ.nOut}) != output layer[{idx}] shape ({o.nIn}, {o.nOut})"
+      pure (none, rlsQ)
   let pairScaleQ ← req.pair_scale_max.toRatChecked
   let fitLipQ ← req.readout_and_fit_lip.toRatChecked
   let envDerQ ← req.envelope_deriv_max.toRatChecked
@@ -445,6 +568,15 @@ def handleDPA4CCertChecked (req : RawDPA4CCertRequest) : Except String Json := d
   let lr0Q ← req.low_rank_delta0.mapM RawRat.toRatChecked
   let lr1Q ← req.low_rank_delta1.mapM RawRat.toRatChecked
   let lr2Q ← req.low_rank_delta2.mapM RawRat.toRatChecked
+  let checkLr (name : String) (arr : Array ℚ) : Except String Unit := do
+    if !arr.isEmpty && arr.size != req.strides.size then
+      throw s!"certify_dpa4c: {name} length ({arr.size}) != strides length ({req.strides.size})"
+    for v in arr do
+      if v < 0 then
+        throw s!"certify_dpa4c: {name} entry ({v}) must be non-negative"
+  checkLr "low_rank_delta0" lr0Q
+  checkLr "low_rank_delta1" lr1Q
+  checkLr "low_rank_delta2" lr2Q
   let eps32Q ← req.eps_fp32.toRatChecked
   let eps64Q ← req.eps_fp64.toRatChecked
   let hornerQ ← req.horner_factor.toRatChecked
@@ -456,6 +588,8 @@ def handleDPA4CCertChecked (req : RawDPA4CCertRequest) : Except String Json := d
   for h in stridesQ do
     if h ≤ 0 then
       throw s!"certify_dpa4c: stride ({h}) must be strictly positive"
+    if (rcutQ / h).den != 1 then
+      throw s!"certify_dpa4c: stride ({h}) does not evenly divide rcut ({rcutQ})"
   let tolOptQ ←
     match req.target_force_tol with
     | none => pure none
@@ -473,12 +607,15 @@ def handleDPA4CCertChecked (req : RawDPA4CCertRequest) : Except String Json := d
     gaussianCoeff := gaussQ
     hiddenLayers := hiddenQ
     outputLayer := outLayerQ
+    outputLayers := outLayersQ
     outputScale := outScaleQ
     modeHead := modeHeadQ
     residualOutputLayer := resOutLayerQ
+    residualOutputLayers := resOutLayersQ
     pairScaleMax := pairScaleQ
     readoutAndFitLip := fitLipQ
     envelopeDerivMax := envDerQ
+    envP := req.env_p
     angularLip := angLipQ
     lowRankDelta0 := lr0Q
     lowRankDelta1 := lr1Q
@@ -525,6 +662,12 @@ def handleDPA4CCertChecked (req : RawDPA4CCertRequest) : Except String Json := d
     ("status", toJson "ok"),
     ("engine", toJson "LeanDP-Cert/DPA4CSpline-NativeTCB"),
     ("mode", toJson "certify_dpa4c"),
+    ("soundness_tier", toJson "executable_dyadic_from_verified_lemmas"),
+    ("trusted_external_inputs", toJson (#[
+      "pair_scale_max", "readout_and_fit_lip", "angular_lip",
+      "low_rank_delta0", "low_rank_delta1", "low_rank_delta2",
+      "residual_output_layer", "residual_output_layers"
+    ] : Array String)),
     ("prec", toJson prec),
     ("depth", toJson req.depth),
     ("recommended_stride", recJson),
@@ -580,17 +723,37 @@ def handleDPModelCertChecked (req : RawDPModelCertRequest) : Except String Json 
   for eq in extraEpsQ do
     if eq < 0 then
       throw s!"certify_dp_model: extra_eps_mach ({eq}) must be non-negative"
-  let embeddingsQ ← req.embeddings.mapM (fun e => e.toEmbeddingEntryRatChecked req.is_se_r)
+  let embeddingsQ ← req.embeddings.mapM fun e =>
+    e.toEmbeddingEntryRatChecked req.ng mu0MinQ mu0MaxQ sig0MinQ
+  let expectedFitIn := if req.is_se_r then req.ng else req.ng * req.axis_neuron
   let fittingsQ ← req.fittings.mapM (fun net => do
     if net.isEmpty then
       throw "certify_dp_model: fitting network layer list must be non-empty"
     let decoded ← net.mapM RawFittingLayer.toFittingLayerRatChecked
+    if h : 0 < decoded.size then
+      if decoded[0].nIn != expectedFitIn then
+        throw s!"certify_dp_model: fitting layer 0 n_in ({decoded[0].nIn}) != expected descriptor dim ({expectedFitIn})"
+      let lastL := decoded[decoded.size - 1]
+      if lastL.nOut != 1 then
+        throw s!"certify_dp_model: fitting final layer n_out ({lastL.nOut}) must be 1"
+      if lastL.activation != "none" && lastL.activation != "linear" then
+        throw s!"certify_dp_model: fitting final layer activation ('{lastL.activation}') must be 'none' or 'linear'"
+      if lastL.idt.isSome then
+        throw "certify_dp_model: fitting final layer must not carry idt"
     for idx in [0 : decoded.size - 1] do
       if h1 : idx < decoded.size then
         if h2 : idx + 1 < decoded.size then
           if decoded[idx].nOut != decoded[idx + 1].nIn then
             throw s!"certify_dp_model: fitting layer {idx} n_out != layer {idx + 1} n_in"
     return decoded)
+  if req.mixed_types_fitting then
+    if fittingsQ.size != 1 then
+      throw s!"certify_dp_model: mixed_types_fitting requires 1 fitting network (got {fittingsQ.size})"
+  else
+    for emb in embeddingsQ do
+      if let some ti := emb.tiOwner then
+        if ti ≥ fittingsQ.size then
+          throw s!"certify_dp_model: embedding ti_owner ({ti}) out of bounds for {fittingsQ.size} fitting networks"
   let outScalesQ ← req.out_scales.mapM RawRat.toRatChecked
   if outScalesQ.size != fittingsQ.size then
     throw s!"certify_dp_model: out_scales length ({outScalesQ.size}) != fittings length ({fittingsQ.size})"
@@ -606,18 +769,52 @@ def handleDPModelCertChecked (req : RawDPModelCertRequest) : Except String Json 
       if tQ ≤ 0 then
         throw s!"certify_dp_model: target_force_tol ({tQ}) must be strictly positive"
       pure (some tQ)
-  let sMinComputed : Int := (-mu0MaxQ / sig0MinQ).floor
   let fRmin := quinticSwitchDivRRat rsQ rcutQ rMinQ
-  let sExtComputed : Int := ((fRmin - mu0MinQ) / sig0MinQ).ceil
-  let sMinVal := req.s_min_override.getD sMinComputed
-  let sExtRaw := req.s_ext_override.getD (max (sMinVal + 1) sExtComputed)
-  if sExtRaw ≤ sMinVal then
-    throw s!"certify_dp_model: s_ext ({sExtRaw}) must be strictly greater than s_min ({sMinVal})"
-  let sExtVal := sExtRaw
+  let mut sMinReq : Int := (-mu0MaxQ / sig0MinQ).floor
+  let mut sExtReq : Int := ((fRmin - mu0MinQ) / sig0MinQ).ceil
+  for emb in embeddingsQ do
+    let sp1 := -emb.mu0Max / emb.sigmaR; let sp2 := -emb.mu0Max / emb.sigmaRMax
+    let sp3 := -emb.mu0Min / emb.sigmaR; let sp4 := -emb.mu0Min / emb.sigmaRMax
+    let spLo := min (min sp1 sp2) (min sp3 sp4)
+    let spHi := max (max sp1 sp2) (max sp3 sp4)
+    let hiR := max ((fRmin - emb.mu0Min) / emb.sigmaR) ((fRmin - emb.mu0Min) / emb.sigmaRMax)
+    if spLo.floor < sMinReq then sMinReq := spLo.floor
+    if spHi.ceil > sExtReq then sExtReq := spHi.ceil
+    if hiR.ceil > sExtReq then sExtReq := hiR.ceil
+  let sMinVal ←
+    match req.s_min_override with
+    | none => pure sMinReq
+    | some sm =>
+      if sm > sMinReq then
+        throw s!"certify_dp_model: s_min ({sm}) exceeds required lower bound {sMinReq}"
+      pure sm
+  let sExtVal ←
+    match req.s_ext_override with
+    | none => pure (max (sMinVal + 1) sExtReq)
+    | some se =>
+      if se < sExtReq then
+        throw s!"certify_dp_model: s_ext ({se}) is below required upper bound {sExtReq}"
+      pure se
+  if sExtVal ≤ sMinVal then
+    throw s!"certify_dp_model: s_ext ({sExtVal}) must be strictly greater than s_min ({sMinVal})"
+  let sExtQ : ℚ := (sExtVal : ℚ)
   let spanQ : ℚ := ((sExtVal - sMinVal : Int) : ℚ)
   for ds in stridesQ do
     if (spanQ / ds).den != 1 then
       throw s!"certify_dp_model: stride ({ds}) does not evenly divide span s_ext - s_min = {sExtVal - sMinVal}"
+  match req.stride1, req.s_max with
+  | none, none => pure ()
+  | some _, none | none, some _ =>
+    throw "certify_dp_model: stride1 and s_max must either both be provided or both omitted"
+  | some ds1Raw, some sMaxRaw =>
+    let ds1 ← ds1Raw.toRatChecked
+    let sMax ← sMaxRaw.toRatChecked
+    if ds1 ≤ 0 then
+      throw s!"certify_dp_model: stride1 ({ds1}) must be strictly positive"
+    if sMax ≤ sExtQ then
+      throw s!"certify_dp_model: s_max ({sMax}) must be strictly greater than s_ext ({sExtVal})"
+    if ((sMax - sExtQ) / ds1).den != 1 then
+      throw s!"certify_dp_model: stride1 ({ds1}) does not evenly divide outer span s_max - s_ext = {sMax - sExtQ}"
   let spec : DPModelCertSpecRat := {
     isSeR := req.is_se_r
     rcut := rcutQ
@@ -669,6 +866,7 @@ def handleDPModelCertChecked (req : RawDPModelCertRequest) : Except String Json 
     ("status", toJson "ok"),
     ("engine", toJson "LeanDP-Cert/TightForceBound-NativeTCB"),
     ("mode", toJson "certify_dp_model"),
+    ("soundness_tier", toJson "executable_dyadic_from_verified_lemmas"),
     ("prec", toJson prec),
     ("depth", toJson req.depth),
     ("s_min", toJson sMinVal),
@@ -684,6 +882,9 @@ def handleResNetCertChecked (req : CertifyRequest) : Except String Json := do
     throw "resnet_jet6: intervals must be non-empty"
   let layersQ ← req.layers.mapM RawTanhLayer.toLayerRatChecked
   validateTanhLayerChain layersQ "resnet_jet6"
+  if h : 0 < layersQ.size then
+    if layersQ[0].nIn != 1 then
+      throw s!"resnet_jet6: first layer n_in ({layersQ[0].nIn}) must be 1"
   let intervalsQ ← req.intervals.mapM RawInterval.toIntervalChecked
   let fastLayers := layersQ.map fun l => compileTanhLayerDyadic l true prec
   let subResults := intervalsQ.map fun qI =>

@@ -482,11 +482,11 @@ theorem quinticHermite_twoEndpoint_value_perturbation_sharp
 
 /-! ## Part 2: `fp64 → fp32` Horner Cast & Evaluation L-Curve Error Bound -/
 
-/-- Exact `fp64 → fp32` Horner coefficient quantization + runtime Horner rounding bound on $[0, h]$:
-Because `DPA-4c` builds $(c_0, \dots, c_5)$ in `float64` BEFORE `table.to(torch.float32)`,
-coefficient cast errors satisfy $|\tilde{c}_j - c_j| \le \epsilon_{32} |c_j|$, producing an
-$O(\epsilon_{32} |c_1|)$ L-curve saturation floor as $h \to 0^+$ rather than `BaseTabulate`'s
-$O(\epsilon_{32} M_0 / h)$ U-curve divergence! -/
+/-- Real-arithmetic coefficient perturbation + evaluation bound on $[0, h]$ (not a bit-level
+IEEE-754 floating-point formalization): assumes relative coefficient errors
+$|\tilde{c}_j - c_j| \le \epsilon_{32} |c_j|$ (excluding subnormals/underflow/overflow), external
+Horner evaluation errors $\rho_{\text{val}}, \rho_{\text{der}}$, and exact offset $dx \in [0, h]$
+(excluding `dx = s - s_k` rounding). -/
 theorem quinticHornerFp64ToFp32_error_bounds
     {h dx ε32 ρVal ρDer : ℝ} (_hh : 0 ≤ h) (hdx0 : 0 ≤ dx) (hdx1 : dx ≤ h) (_hε : 0 ≤ ε32)
     (c c32 : QuinticCoeffs)

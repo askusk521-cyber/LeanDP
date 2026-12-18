@@ -1035,19 +1035,24 @@ def applyLinearNoBiasJet6Fast (lyr : LinearNoBiasDyadic) (x : Array DyadicJet6Pa
       out := out.push acc
     return out
 
-/-- Propagate a hidden `SwiGLUMLP` layer: `Linear(nIn -> 2*H) -> SwiGLU(gate = [:H], value = [H:])`. -/
+/-- Propagate a hidden `SwiGLUMLP` layer: `Linear(nIn -> 2*H) -> SwiGLU(gate = [:H], value = [H:])`.
+Requires even `lyr.nOut` (enforced fail-closed in `Main.lean`); returns `#[]` on odd `lyr.nOut`
+rather than silently zero-padding a missing value channel. -/
 def propagateSwiGLUHiddenFast (lyr : LinearNoBiasDyadic) (x : Array DyadicJet6Pack)
     (prec : Int := -53) (depth : ℕ := 14) : Array DyadicJet6Pack :=
-  Id.run do
-    let zeroP := constJet6Pack 0 prec
-    let pre := applyLinearNoBiasJet6Fast lyr x prec
-    let hDim := (lyr.nOut + 1) / 2
-    let mut out : Array DyadicJet6Pack := Array.mkEmpty hDim
-    for j in [0:hDim] do
-      let gate := pre.getD j zeroP
-      let val := pre.getD (hDim + j) zeroP
-      out := out.push (swigluJet6DyadicPack gate val prec depth)
-    return out
+  if lyr.nOut % 2 != 0 then
+    #[]
+  else
+    Id.run do
+      let zeroP := constJet6Pack 0 prec
+      let pre := applyLinearNoBiasJet6Fast lyr x prec
+      let hDim := lyr.nOut / 2
+      let mut out : Array DyadicJet6Pack := Array.mkEmpty hDim
+      for j in [0:hDim] do
+        let gate := pre.getD j zeroP
+        let val := pre.getD (hDim + j) zeroP
+        out := out.push (swigluJet6DyadicPack gate val prec depth)
+      return out
 
 /-- Evaluate the complete `DPA-4c` tabulated radial branch
 `RadialBasis(exponent=0) -> SwiGLUMLP (+ optional radial_mode_head)` over sub-interval `I`. -/

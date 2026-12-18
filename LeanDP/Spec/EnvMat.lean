@@ -17,19 +17,22 @@ public import Mathlib.Analysis.Calculus.Deriv.Inv
 - **Upstream Anchor**: `deepmd/dpmodel/utils/env_mat.py::EnvMat.call`,
   `deepmd/dpmodel/descriptor/se_e2_a.py::DescrptSeA.call`, and `se_r.py::DescrptSeR.call`
   (`deepmd-kit` v3.2.1).
-- **Tensor & Symmetry Convention**: Environment tensor $\tilde{\mathcal{R}}^i \in \mathbb{R}^{\text{sel} \times 4}$
-  ordered by species Young subgroup $\prod_\beta S_{\text{sel}_\beta}$ (`mixed_types=False`) or
-  $S_{\text{sel}}$ (`mixed_types=True`); empty `nlist == -1` slots standardized to $(-\mu_0/\sigma_0, 0, 0, 0)$.
+- **Tensor & Symmetry Convention**: Upstream environment tensor $\tilde{\mathcal{R}}^i \in \mathbb{R}^{\text{sel} \times 4}$
+  is partitioned by species Young subgroup $\prod_\beta S_{\text{sel}_\beta}$ (`mixed_types=False`)
+  or $S_{\text{sel}}$ (`mixed_types=True`); `seE2ADescriptor` below formalizes the single-species
+  $S_{\text{sel}}$ contraction with empty `nlist == -1` slots standardized to $(-\mu_0/\sigma_0, 0, 0, 0)$.
 - **Physical Units & Pre-Gates**: Distances in `Å`, `davg`/`dstd` in `Å⁻¹`; requires angular
   zero-mean & isotropy (`G1`) and within-species slot uniformity (`G2`).
 
 Zero-`sorry` machine-checked proofs of the three core discrete-slot descriptor theorems:
 1. **Theorem 1A (Fixed-`sel` $C^2$ Slot-Limit Handover for general $\mu_0 \neq 0$)**:
-   Even when `davg[0] = μ₀ ≠ 0` and `G(0) ≠ 0`, a real neighbor crossing $r = r_c$ and handing over
-   its slot to a zero-padded phantom entry `(-μ₀ / σ₀, 0, 0, 0)` is globally $C^2$ on $(0, \infty)$.
+   Even when `davg[0] = μ₀ ≠ 0` and `G(0) ≠ 0`, a single real neighbor moving radially along a fixed
+   direction `uDir` across $r = r_c$ and handing over its slot to a zero-padded phantom entry
+   `(-μ₀ / σ₀, 0, 0, 0)` is $C^2$ on $(0, \infty)$.
 2. **Theorem 1B (`set_davg_zero` Capacity Invariance vs. Non-Zero `sel` Shift)**:
-   Extending `sel` by `nPad` phantom slots shifts column `0` of $(\mathcal{G}^i)^T \tilde{\mathcal{R}}^i$
-   by `-(nPad : ℝ) * (μ₀ / σ₀) * G(-μ₀ / σ₀)`, vanishing identically when `μ₀ = 0`.
+   Each zero-padded phantom slot shifts column `0` of $(\mathcal{G}^i)^T \tilde{\mathcal{R}}^i$
+   by `-(μ₀ / σ₀) * G(-μ₀ / σ₀)` (`padded_slot_contraction_col0`), scaling linearly across `nPad`
+   extra slots and vanishing identically when `μ₀ = 0`.
 3. **Theorem 1C (The `sel`-Capacity Sorting Regularity Dichotomy)**:
    - When $n_{\text{real}} \le \text{sel}$: the full bilinear `se_e2_a` descriptor
      $\mathcal{D}^i = \frac{1}{\text{sel}^2}(\mathcal{G}^i)^T \tilde{\mathcal{R}}^i (\tilde{\mathcal{R}}^i)^T \mathcal{G}^i_<$

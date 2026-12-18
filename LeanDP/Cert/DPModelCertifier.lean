@@ -210,6 +210,8 @@ def opNormUpperDyadic (m n : ℕ) (W : Array (Array ℚ)) (p : ℕ := 4) (prec :
       let unitNorm := iteratedSqrtUpperRat infMax (p + 1) pMat
       return dyadicHi (wMax * unitNorm) (min prec (-64))
 
+/-- Numerically verified (NOT yet proved as Lean theorems) global derivative bounds
+`(sup|σ'|, sup|σ''|, inf σ', sup σ')` for whitelisted smooth activations (`Main.lean`). -/
 def fittingActivationDerivBounds (act : String) (c2Tanh : ℚ) : ℚ × ℚ × ℚ × ℚ :=
   if act == "none" || act == "linear" then
     (1, 0, 1, 1)
@@ -237,13 +239,18 @@ structure FittingLayerRat where
   resnet : Bool := true
   activation : String := "tanh"
 
-/-- Exact rational description of an embedding network paired with its species statistics. -/
+/-- Exact rational description of an embedding network paired with its species statistics.
+`mu0Min..mu0Max` and `sigmaR..sigmaRMax` allow sound range handling when `type_one_side = True`
+shares one embedding across central atom types with distinct `davg`/`dstd`. -/
 structure EmbeddingEntryRat where
   tiOwner : Option ℕ := none
   layers : Array TanhLayerRat
   resnet : Bool := true
   mu0 : ℚ
+  mu0Min : ℚ := mu0
+  mu0Max : ℚ := mu0
   sigmaR : ℚ
+  sigmaRMax : ℚ := sigmaR
   sigmaA : ℚ
 
 /-- Complete `.dp` certification specification serialized as exact rationals. -/
@@ -274,19 +281,6 @@ structure StrideCertResultRat where
   truncationForceBound : ℚ
   roundingForceBound : ℚ
   naiveSpectralForceBound : ℚ
-
-def scaleColsRat (m n : ℕ) (W : Array (Array ℚ)) (idtOpt : Option (Array ℚ))
-    (prec : Int := -53) : Array (Array ℚ) :=
-  Id.run do
-    let mut out : Array (Array ℚ) := Array.mkEmpty m
-    for i in [0:m] do
-      let row := W.getD i #[]
-      let mut rOut : Array ℚ := Array.mkEmpty n
-      for j in [0:n] do
-        let g := match idtOpt with | some arr => arr.getD j 1 | none => 1
-        rOut := rOut.push (dyadicHi (row.getD j 0 * g) prec)
-      out := out.push rOut
-    return out
 
 def boundFittingLipAndHessDyadic (layers : Array FittingLayerRat) (scale : ℚ)
     (prec : Int := -53) : ℚ × ℚ × Array ℚ :=
@@ -346,7 +340,6 @@ def boundFittingCenterRadiusDyadic (layers : Array FittingLayerRat)
   else
     Id.run do
       let zDy := IntervalDyadic.singleton LeanCert.Core.Dyadic.zero
-      let oneDy := ratIntervalDyadic 1 prec
       let sqrt2U := sqrtUpperRat 2 prec
       let mut hIv : Array IntervalDyadic := Array.mkEmpty dLo.size
       for i in [0:dLo.size] do
@@ -398,11 +391,17 @@ def boundFittingCenterRadiusDyadic (layers : Array FittingLayerRat)
         hIv := yNext
 
       let lastLyr := layers.getD nHidden { nIn := 0, nOut := 1, weight := #[], bias := #[] }
+      let lastSkip : ℚ :=
+        if lastLyr.resnet && lastLyr.nIn == 1 && lastLyr.nOut == 1 then 1 else 0
       let mut gCenter : Array ℚ := Array.mkEmpty lastLyr.nIn
+      let mut initErrSq : ℚ := 0
       for i in [0:lastLyr.nIn] do
-        let wLast := (lastLyr.weight.getD i #[]).getD 0 0
-        gCenter := gCenter.push (dyadicLo (wLast * outScale) prec)
-      let mut gRad : ℚ := 0
+        let exact := ((lastLyr.weight.getD i #[]).getD 0 0 + lastSkip) * outScale
+        let lo := dyadicLo exact prec
+        let err := exact - lo
+        gCenter := gCenter.push lo
+        initErrSq := dyadicHi (initErrSq + err * err) prec
+      let mut gRad : ℚ := sqrtUpperRat initErrSq prec
 
       if nHidden > 1 then
         for rev in [0 : nHidden - 1] do
@@ -432,8 +431,10 @@ def boundFittingCenterRadiusDyadic (layers : Array FittingLayerRat)
             let pSup := max |pLo| |pHi|
             if pSupMax < pSup then pSupMax := pSup
             let gcj := gCenter.getD j 0
-            midGc := midGc.push (dyadicLo (pMid * gcj) prec)
-            radGc := radGc.push (dyadicHi (pRad * |gcj|) prec)
+            let prod := pMid * gcj
+            let prodLo := dyadicLo prod prec
+            midGc := midGc.push prodLo
+            radGc := radGc.push (dyadicHi (pRad * |gcj| + (prod - prodLo)) prec)
           let mut newC : Array ℚ := Array.mkEmpty lyr.nIn
           let mut cRoundSq : ℚ := 0
           for i in [0:lyr.nIn] do
@@ -453,7 +454,6 @@ def boundFittingCenterRadiusDyadic (layers : Array FittingLayerRat)
             let totIv := addDyadic accIv skipIv prec
             let midVal := dyadicLo ((totIv.lo.toRat + totIv.hi.toRat) / 2) prec
             let errVal := max (midVal - totIv.lo.toRat) (totIv.hi.toRat - midVal)
-            let _ := oneDy
             newC := newC.push midVal
             cRoundSq := dyadicHi (cRoundSq + errVal * errVal) prec
           let opSup := dyadicHi (skipN + pSupMax * sigW) prec
@@ -462,7 +462,7 @@ def boundFittingCenterRadiusDyadic (layers : Array FittingLayerRat)
           gCenter := newC
 
       if nHidden == 0 then
-        return (gCenter, 0)
+        return (gCenter, gRad)
       else
         let lyr0 := layers.getD 0 { nIn := 0, nOut := 0, weight := #[], bias := #[] }
         let p0Arr := phiBounds.getD 0 #[]
@@ -482,8 +482,10 @@ def boundFittingCenterRadiusDyadic (layers : Array FittingLayerRat)
           let pSup := max |pLo| |pHi|
           if p0SupMax < pSup then p0SupMax := pSup
           let gcj := gCenter.getD j 0
-          mid0Gc := mid0Gc.push (dyadicLo (pMid * gcj) prec)
-          rad0Gc := rad0Gc.push (dyadicHi (pRad * |gcj|) prec)
+          let prod := pMid * gcj
+          let prodLo := dyadicLo prod prec
+          mid0Gc := mid0Gc.push prodLo
+          rad0Gc := rad0Gc.push (dyadicHi (pRad * |gcj| + (prod - prodLo)) prec)
         let mut j0Flat : Array ℚ := Array.mkEmpty lyr0.nIn
         let mut j0RoundSq : ℚ := 0
         for i in [0:lyr0.nIn] do
@@ -493,10 +495,23 @@ def boundFittingCenterRadiusDyadic (layers : Array FittingLayerRat)
             accIv := addDyadic accIv
               (mulDyadic (ratIntervalDyadic (row.getD j 0) prec)
                 (ratIntervalDyadic (mid0Gc.getD j 0) prec) prec) prec
-          let midVal := dyadicLo ((accIv.lo.toRat + accIv.hi.toRat) / 2) prec
-          let errVal := max (midVal - accIv.lo.toRat) (accIv.hi.toRat - midVal)
+          -- Honor `lyr0.resnet` skip connection matching `NativeLayer._activate`
+          let skipIv0 : IntervalDyadic :=
+            if lyr0.resnet && lyr0.nOut == lyr0.nIn then
+              ratIntervalDyadic (gCenter.getD i 0) prec
+            else if lyr0.resnet && lyr0.nOut == 2 * lyr0.nIn then
+              addDyadic (ratIntervalDyadic (gCenter.getD i 0) prec)
+                (ratIntervalDyadic (gCenter.getD (i + lyr0.nIn) 0) prec) prec
+            else zDy
+          let totIv0 := addDyadic accIv skipIv0 prec
+          let midVal := dyadicLo ((totIv0.lo.toRat + totIv0.hi.toRat) / 2) prec
+          let errVal := max (midVal - totIv0.lo.toRat) (totIv0.hi.toRat - midVal)
           j0Flat := j0Flat.push midVal
           j0RoundSq := dyadicHi (j0RoundSq + errVal * errVal) prec
+        let skip0N : ℚ :=
+          if lyr0.resnet && lyr0.nOut == lyr0.nIn then 1
+          else if lyr0.resnet && lyr0.nOut == 2 * lyr0.nIn then sqrt2U
+          else 0
         let u0Rad := dyadicHi (vecNorm2UpperRat rad0Gc prec + p0SupMax * gRad) prec
         let sigFlat :=
           if cachedScaledNorms.size > 0 then cachedScaledNorms.getD 0 0
@@ -527,16 +542,20 @@ def boundFittingCenterRadiusDyadic (layers : Array FittingLayerRat)
             let sigL := opNormUpperDyadic ng (axisN * lyr0.nOut) wLeft 4 prec
             let sigR := opNormUpperDyadic axisN (ng * lyr0.nOut) wRight 4 prec
             min sigFlat (min sigL sigR)
-        let rJ := dyadicHi (sig0 * u0Rad + sqrtUpperRat j0RoundSq prec) prec
+        let rJ := dyadicHi (sig0 * u0Rad + skip0N * gRad + sqrtUpperRat j0RoundSq prec) prec
         return (j0Flat, rJ)
 
-/-- Full end-to-end native Lean 4 `.dp` force-error certifier executing inside `leandp-cert`,
-backed by `mem_tanhJet6Dyadic`, `quinticHermite_directional_peano_bounds`,
-`spectralNorm_le_iteratedGram_inf`, `frechet_center_radius_force_bound`,
-`tensorUnfolding_opNorm_le_min`, `seE2A_subspace_perturbation_bound`,
-`delsarte_shell_1p05_le_14` / `1p12_le_17` / `1p20_le_21`,
-`hemisphere_signed_vector_resultant_le`, `multiShell_signed_vector_resultant_le`, and
-`subintervalEnvBoundsDyadic_sound` across one or more IEEE-754 machine roundoffs (`epsList`). -/
+/-- Executable native Lean 4 `.dp` force-error certifier (NOT yet proved-sound end-to-end as a Lean
+`theorem`; composed from kernel-checked leaf lemmas including `mem_tanhJet6Dyadic`,
+`quinticHermite_directional_peano_bounds`, `quinticHermite_twoEndpoint_deriv_perturbation_sharp`,
+`quinticHermite_twoEndpoint_value_perturbation_sharp`, `spectralNorm_le_iteratedGram_inf`,
+`frechet_center_radius_force_bound`, `tensorUnfolding_opNorm_le_min`,
+`seE2A_subspace_perturbation_bound`, `delsarte_shell_*`, `hemisphere_signed_vector_resultant_le`,
+`multiShell_signed_vector_resultant_le`, and `subintervalEnvBoundsDyadic_sound`).
+Note: `isSeR` applies upstream `res_rescale = 1/5` (`deepmd/dpmodel/descriptor/se_r.py:531`);
+rounding terms cover `CERT-14`/`CERT-18` two-endpoint knot perturbation `δ_k = ε M_k` (runtime
+Horner and `dx = s - s_k` rounding are outside this bound). Uses exact `J(D)(∂D̃ - ∂D) +
+(J(D̃) - J(D))∂D̃` decomposition with decoupled global 4-shell `‖Ã - A‖_F` / `‖B̃ - B‖_F`. -/
 def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array ℚ) :
     Array (Array StrideCertResultRat) :=
   Id.run do
@@ -584,16 +603,6 @@ def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array �
       (v3Cap - v2Cap) / nneiQ,
       (nneiQ - v3Cap) / nneiQ
     ]
-    -- Verified unipolar resultant bounds U_k = sqrtUpperRat(N_k * (1 - alpha_k + alpha_k * N_k))
-    let u1Cap := min nneiQ (sqrtUpperRat (14 * (1 - a1 + a1 * 14)) prec)
-    let u2Cap := min nneiQ (max u1Cap (sqrtUpperRat (17 * (1 - a2 + a2 * 17)) prec))
-    let u3Cap := min nneiQ (max u2Cap (sqrtUpperRat (21 * (1 - a3 + a3 * 21)) prec))
-    let wUni : Array ℚ := #[
-      u1Cap / nneiQ,
-      (u2Cap - u1Cap) / nneiQ,
-      (u3Cap - u2Cap) / nneiQ,
-      (nneiQ - u3Cap) / nneiQ
-    ]
 
     -- Build exact rational sub-intervals of [sMin, sExt]
     let mut intervals : Array (ℚ × ℚ × IntervalDyadic) := Array.mkEmpty nSubs
@@ -617,10 +626,21 @@ def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array �
     let mut naiveGlobalEnvGrad : ℚ := 0
     let mut naiveGlobalEnvVal : ℚ := 0
 
-    -- Per-embedding cached subinterval (c0, c1, 720*c6) & 4-shell env bounds
+    let updMax (a : Array ℚ) (i : ℕ) (v : ℚ) : Array ℚ :=
+      if a.getD i 0 < v then a.set! i v else a
+    let monoAbel (wt arr : Array ℚ) : ℚ := Id.run do
+      let mut a := arr
+      for rev in [0:3] do
+        let sh := 2 - rev
+        a := a.set! sh (max (a.getD sh 0) (a.getD (sh + 1) 0))
+      let mut tot : ℚ := 0
+      for sh in [0:4] do tot := dyadicHi (tot + wt.getD sh 0 * a.getD sh 0) prec
+      return tot
+
+    -- Per-embedding cached subinterval (m0, m1, m2, 720*c6) & 4-shell env bounds
     let mut embCaches : Array
-        (Option ℕ × Array (Array (ℚ × ℚ) × Array (ℚ × ℚ) × Array (ℚ × ℚ)) ×
-          ℚ × ℚ × ℚ) := Array.mkEmpty spec.embeddings.size
+        (Option ℕ × Array (Array ℚ × Array ℚ × Array ℚ × Array (ℚ × ℚ)) ×
+          ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × ℚ) := Array.mkEmpty spec.embeddings.size
 
     for emb in spec.embeddings do
       let fastLayers := emb.layers.map fun l => compileTanhLayerDyadic l emb.resnet jetPrec
@@ -634,59 +654,60 @@ def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array �
       let naiveM6 := dyadicHi (720 * sqrtUpperRat (outDim : ℚ) prec * (wProd ^ 6)) prec
       if naiveGlobalM6 < naiveM6 then naiveGlobalM6 := naiveM6
 
-      -- Virtual zero-padded slot state s_pad = clamp(-mu0 / sigmaR, sMin, sExt)
-      let sPad := max sMinQ (min sExtQ (-emb.mu0 / emb.sigmaR))
-      let padPacks := evalJet6PackLayersFast fastLayers (ratIntervalDyadic sPad jetPrec) jetPrec depth
+      -- Virtual zero-padded slot state s_pad = -mu0 / sigmaR over [mu0Min, mu0Max] x [sigmaR, sigmaRMax]
+      let sp1 := -emb.mu0Max / emb.sigmaR; let sp2 := -emb.mu0Max / emb.sigmaRMax
+      let sp3 := -emb.mu0Min / emb.sigmaR; let sp4 := -emb.mu0Min / emb.sigmaRMax
+      let sPadLo := dyadicLo (min (min sp1 sp2) (min sp3 sp4)) prec
+      let sPadHi := dyadicHi (max (max sp1 sp2) (max sp3 sp4)) prec
+      let sPadRat : IntervalRat :=
+        if h : sPadLo ≤ sPadHi then ⟨sPadLo, sPadHi, h⟩ else IntervalRat.singleton sPadLo
+      let padPacks := evalJet6PackLayersFast fastLayers
+        (IntervalDyadic.ofIntervalRat sPadRat jetPrec) jetPrec depth
       let mut padAbsArr : Array ℚ := Array.mkEmpty ng
       for m in [0:ng] do
         let pk := padPacks.getD m (constJet6Pack 0 prec)
-        let lo0 := pk.c0.lo.toRat
-        let hi0 := pk.c0.hi.toRat
+        let lo0 := pk.c0.lo.toRat; let hi0 := pk.c0.hi.toRat
         gValLo := gValLo.set! m (min (gValLo.getD m bigPos) lo0)
         gValHi := gValHi.set! m (max (gValHi.getD m (-bigPos)) hi0)
-        let pA := lo0 * sPad
-        let pB := hi0 * sPad
-        let pLo := dyadicLo (min pA pB) prec
-        let pHi := dyadicHi (max pA pB) prec
-        let mut rLo3 := grRadLo.getD 3 #[]
-        let mut rHi3 := grRadHi.getD 3 #[]
-        rLo3 := rLo3.set! m (min (rLo3.getD m bigPos) pLo)
-        rHi3 := rHi3.set! m (max (rHi3.getD m (-bigPos)) pHi)
+        let p1 := lo0 * sPadLo; let p2 := lo0 * sPadHi
+        let p3 := hi0 * sPadLo; let p4 := hi0 * sPadHi
+        let pLo := dyadicLo (min (min p1 p2) (min p3 p4)) prec
+        let pHi := dyadicHi (max (max p1 p2) (max p3 p4)) prec
+        let rLo3 := (grRadLo.getD 3 #[]).set! m (min ((grRadLo.getD 3 #[]).getD m bigPos) pLo)
+        let rHi3 := (grRadHi.getD 3 #[]).set! m (max ((grRadHi.getD 3 #[]).getD m (-bigPos)) pHi)
         grRadLo := grRadLo.set! 3 rLo3
         grRadHi := grRadHi.set! 3 rHi3
         padAbsArr := padAbsArr.push (max |pLo| |pHi|)
-      let padFull := vecNorm2UpperRat padAbsArr prec
-      let padAx := vecNorm2UpperRat (padAbsArr.extract 0 axisN) prec
-      if maxGrFull.getD 3 0 < padFull then maxGrFull := maxGrFull.set! 3 padFull
-      if maxGrAx.getD 3 0 < padAx then maxGrAx := maxGrAx.set! 3 padAx
+      maxGrFull := updMax maxGrFull 3 (vecNorm2UpperRat padAbsArr prec)
+      maxGrAx := updMax maxGrAx 3 (vecNorm2UpperRat (padAbsArr.extract 0 axisN) prec)
 
-      let mut subData : Array (Array (ℚ × ℚ) × Array (ℚ × ℚ) × Array (ℚ × ℚ)) :=
-        Array.mkEmpty nSubs
+      let mut subData : Array (Array ℚ × Array ℚ × Array ℚ × Array (ℚ × ℚ)) := Array.mkEmpty nSubs
       for idx in [0:nSubs] do
         let (qLo, qHi, ivDy) := intervals.getD idx (0, 0, ratIntervalDyadic 0 jetPrec)
         let packs := evalJet6PackLayersFast fastLayers ivDy jetPrec depth
         let mut g0Arr : Array (ℚ × ℚ) := Array.mkEmpty ng
-        let mut g1Arr : Array (ℚ × ℚ) := Array.mkEmpty ng
-        let mut g6Arr : Array (ℚ × ℚ) := Array.mkEmpty ng
-        let mut m0Vec : Array ℚ := Array.mkEmpty ng
+        let mut m0A : Array ℚ := Array.mkEmpty ng
+        let mut m1A : Array ℚ := Array.mkEmpty ng
+        let mut m2A : Array ℚ := Array.mkEmpty ng
+        let mut g6A : Array (ℚ × ℚ) := Array.mkEmpty ng
         for m in [0:ng] do
           let pk := packs.getD m (constJet6Pack 0 jetPrec)
           let c6Scaled := scaleRatDyadic 720 pk.c6 jetPrec
-          let lo0 := pk.c0.lo.toRat
-          let hi0 := pk.c0.hi.toRat
+          let lo0 := pk.c0.lo.toRat; let hi0 := pk.c0.hi.toRat
           g0Arr := g0Arr.push (lo0, hi0)
-          g1Arr := g1Arr.push (pk.c1.lo.toRat, pk.c1.hi.toRat)
-          g6Arr := g6Arr.push (c6Scaled.lo.toRat, c6Scaled.hi.toRat)
-          m0Vec := m0Vec.push (max |lo0| |hi0|)
-        subData := subData.push (g0Arr, g1Arr, g6Arr)
-        let m0Full := vecNorm2UpperRat m0Vec prec
-        let m0Ax := vecNorm2UpperRat (m0Vec.extract 0 axisN) prec
+          m0A := m0A.push (max |lo0| |hi0|)
+          m1A := m1A.push (max |pk.c1.lo.toRat| |pk.c1.hi.toRat|)
+          m2A := m2A.push (dyadicHi (2 * max |pk.c2.lo.toRat| |pk.c2.hi.toRat|) prec)
+          g6A := g6A.push (c6Scaled.lo.toRat, c6Scaled.hi.toRat)
+        subData := subData.push (m0A, m1A, m2A, g6A)
+        let m0Full := vecNorm2UpperRat m0A prec
+        let m0Ax := vecNorm2UpperRat (m0A.extract 0 axisN) prec
 
         for sh in [0:4] do
           let rFloor := rShells.getD sh spec.minNborDist
-          let (rn, gs, je) := subintervalEnvBoundsDyadic qLo qHi rFloor spec.rcutSmth spec.rcut
-            emb.mu0 emb.sigmaR emb.sigmaA spec.isSeR prec
-          if 0 < rn then
+          let (rn, gs, je) := subintervalEnvBoundsDyadicRange qLo qHi rFloor spec.rcutSmth
+            spec.rcut emb.mu0Min emb.mu0Max emb.sigmaR emb.sigmaRMax emb.sigmaA spec.isSeR prec
+          if 0 < rn || 0 < gs || 0 < je then
             if sh == 0 then
               for m in [0:ng] do
                 let (lo0, hi0) := g0Arr.getD m (0, 0)
@@ -701,39 +722,28 @@ def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array �
             let mut angSh := grAngMax.getD sh #[]
             let angSup : ℚ :=
               if spec.isSeR then 0
-              else dyadicHi (max 0 (qHi * emb.sigmaR + emb.mu0) / emb.sigmaA) prec
+              else dyadicHi (max 0 (max (qHi * emb.sigmaR) (qHi * emb.sigmaRMax) + emb.mu0Max) /
+                emb.sigmaA) prec
             for m in [0:ng] do
               let (lo0, hi0) := g0Arr.getD m (0, 0)
-              let p1 := lo0 * qLo; let p2 := lo0 * qHi
-              let p3 := hi0 * qLo; let p4 := hi0 * qHi
+              let p1 := lo0 * qLo; let p2 := lo0 * qHi; let p3 := hi0 * qLo; let p4 := hi0 * qHi
               let gsLo := dyadicLo (min (min p1 p2) (min p3 p4)) prec
               let gsHi := dyadicHi (max (max p1 p2) (max p3 p4)) prec
               rLoSh := rLoSh.set! m (min (rLoSh.getD m bigPos) gsLo)
               rHiSh := rHiSh.set! m (max (rHiSh.getD m (-bigPos)) gsHi)
               if !spec.isSeR then
-                let aVal := dyadicHi (m0Vec.getD m 0 * angSup) prec
-                if angSh.getD m 0 < aVal then angSh := angSh.set! m aVal
+                angSh := updMax angSh m (dyadicHi (m0A.getD m 0 * angSup) prec)
             grRadLo := grRadLo.set! sh rLoSh
             grRadHi := grRadHi.set! sh rHiSh
             grAngMax := grAngMax.set! sh angSh
-            let grF := dyadicHi (m0Full * rn) prec
-            let grA := dyadicHi (m0Ax * rn) prec
-            if maxGrFull.getD sh 0 < grF then maxGrFull := maxGrFull.set! sh grF
-            if maxGrAx.getD sh 0 < grA then maxGrAx := maxGrAx.set! sh grA
-      embCaches := embCaches.push (emb.tiOwner, subData, emb.mu0, emb.sigmaR, emb.sigmaA)
+            maxGrFull := updMax maxGrFull sh (dyadicHi (m0Full * rn) prec)
+            maxGrAx := updMax maxGrAx sh (dyadicHi (m0Ax * rn) prec)
+      embCaches := embCaches.push
+        (emb.tiOwner, subData, emb.mu0Min, emb.mu0Max, emb.sigmaR, emb.sigmaRMax, emb.sigmaA,
+          sPadLo, sPadHi)
 
-    -- Monotone shell ordering M1 >= M2 >= M3 >= M4 for Abel summation
-    let mut monoFull := maxGrFull
-    let mut monoAx := maxGrAx
-    for rev in [0:3] do
-      let sh := 2 - rev
-      monoFull := monoFull.set! sh (max (monoFull.getD sh 0) (monoFull.getD (sh + 1) 0))
-      monoAx := monoAx.set! sh (max (monoAx.getD sh 0) (monoAx.getD (sh + 1) 0))
-    let mut totGrFull : ℚ := 0
-    let mut totGrAx : ℚ := 0
-    for sh in [0:4] do
-      totGrFull := dyadicHi (totGrFull + wScalar.getD sh 0 * monoFull.getD sh 0) prec
-      totGrAx := dyadicHi (totGrAx + wScalar.getD sh 0 * monoAx.getD sh 0) prec
+    let totGrFull := monoAbel wScalar maxGrFull
+    let totGrAx := monoAbel wScalar maxGrAx
 
     -- Enclose reachable descriptor box [dLo, dHi]
     let (dLo, dHi) : Array ℚ × Array ℚ :=
@@ -764,16 +774,12 @@ def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array �
           let mut gr0Hi : Array ℚ := Array.replicate ng 0
           let mut grAng : Array ℚ := Array.replicate ng 0
           for m in [0:ng] do
-            let mut accLo : ℚ := 0
-            let mut accHi : ℚ := 0
-            let mut accAng : ℚ := 0
+            let mut accLo : ℚ := 0; let mut accHi : ℚ := 0; let mut accAng : ℚ := 0
             for sh in [0:4] do
               accLo := dyadicLo (accLo + wScalar.getD sh 0 * (radLoMono.getD sh #[]).getD m 0) prec
               accHi := dyadicHi (accHi + wScalar.getD sh 0 * (radHiMono.getD sh #[]).getD m 0) prec
-              accAng := dyadicHi (accAng + wUni.getD sh 0 * (angMono.getD sh #[]).getD m 0) prec
-            gr0Lo := gr0Lo.set! m accLo
-            gr0Hi := gr0Hi.set! m accHi
-            grAng := grAng.set! m accAng
+              accAng := dyadicHi (accAng + wVec.getD sh 0 * (angMono.getD sh #[]).getD m 0) prec
+            gr0Lo := gr0Lo.set! m accLo; gr0Hi := gr0Hi.set! m accHi; grAng := grAng.set! m accAng
           let mut outLo : Array ℚ := Array.mkEmpty (ng * axisN)
           let mut outHi : Array ℚ := Array.mkEmpty (ng * axisN)
           for m in [0:ng] do
@@ -783,13 +789,13 @@ def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array �
               let p1 := a0L * b0L; let p2 := a0L * b0H; let p3 := a0H * b0L; let p4 := a0H * b0H
               let c0Lo := min (min p1 p2) (min p3 p4)
               let c0Hi := max (max p1 p2) (max p3 p4)
-              let angProd := dyadicHi (3 * grAng.getD m 0 * grAng.getD a 0) prec
+              -- Cauchy-Schwarz on 3D Euclidean norms bounded by `wVec`
+              let angProd := dyadicHi (grAng.getD m 0 * grAng.getD a 0) prec
               outLo := outLo.push (dyadicLo (c0Lo - angProd) prec)
               outHi := outHi.push (dyadicHi (c0Hi + angProd) prec)
           return (outLo, outHi)
 
     -- FittingNet center-radius Jacobian balls & global Lipschitz/Hessian bounds
-    -- Tuple: `(j0Rat, j0Dy, j0AbsDy, rj, jOp, lf, ljf)` precomputed ONCE per species fitting net!
     let mut fitBalls :
         Array (Array ℚ × Array IntervalDyadic × Array IntervalDyadic × ℚ × ℚ × ℚ × ℚ) :=
       Array.mkEmpty spec.fittings.size
@@ -816,16 +822,16 @@ def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array �
 
     let peanoVal : ℚ := 1 / 46080
     let peanoDer : ℚ := dyadicHi (sqrtUpperRat 5 prec / 30000) prec
+    let c2Der : ℚ := dyadicHi (sqrtUpperRat 3 prec / 18) prec
     let wSub : ℚ := (sExtQ - sMinQ) / (nSubs : ℚ)
     let zJet := ratIntervalDyadic 0 jetPrec
 
-    -- Precompute per-(embedding, activeFit, subinterval `p`) J0-G^(6) contractions ONCE (`nSubs`
-    -- evaluations instead of recomputing inside every `(cellSpan, qIdx, p)` sliding window!).
+    -- Precompute per-(embedding, activeFit, subinterval `p`) J0-G^(6) contractions ONCE
     let mut embPrecomp : Array
-        (Array (Array (ℚ × ℚ) × Array (ℚ × ℚ) × Array (ℚ × ℚ)) ×
-          ℚ × Array (Array (ℚ × ℚ)) × ℚ × ℚ × ℚ) :=
+        (Array (Array ℚ × Array ℚ × Array ℚ × Array (ℚ × ℚ)) ×
+          ℚ × Array (Array (ℚ × ℚ)) × ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × ℚ) :=
       Array.mkEmpty embCaches.size
-    for (tiOwner, subData, muT, sigRT, sigAT) in embCaches do
+    for (tiOwner, subData, muLoT, muHiT, sigRLoT, sigRHiT, sigAT, sPadLo, sPadHi) in embCaches do
       let activeFits :
           Array (Array ℚ × Array IntervalDyadic × Array IntervalDyadic × ℚ × ℚ × ℚ × ℚ) :=
         if spec.mixedTypesFitting then
@@ -838,7 +844,7 @@ def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array �
       let mut subJet6 : Array (Array IntervalDyadic × Array IntervalDyadic × ℚ × ℚ) :=
         Array.mkEmpty nSubs
       for p in [0:nSubs] do
-        let (_, _, g6A) := subData.getD p (#[], #[], #[])
+        let (_, _, _, g6A) := subData.getD p (#[], #[], #[], #[])
         let mut m6PVec : Array ℚ := Array.mkEmpty ng
         let mut c6DyArr : Array IntervalDyadic := Array.mkEmpty ng
         let mut r6DyArr : Array IntervalDyadic := Array.mkEmpty ng
@@ -867,8 +873,7 @@ def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array �
               dotRIv := addDyadic dotRIv
                 (mulDyadic (j0AbsDy.getD m zJet) (r6DyArr.getD m zJet) jetPrec) jetPrec
             let dotCSup := max |dotCIv.lo.toRat| |dotCIv.hi.toRat|
-            let cand := dyadicHi (dotCSup + dotRIv.hi.toRat + rj * m6P) prec
-            pCands := pCands.push (cand, 0)
+            pCands := pCands.push (dyadicHi (dotCSup + dotRIv.hi.toRat + rj * m6P) prec, 0)
           else
             let mut vecT : Array ℚ := Array.mkEmpty axisN
             for a in [0:axisN] do
@@ -880,8 +885,7 @@ def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array �
                   (mulDyadic (j0Dy.getD idx zJet) (c6DyArr.getD m zJet) jetPrec) jetPrec
                 rAccIv := addDyadic rAccIv
                   (mulDyadic (j0AbsDy.getD idx zJet) (r6DyArr.getD m zJet) jetPrec) jetPrec
-              let cSup := max |cAccIv.lo.toRat| |cAccIv.hi.toRat|
-              vecT := vecT.push (dyadicHi (cSup + rAccIv.hi.toRat) prec)
+              vecT := vecT.push (dyadicHi (max |cAccIv.lo.toRat| |cAccIv.hi.toRat| + rAccIv.hi.toRat) prec)
             let candT := dyadicHi (vecNorm2UpperRat vecT prec + rj * m6P) prec
             let mut vecL : Array ℚ := Array.mkEmpty ng
             for m in [0:ng] do
@@ -893,173 +897,177 @@ def certifyDPModelMultiEpsDyadic (spec : DPModelCertSpecRat) (epsList : Array �
                   (mulDyadic (j0Dy.getD idx zJet) (c6DyArr.getD a zJet) jetPrec) jetPrec
                 rAccIv := addDyadic rAccIv
                   (mulDyadic (j0AbsDy.getD idx zJet) (r6DyArr.getD a zJet) jetPrec) jetPrec
-              let cSup := max |cAccIv.lo.toRat| |cAccIv.hi.toRat|
-              vecL := vecL.push (dyadicHi (cSup + rAccIv.hi.toRat) prec)
-            let candL := dyadicHi (vecNorm2UpperRat vecL prec + rj * m6AxP) prec
-            pCands := pCands.push (candT, candL)
+              vecL := vecL.push (dyadicHi (max |cAccIv.lo.toRat| |cAccIv.hi.toRat| + rAccIv.hi.toRat) prec)
+            pCands := pCands.push (candT, dyadicHi (vecNorm2UpperRat vecL prec + rj * m6AxP) prec)
         fitCands := fitCands.push pCands
-      embPrecomp := embPrecomp.push (subData, jOpMax, fitCands, muT, sigRT, sigAT)
+      embPrecomp := embPrecomp.push
+        (subData, jOpMax, fitCands, muLoT, muHiT, sigRLoT, sigRHiT, sigAT, sPadLo, sPadHi)
 
-    -- Distinct `cellSpan` cache so strides sharing the same window span reuse window bounds
-    let mut spanCache : Array
-        (ℕ × Array (Array (ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × Array (ℚ × ℚ × ℚ)))) := #[]
+    -- Window entry: ((m0F,m0A),(m1F,m1A),(m2F,m2A),(m6F,m6A),fitComb,jOpMax,padW,envSh)
+    let mut spanCache : Array (ℕ × Array (Array
+        ((ℚ × ℚ) × (ℚ × ℚ) × (ℚ × ℚ) × (ℚ × ℚ) × ℚ × ℚ × ℚ × Array (ℚ × ℚ × ℚ)))) := #[]
 
     let mut allEpsResults : Array (Array StrideCertResultRat) :=
       epsList.map (fun _ => Array.mkEmpty spec.strides.size)
     for ds0 in spec.strides do
       let ratioQ : ℚ := if 0 < wSub then ds0 / wSub else 1
       let ceilSpan : ℕ :=
-        if ratioQ ≤ 0 then 1
-        else (ratioQ.num.toNat + ratioQ.den - 1) / ratioQ.den + 1
+        if ratioQ ≤ 0 then 1 else (ratioQ.num.toNat + ratioQ.den - 1) / ratioQ.den + 1
       let cellSpan : ℕ := min nSubs (max 1 ceilSpan)
 
-      let spanData : Array (Array (ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × Array (ℚ × ℚ × ℚ))) :=
+      let spanData :=
         match spanCache.find? (fun (sp, _) => sp == cellSpan) with
         | some (_, cached) => cached
-        | none =>
-          Id.run do
-            let mut built : Array
-                (Array (ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × Array (ℚ × ℚ × ℚ))) :=
-              Array.mkEmpty embPrecomp.size
-            for (subData, jOpMax, fitCands, muT, sigRT, sigAT) in embPrecomp do
-              let mut qArr : Array (ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × ℚ × Array (ℚ × ℚ × ℚ)) :=
-                Array.mkEmpty nSubs
+        | none => Id.run do
+            let mut built := Array.mkEmpty embPrecomp.size
+            for (subData, jOpMax, fitCands, muLoT, muHiT, sigRLoT, sigRHiT, sigAT, sPadLo, sPadHi)
+                in embPrecomp do
+              let sPadAbs := max |sPadLo| |sPadHi|
+              let mut qArr := Array.mkEmpty nSubs
               for qIdx in [0:nSubs] do
                 let winEnd := min nSubs (qIdx + cellSpan)
-                let qLo := (intervals.getD qIdx (0, 0, ratIntervalDyadic 0 prec)).1
-                let qHi := (intervals.getD (winEnd - 1) (0, 0, ratIntervalDyadic 0 prec)).2.1
-
-                let mut m0Vec : Array ℚ := Array.replicate ng 0
-                let mut m1Vec : Array ℚ := Array.replicate ng 0
-                let mut m6Vec : Array ℚ := Array.replicate ng 0
+                let qLo := (intervals.getD qIdx (0, 0, zJet)).1
+                let qHi := (intervals.getD (winEnd - 1) (0, 0, zJet)).2.1
+                let mut m0V := Array.replicate ng (0 : ℚ)
+                let mut m1V := Array.replicate ng (0 : ℚ)
+                let mut m2V := Array.replicate ng (0 : ℚ)
+                let mut m6V := Array.replicate ng (0 : ℚ)
                 for p in [qIdx:winEnd] do
-                  let (g0A, g1A, g6A) := subData.getD p (#[], #[], #[])
+                  let (m0A, m1A, m2A, g6A) := subData.getD p (#[], #[], #[], #[])
                   for m in [0:ng] do
-                    let (l0, h0) := g0A.getD m (0, 0)
-                    let (l1, h1) := g1A.getD m (0, 0)
+                    m0V := updMax m0V m (m0A.getD m 0)
+                    m1V := updMax m1V m (m1A.getD m 0)
+                    m2V := updMax m2V m (m2A.getD m 0)
                     let (l6, h6) := g6A.getD m (0, 0)
-                    let a0 := max |l0| |h0|
-                    let a1v := max |l1| |h1|
-                    let a6 := max |l6| |h6|
-                    if m0Vec.getD m 0 < a0 then m0Vec := m0Vec.set! m a0
-                    if m1Vec.getD m 0 < a1v then m1Vec := m1Vec.set! m a1v
-                    if m6Vec.getD m 0 < a6 then m6Vec := m6Vec.set! m a6
-
-                let m0Full := vecNorm2UpperRat m0Vec prec
-                let m0Ax := vecNorm2UpperRat (m0Vec.extract 0 axisN) prec
-                let m1Full := vecNorm2UpperRat m1Vec prec
-                let m1Ax := vecNorm2UpperRat (m1Vec.extract 0 axisN) prec
-                let m6Full := vecNorm2UpperRat m6Vec prec
-                let m6Ax := vecNorm2UpperRat (m6Vec.extract 0 axisN) prec
-
+                    m6V := updMax m6V m (max |l6| |h6|)
                 let mut envSh : Array (ℚ × ℚ × ℚ) := Array.mkEmpty 4
                 for sh in [0:4] do
-                  let rFloor := rShells.getD sh spec.minNborDist
-                  envSh := envSh.push (subintervalEnvBoundsDyadic qLo qHi rFloor
-                    spec.rcutSmth spec.rcut muT sigRT sigAT spec.isSeR prec)
-
+                  envSh := envSh.push (subintervalEnvBoundsDyadicRange qLo qHi
+                    (rShells.getD sh spec.minNborDist) spec.rcutSmth spec.rcut
+                    muLoT muHiT sigRLoT sigRHiT sigAT spec.isSeR prec)
                 let mut fitCombMax : ℚ := 0
-                if spec.isSeR then
-                  for pCands in fitCands do
-                    let mut dotMax : ℚ := 0
-                    for p in [qIdx:winEnd] do
-                      let (cand, _) := pCands.getD p (0, 0)
-                      if dotMax < cand then dotMax := cand
-                    if fitCombMax < dotMax then fitCombMax := dotMax
-                else
-                  for pCands in fitCands do
-                    let mut j0tM6Max : ℚ := 0
-                    let mut j0M6AxMax : ℚ := 0
-                    for p in [qIdx:winEnd] do
-                      let (candT, candL) := pCands.getD p (0, 0)
-                      if j0tM6Max < candT then j0tM6Max := candT
-                      if j0M6AxMax < candL then j0M6AxMax := candL
-                    let comb := dyadicHi (totGrAx * j0tM6Max + totGrFull * j0M6AxMax) prec
-                    if fitCombMax < comb then fitCombMax := comb
+                for pCands in fitCands do
+                  let mut cT : ℚ := 0; let mut cL : ℚ := 0
+                  for p in [qIdx:winEnd] do
+                    let (candT, candL) := pCands.getD p (0, 0)
+                    if cT < candT then cT := candT
+                    if cL < candL then cL := candL
+                  let comb := if spec.isSeR then cT
+                    else dyadicHi (totGrAx * cT + totGrFull * cL) prec
+                  if fitCombMax < comb then fitCombMax := comb
+                let padW : ℚ :=
+                  if !(qHi < sPadLo || sPadHi < qLo) then (if spec.isSeR then 1 else sPadAbs) else 0
                 qArr := qArr.push
-                  (m0Full, m0Ax, m1Full, m1Ax, m6Full, m6Ax, fitCombMax, jOpMax, envSh)
+                  ((vecNorm2UpperRat m0V prec, vecNorm2UpperRat (m0V.extract 0 axisN) prec),
+                   (vecNorm2UpperRat m1V prec, vecNorm2UpperRat (m1V.extract 0 axisN) prec),
+                   (vecNorm2UpperRat m2V prec, vecNorm2UpperRat (m2V.extract 0 axisN) prec),
+                   (vecNorm2UpperRat m6V prec, vecNorm2UpperRat (m6V.extract 0 axisN) prec),
+                   fitCombMax, jOpMax, padW, envSh)
               built := built.push qArr
             return built
       if (spanCache.find? (fun (sp, _) => sp == cellSpan)).isNone then
         spanCache := spanCache.push (cellSpan, spanData)
 
+      let ds2 := dyadicHi (ds0 ^ 2) prec
       let ds5 := dyadicHi (ds0 ^ 5) prec
       let ds6 := dyadicHi (ds0 ^ 6) prec
       let naiveGammaLip : ℚ := if spec.isSeR then lipFMax else dyadicHi (2 * lipFMax * totGrFull) prec
-      let naiveGammaHess : ℚ :=
-        if spec.isSeR then lipJacMax
+      let naiveGammaHess : ℚ := if spec.isSeR then lipJacMax
         else dyadicHi (2 * lipFMax + 4 * lipJacMax * totGrFull * totGrFull) prec
       let naiveErrVal := dyadicHi (peanoVal * ds6 * naiveGlobalM6) prec
 
       for epsIdx in [0:epsList.size] do
         let epsCur := epsList.getD epsIdx spec.epsMach
-        let mut maxTruncRad : Array ℚ := Array.replicate 4 0
-        let mut maxTruncTrans : Array ℚ := Array.replicate 4 0
-        let mut maxRoundRad : Array ℚ := Array.replicate 4 0
+        let rndVal (m0 m1 m2 : ℚ) : ℚ :=
+          dyadicHi (epsCur * (m0 + (5 / 16 : ℚ) * ds0 * m1 + (1 / 32 : ℚ) * ds2 * m2)) prec
+        let rndDer (m0 m1 m2 : ℚ) : ℚ :=
+          dyadicHi (epsCur * ((15 / 4 : ℚ) * m0 / ds0 + m1 + c2Der * ds0 * m2)) prec
 
-        for embIdx in [0:spanData.size] do
-          let qArr := spanData.getD embIdx #[]
-          for qIdx in [0:qArr.size] do
-            let (m0Full, m0Ax, m1Full, m1Ax, m6Full, m6Ax, fitCombMax, jOpMax, envSh) :=
-              qArr.getD qIdx (0, 0, 0, 0, 0, 0, 0, 0, #[])
+        -- Pass 1: decoupled global 4-shell bounds on ||Ã - A||_F and ||B̃ - B||_F (incl. s_pad)
+        let mut gTrF := Array.replicate 4 (0 : ℚ); let mut gTrA := Array.replicate 4 (0 : ℚ)
+        let mut gRnF := Array.replicate 4 (0 : ℚ); let mut gRnA := Array.replicate 4 (0 : ℚ)
+        for qArr in spanData do
+          for ((m0F, m0A), (m1F, m1A), (m2F, m2A), (m6F, m6A), _, _, padW, envSh) in qArr do
+            let tvF := dyadicHi (peanoVal * ds6 * m6F) prec
+            let tvA := dyadicHi (peanoVal * ds6 * m6A) prec
+            let rvF := rndVal m0F m1F m2F; let rvA := rndVal m0A m1A m2A
+            for sh in [0:4] do
+              let (rn, gs, je) := envSh.getD sh (0, 0, 0)
+              if 0 < rn || 0 < gs || 0 < je then
+                let wt : ℚ := if spec.isSeR then 1 else rn
+                gTrF := updMax gTrF sh (dyadicHi (tvF * wt) prec)
+                gTrA := updMax gTrA sh (dyadicHi (tvA * wt) prec)
+                gRnF := updMax gRnF sh (dyadicHi (rvF * wt) prec)
+                gRnA := updMax gRnA sh (dyadicHi (rvA * wt) prec)
+            if 0 < padW then
+              gTrF := updMax gTrF 3 (dyadicHi (tvF * padW) prec)
+              gTrA := updMax gTrA 3 (dyadicHi (tvA * padW) prec)
+              gRnF := updMax gRnF 3 (dyadicHi (rvF * padW) prec)
+              gRnA := updMax gRnA 3 (dyadicHi (rvA * padW) prec)
+        let globTrF := monoAbel wScalar gTrF; let globTrA := monoAbel wScalar gTrA
+        let globRnF := monoAbel wScalar gRnF; let globRnA := monoAbel wScalar gRnA
+        let globTotF := dyadicHi (globTrF + globRnF) prec
+        let globTotA := dyadicHi (globTrA + globRnA) prec
+        let dErrT := dyadicHi (totGrAx * globTrF + totGrFull * globTrA + globTrF * globTrA) prec
+        let dErrR := dyadicHi (totGrAx * globRnF + totGrFull * globRnA +
+          globTrF * globRnA + globRnF * globTotA) prec
 
-            let errValFull := dyadicHi (peanoVal * ds6 * m6Full) prec
-            let errValAx := dyadicHi (peanoVal * ds6 * m6Ax) prec
-            let errRndFull := dyadicHi ((6 * epsCur * m0Full) / ds0) prec
-            let errRndAx := dyadicHi ((6 * epsCur * m0Ax) / ds0) prec
-
+        -- Pass 2: J(D)(∂D̃ - ∂D) + (J(D̃) - J(D))∂D̃ via CERT-14/CERT-18
+        let mut maxTrRad := Array.replicate 4 (0 : ℚ); let mut maxTrTr := Array.replicate 4 (0 : ℚ)
+        let mut maxRnRad := Array.replicate 4 (0 : ℚ); let mut maxRnTr := Array.replicate 4 (0 : ℚ)
+        for qArr in spanData do
+          for ((m0F, m0A), (m1F, m1A), (m2F, m2A), (m6F, m6A), fitCombMax, jOpMax, _, envSh)
+              in qArr do
+            let tvF := dyadicHi (peanoVal * ds6 * m6F) prec
+            let tvA := dyadicHi (peanoVal * ds6 * m6A) prec
+            let tdF := dyadicHi (peanoDer * ds5 * m6F) prec
+            let tdA := dyadicHi (peanoDer * ds5 * m6A) prec
+            let rvF := rndVal m0F m1F m2F; let rvA := rndVal m0A m1A m2A
+            let rdF := rndDer m0F m1F m2F; let rdA := rndDer m0A m1A m2A
             if spec.isSeR then
-              let jDgTrunc := dyadicHi (peanoDer * ds5 * fitCombMax) prec
-              for sh in [0:4] do
-                let (rn, gs, _) := envSh.getD sh (0, 0, 0)
-                if 0 < rn then
-                  let hessR := dyadicHi ((1 / 25 : ℚ) * lipJacMax * errValFull * m1Full * gs) prec
-                  let trQ := dyadicHi (2 * ((1 / 5 : ℚ) * jDgTrunc * gs + hessR)) prec
-                  let rnQ := dyadicHi (2 * (1 / 5 : ℚ) * jOpMax * errRndFull * gs) prec
-                  if maxTruncRad.getD sh 0 < trQ then maxTruncRad := maxTruncRad.set! sh trQ
-                  if maxRoundRad.getD sh 0 < rnQ then maxRoundRad := maxRoundRad.set! sh rnQ
-            else
-              let gammaDgTrunc := dyadicHi (peanoDer * ds5 * fitCombMax) prec
-              let gammaValFac := dyadicHi
-                (jOpMax * (totGrAx * errValFull + totGrFull * errValAx)) prec
-              let gammaRndFac := dyadicHi
-                (jOpMax * (totGrAx * errRndFull + totGrFull * errRndAx)) prec
+              let jDgT := dyadicHi (peanoDer * ds5 * fitCombMax) prec
               for sh in [0:4] do
                 let (rn, gs, je) := envSh.getD sh (0, 0, 0)
-                if 0 < rn then
-                  let dErr := dyadicHi ((totGrAx * errValFull + totGrFull * errValAx) * rn) prec
-                  let dGrad := dyadicHi
-                    (totGrAx * (m1Full * rn * gs + m0Full * je) +
-                     totGrFull * (m1Ax * rn * gs + m0Ax * je)) prec
-                  let hessA := dyadicHi
-                    (lipJacMax * dErr * dGrad +
-                     lipFMax * (errValFull * rn * m1Ax * rn * gs +
-                       errValAx * rn * m1Full * rn * gs)) prec
-                  let trRadQ := dyadicHi (2 * gammaDgTrunc * rn * gs) prec
-                  let trTransQ := dyadicHi (2 * (gammaValFac * je + hessA)) prec
-                  let rnQ := dyadicHi (2 * gammaRndFac * rn * gs) prec
-                  if maxTruncRad.getD sh 0 < trRadQ then maxTruncRad := maxTruncRad.set! sh trRadQ
-                  if maxTruncTrans.getD sh 0 < trTransQ then
-                    maxTruncTrans := maxTruncTrans.set! sh trTransQ
-                  if maxRoundRad.getD sh 0 < rnQ then maxRoundRad := maxRoundRad.set! sh rnQ
+                if 0 < rn || 0 < gs || 0 < je then
+                  maxTrRad := updMax maxTrRad sh (dyadicHi (2 * (1 / 5 : ℚ) * jDgT * gs) prec)
+                  maxRnRad := updMax maxRnRad sh
+                    (dyadicHi (2 * (1 / 5 : ℚ) * jOpMax * rdF * gs) prec)
+                  maxTrTr := updMax maxTrTr sh
+                    (dyadicHi (2 * (1 / 25 : ℚ) * lipJacMax * globTrF * (m1F + tdF) * gs) prec)
+                  maxRnTr := updMax maxRnTr sh (dyadicHi (2 * (1 / 25 : ℚ) * lipJacMax *
+                    (globTrF * rdF + globRnF * (m1F + tdF + rdF)) * gs) prec)
+            else
+              let gDgT := dyadicHi (peanoDer * ds5 * fitCombMax) prec
+              let gRdF := dyadicHi (jOpMax * (totGrAx * rdF + totGrFull * rdA)) prec
+              let gTvF := dyadicHi (totGrAx * tvF + totGrFull * tvA) prec
+              let gRvF := dyadicHi (totGrAx * rvF + totGrFull * rvA) prec
+              for sh in [0:4] do
+                let (rn, gs, je) := envSh.getD sh (0, 0, 0)
+                if 0 < rn || 0 < gs || 0 < je then
+                  let rgs := dyadicHi (rn * gs) prec
+                  let daF := dyadicHi (m1F * rgs + m0F * je) prec
+                  let daA := dyadicHi (m1A * rgs + m0A * je) prec
+                  let ddaFT := dyadicHi (tdF * rgs + tvF * je) prec
+                  let ddaAT := dyadicHi (tdA * rgs + tvA * je) prec
+                  let ddaFR := dyadicHi (rdF * rgs + rvF * je) prec
+                  let ddaAR := dyadicHi (rdA * rgs + rvA * je) prec
+                  let bilT := dyadicHi (daF * globTrA + daA * globTrF +
+                    ddaFT * globTrA + ddaAT * globTrF) prec
+                  let bilR := dyadicHi (daF * globRnA + daA * globRnF +
+                    ddaFT * globRnA + ddaAT * globRnF + ddaFR * globTotA + ddaAR * globTotF) prec
+                  let dgT := dyadicHi ((daF + ddaFT) * (totGrAx + globTrA) +
+                    (totGrFull + globTrF) * (daA + ddaAT)) prec
+                  let dgR := dyadicHi ((daF + ddaFT) * globRnA + ddaFR * (totGrAx + globTotA) +
+                    (totGrFull + globTrF) * ddaAR + globRnF * (daA + ddaAT + ddaAR)) prec
+                  maxTrRad := updMax maxTrRad sh (dyadicHi (2 * gDgT * rgs) prec)
+                  maxRnRad := updMax maxRnRad sh (dyadicHi (2 * gRdF * rgs) prec)
+                  maxTrTr := updMax maxTrTr sh
+                    (dyadicHi (2 * (jOpMax * (gTvF * je + bilT) + lipJacMax * dErrT * dgT)) prec)
+                  maxRnTr := updMax maxRnTr sh (dyadicHi (2 * (jOpMax * (gRvF * je + bilR) +
+                    lipJacMax * (dErrT * dgR + dErrR * (dgT + dgR)))) prec)
 
-        -- Enforce monotone shell ordering M1 >= M2 >= M3 >= M4 for Abel summation
-        for rev in [0:3] do
-          let sh := 2 - rev
-          maxTruncRad := maxTruncRad.set! sh
-            (max (maxTruncRad.getD sh 0) (maxTruncRad.getD (sh + 1) 0))
-          maxTruncTrans := maxTruncTrans.set! sh
-            (max (maxTruncTrans.getD sh 0) (maxTruncTrans.getD (sh + 1) 0))
-          maxRoundRad := maxRoundRad.set! sh
-            (max (maxRoundRad.getD sh 0) (maxRoundRad.getD (sh + 1) 0))
-
-        let mut truncTot : ℚ := 0
-        let mut roundTot : ℚ := 0
-        for sh in [0:4] do
-          truncTot := dyadicHi
-            (truncTot + wVec.getD sh 0 * maxTruncRad.getD sh 0 +
-              wScalar.getD sh 0 * maxTruncTrans.getD sh 0) prec
-          roundTot := dyadicHi (roundTot + wVec.getD sh 0 * maxRoundRad.getD sh 0) prec
+        let truncTot := dyadicHi (monoAbel wVec maxTrRad + monoAbel wScalar maxTrTr) prec
+        let roundTot := dyadicHi (monoAbel wVec maxRnRad + monoAbel wScalar maxRnTr) prec
         let certTot := dyadicHi (truncTot + roundTot) prec
 
         let naiveErrD := dyadicHi

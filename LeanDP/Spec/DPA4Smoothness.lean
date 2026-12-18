@@ -288,20 +288,22 @@ def postGatedRMSNormAmp (k H m : ℕ) (ε u : ℝ) : ℝ :=
   u ^ k * cascadedRMSNormAmp H m ε u
 
 /-- Theorem 3 (`rmsNorm_envelope_cancellation_trichotomy`):
-Complete formal trichotomy of `DPA-4` / `DPA-4c` radial cutoff behavior across depths $H \ge 1$,
-vanishing orders $m \ge 1$, and $\varepsilon \in (0, 1/2]$ (`self.eps = 1e-7`):
+Scalar-ray scaling trichotomy for $H \ge 1$ pure back-to-back weightless `RMSNorm` layers
+($\gamma = 1$, no linear weights, activations, or residual skips) along a fixed unit-RMS ray,
+across vanishing orders $m \ge 1$ and $\varepsilon \in (0, 1/2]$ (`self.eps = 1e-7`):
 1. **Uncompensated internal `RMSNorm` (`RadialMLP` / `DPA-4 v1.0` / `film_norm`)**:
-   At the cutoff boundary layer $u_\varepsilon = \varepsilon^{H / (2m)}$, the first derivative
+   At the cutoff boundary-layer point $u_\varepsilon = \varepsilon^{H / (2m)}$, the first derivative
    amplifies as $\Theta(\varepsilon^{-H / (2m)})$ and the second derivative blows up as
    $\Theta(\varepsilon^{-H / m})$ with explicit positive two-sided constants;
 2. **Post-multiplied $u^k$ compensation (`DPA-4 v1.1+` `radial_feat * edge_env` at $k = 4$)**:
-   At $u_\varepsilon = \varepsilon^{H / (2m)}$, the second derivative of $u^k f_H(\varepsilon, u)$
-   equals $\varepsilon^{H(k - 2)/(2m)} \cdot \Phi_{m, k}(P_H(\varepsilon))$ (decaying as
-   $O(\varepsilon^{+H/m}) \to 0$ when $k = 4$, while diverging for $k \in \{0, 1\}$);
+   Exact identity at the single point $u_\varepsilon = \varepsilon^{H / (2m)}$ (not a global
+   $\sup_u$ bound) expressing the second derivative of $u^k f_H(\varepsilon, u)$ as
+   $\varepsilon^{H(k - 2)/(2m)} \cdot \Phi_{m, k}(P_H(\varepsilon))$ (prefactor non-vanishing/bound
+   not asserted separately);
 3. **Pure external `C3CutoffEnvelope` without denominator cancellation (`DPA-4c` / `edge_norm=False`)**:
    For any $\varepsilon$-independent $C^3$ radial profile $\psi$, $\psi(r) \cdot E_p(r / r_c)$ is
-   globally $C^3$, independent of $\varepsilon$, and identically zero with vanishing $1,2,3$-order
-   derivatives for all $r > r_c$. -/
+   globally $C^3$, independent of $\varepsilon$, and satisfies $f(r) = 0$ and $f''(r) = 0$ for all
+   $r > r_c$ (1st and 3rd derivatives vanish identically as well, omitted from the conjunction). -/
 theorem rmsNorm_envelope_cancellation_trichotomy
     {H m : ℕ} (hH : 1 ≤ H) (hm : 1 ≤ m)
     {ε : ℝ} (hε0 : 0 < ε) (hεHalf : ε ≤ 1 / 2) :
@@ -706,11 +708,13 @@ theorem regularizedDist_sub_norm_bounds {ε rMin : ℝ} (hε : 0 < ε) (hrMin : 
   exact div_le_div_of_nonneg_left (sq_nonneg ε) (by positivity) hden_ge
 
 /-- Theorem 4D (`regularizedDist_E3_and_virial_conservation`):
-`regularizedDist ε` and `regularizedDir ε` strictly preserve:
+Geometric symmetries of the regularized distance/direction pair (`regularizedDist ε`,
+`regularizedDir ε`, `deepmd/dpmodel/descriptor/dpa4c.py:1185`)—not a full `DescrptDPA4` energy or
+strain-derivative formalization:
 1. 3D periodic lattice translation invariance;
 2. Full $O(3)$ orthogonal invariance of regularized distances and $O(3)$ equivariance of
    regularized directions ($\hat{\mathbf{v}}_\varepsilon(Q\mathbf{v}) = Q \hat{\mathbf{v}}_\varepsilon(\mathbf{v})$);
-3. Symmetry of any central-pair virial stress contribution
+3. Algebraic symmetry (`a * b = b * a`) of a central-pair virial tensor sum
    $\Xi_{ab} = \sum_e \phi'(r_\varepsilon(\mathbf{v}_e)) \, \frac{v_{e,a} v_{e,b}}{r_\varepsilon(\mathbf{v}_e)}$. -/
 theorem regularizedDist_E3_and_virial_conservation {ε : ℝ} :
     (∀ {N : ℕ} (cfg : PeriodicConfig N) (shift : Vec3) (i j : Fin N) (n : Fin 3 → ℤ),

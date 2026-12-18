@@ -25,14 +25,17 @@ public import Mathlib.Data.Fin.VecNotation
 Zero-`sorry` machine-checked proofs for `dpmodel` (`se_e2_a`):
 1. **3D Translation Group $\mathbb{R}^3$ Invariance** of periodic lattice-tiled relative vectors;
 2. **Full Orthogonal Group $O(3)$ (Rotations & Reflections) Invariance** of the 4D normalized
-   environment Gram matrix $\tilde{\mathcal{R}}^i (\tilde{\mathcal{R}}^i)^T$ and the full
+   environment Gram matrix $\tilde{\mathcal{R}}^i (\tilde{\mathcal{R}}^i)^T$ and the single-species
    bilinear `se_e2_a` descriptor $\mathcal{D}^i$ (under angular zero-mean and angular isotropy);
 3. **Species-Preserving Atomic Permutation Group $\prod_\alpha S_{N_\alpha}$ Invariance** of
-   total multi-atom decomposed energy $E = \sum_i \mathcal{F}_{t_i}(\mathcal{D}^i)$;
+   total multi-atom decomposed energy $E = \sum_i \mathcal{F}_{t_i}(\mathcal{D}^i)$ (given covariant
+   local descriptors `D' i = D (σ i)`);
 4. **Total Linear Momentum / Net Force Conservation** ($\sum_{i=1}^N \mathbf{F}_i = \mathbf{0}$)
-   derived via Fréchet chain rule from $\mathbb{R}^3$ translation invariance;
-5. **Noether-Type Virial Stress Tensor Symmetry** ($\Xi^T = \Xi$) derived from $\mathfrak{so}(3)$
-   infinitesimal rotational invariance.
+   derived via Fréchet chain rule for any abstract differentiable translation-invariant `E`
+   (not instantiated here on `seE2ADescriptor` or `PeriodicConfig`);
+5. **Linearized Virial Stress Tensor Symmetry** ($\Xi^T = \Xi$) derived directly from the
+   infinitesimal $\mathfrak{so}(3)$ hypothesis `Ωᵀ = -Ω → fderiv E_strain 0 Ω = 0` in
+   `CellStrainEnergy` (not from differentiating finite $SO(3)$ invariance).
 -/
 
 @[expose] public noncomputable section

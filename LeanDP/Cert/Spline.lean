@@ -29,10 +29,12 @@ public import Mathlib.MeasureTheory.Integral.IntervalIntegral.FundThmCalculus
 
 Zero-`sorry` machine-checked proofs for `BaseTabulate._build_lower` (`deepmd/utils/tabulate.py`)
 and `tabulate_fusion` (`deepmd/dpmodel/utils/tabulate.py`):
-1. **Global $C^2$ splicing across arbitrary dual-stride transitions** ($\Delta s_1 \to \Delta s_2$
-   at $s_{\text{ext}}$), plus **$C^1 \setminus C^2$ linear tangent extrapolation** outside
-   $(s_{\min}, s_{\max})$, and **$C^{-1}$ discontinuity** when `BaseTabulate`'s integer-divisibility
-   stride invariant is violated;
+1. **Local two-segment $C^2$ splicing across arbitrary dual-stride transitions** ($\Delta s_1 \to \Delta s_2$
+   at $s_{\text{ext}}$; structural specification `AdmissibleTabulateGrid` records the full
+   `[s_min, s_max]` divisibility invariants), **$C^1 \setminus C^2$ upper linear tangent extrapolation**
+   past $s_{\max}$ (`tabulateUpperExtrap_contDiff_one` and `tabulateUpperExtrap_not_contDiff_two`;
+   lower `s_min` extrapolation is symmetric and omitted), and **$C^{-1}$ discontinuity** when
+   `BaseTabulate`'s integer-divisibility stride invariant is violated;
 2. **Sharp Peano Kernel Remainder Theorem (`quinticHermite_peano_bounds`)**:
    - Exact function-value bound: $|G(a + dx) - \tilde{G}(dx)| \le \frac{t^6}{46080} M_6$;
    - Exact Birkhoff–Priver first-derivative bound:
@@ -53,7 +55,9 @@ remainder (achieved at normalized knot coordinate $u^* = (5 - \sqrt{5}) / 10$):
 $\sqrt{5} / 30000$. -/
 def peanoQuinticDerivConst : ℝ := Real.sqrt 5 / 30000
 
-/-- Well-formed dual-stride compression grid matching `BaseTabulate.build` invariants. -/
+/-- Structural specification of a well-formed dual-stride compression grid matching
+`BaseTabulate.build` invariants (referenced by the grid-divisibility contract; the local theorem
+`dualStrideJunctionSpline_contDiff_two` splices two adjacent segments across `sExt`). -/
 structure AdmissibleTabulateGrid where
   sMin : ℝ
   sExt : ℝ
@@ -235,6 +239,44 @@ theorem tabulateUpperExtrap_contDiff_one {ds2 : ℝ} (h2 : ds2 ≠ 0)
   exact contDiff_one_splice hL0 hR0 hcL1 continuous_const
     (by rw [hsub, h0]; ring)
     (by rw [hsub, h1])
+
+/-- Sharpness: `tabulateUpperExtrap` fails to be $C^2$ whenever $G''(s_{\max}) \neq 0$ (`ddMax ≠ 0`),
+as its 2nd derivative jumps from `ddMax` on the left to `0` on the right at `s = sMax`. -/
+theorem tabulateUpperExtrap_not_contDiff_two {ds2 ddMax : ℝ} (h2 : ds2 ≠ 0) (hdd : ddMax ≠ 0)
+    (sMax vPrev dPrev ddPrev vMax dMax : ℝ) :
+    ¬ ContDiff ℝ 2 (tabulateUpperExtrap sMax ds2 vPrev dPrev ddPrev vMax dMax ddMax) := by
+  intro hC2
+  let cL := buildQuinticCoeffs ds2 vPrev dPrev ddPrev vMax dMax ddMax
+  have hL0 : ∀ x, HasDerivAt (fun y => evalQuinticValue cL (y - (sMax - ds2)))
+      (evalQuinticDeriv cL (x - (sMax - ds2))) x := by
+    intro x
+    exact ((hasDerivAt_evalQuinticValue cL (x - (sMax - ds2))).comp x
+      ((hasDerivAt_id' x).sub_const (sMax - ds2))).congr_deriv (mul_one _)
+  have hL1 : ∀ x, HasDerivAt (fun y => evalQuinticDeriv cL (y - (sMax - ds2)))
+      (evalQuinticSecondDeriv cL (x - (sMax - ds2))) x := by
+    intro x
+    exact ((hasDerivAt_evalQuinticDeriv cL (x - (sMax - ds2))).comp x
+      ((hasDerivAt_id' x).sub_const (sMax - ds2))).congr_deriv (mul_one _)
+  have hR0 : ∀ x, HasDerivAt (fun y => vMax + dMax * (y - sMax)) dMax x := fun x =>
+    ((hasDerivAt_const x vMax).add (((hasDerivAt_id' x).sub_const sMax).const_mul dMax)).congr_deriv (by ring)
+  have hsub : sMax - (sMax - ds2) = ds2 := by ring
+  rcases evalQuintic_right_match h2 vPrev dPrev ddPrev vMax dMax ddMax with ⟨hm0, hm1, hm2⟩
+  have hd1 : deriv (tabulateUpperExtrap sMax ds2 vPrev dPrev ddPrev vMax dMax ddMax) =
+      splice sMax (fun y => evalQuinticDeriv cL (y - (sMax - ds2))) (fun _ => dMax) :=
+    deriv_splice hL0 hR0 (by rw [hsub, hm0]; ring) (by rw [hsub, hm1])
+  have hEqL : ∀ s < sMax, deriv^[2] (tabulateUpperExtrap sMax ds2 vPrev dPrev ddPrev vMax dMax ddMax) s =
+      evalQuinticSecondDeriv cL (s - (sMax - ds2)) := by
+    intro s hs; simp only [Function.iterate_succ_apply', Function.iterate_zero_apply, hd1]
+    exact ((hL1 s).congr_of_eventuallyEq (by filter_upwards [gt_mem_nhds hs] with y hy; exact splice_of_le (le_of_lt hy) _ _)).deriv
+  have hEqR : ∀ s ∈ Ioo sMax (sMax + 1),
+      deriv^[2] (tabulateUpperExtrap sMax ds2 vPrev dPrev ddPrev vMax dMax ddMax) s = 0 := by
+    intro s ⟨hs, _⟩; simp only [Function.iterate_succ_apply', Function.iterate_zero_apply, hd1]
+    exact ((hasDerivAt_const s (dMax : ℝ)).congr_of_eventuallyEq (by filter_upwards [lt_mem_nhds hs] with y hy; exact splice_of_gt hy _ _)).deriv
+  have hcL2 : Continuous (fun y => evalQuinticSecondDeriv cL (y - (sMax - ds2))) := by
+    unfold evalQuinticSecondDeriv; fun_prop
+  exact not_continuousAt_of_jump_on_Iio_Ioo (lt_add_one sMax)
+    hcL2.continuousAt continuousAt_const hEqL hEqR (by rw [hsub, hm2]; exact hdd)
+    (hC2.iterate_deriv' 0 2).continuous.continuousAt
 
 /-- Misaligned `BaseTabulate` Theorem ($C^{-1}$ Bug Proof):
 When `(sExt - sMin)` is not divisible by `stride0`, leaving a residual knot spacing `rRem > 0`

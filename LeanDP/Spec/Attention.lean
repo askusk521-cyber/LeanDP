@@ -21,17 +21,18 @@ public import Mathlib.Analysis.SpecialFunctions.ExpDeriv
 
 Zero-`sorry` formalization of two critical attention mechanisms in DeePMD-kit v3 (`DescrptDPA1` /
 `NeighborGatedAttention`):
-1. **Necessary & Sufficient 2nd-Order Derivative Vanishing Condition**:
-   For an attention-weighted neighbor contribution $\alpha(r) v_0$ (with non-zero value vector
-   $v_0 \neq 0$) to splice $C^2$-smoothly with $0$ across $r = r_c$ (guaranteeing $C^1$ forces and
-   no Hessian Dirac delta), it is **necessary and sufficient** that
-   $\alpha(r_c) = \alpha'(r_c) = \alpha''(r_c) = 0$ (3rd-order polynomial vanishing $(r_c - r)^3$).
-2. **Dense vs. `call_graph` Softmax Phantom-Denominator Dichotomy**:
+1. **Necessary & Sufficient 2nd-Order Derivative Vanishing Condition (1D Scalar Model)**:
+   For a scalar gated contribution $\alpha(r) v_0$ with a *constant* non-zero value $v_0 \neq 0$
+   (abstracting a single scalar term rather than full multi-head Softmax `NeighborGatedAttention`),
+   splicing $C^2$-smoothly with $0$ across $r = r_c$ holds **if and only if**
+   $\alpha(r_c) = \alpha'(r_c) = \alpha''(r_c) = 0$.
+2. **Dense vs. `call_graph` Softmax Phantom-Denominator Identity**:
    In `dpa1.py` (`smooth_type_embedding = True`, `attnw_shift = β = 20`), dense attention retains
    `nPad = sel - nReal` padding slots at weight $e^{-\beta}$ in the Softmax denominator, causing
    a strict attenuation factor $\frac{Z_{\text{real}}}{Z_{\text{real}} + n_{\text{pad}} e^{-\beta}} < 1$
-   relative to v3's `call_graph` path, while `call_graph`'s unpadded denominator jumps by $e^{-\beta}$
-   when a real neighbor crosses $r_c$ and exits the graph edge list.
+   relative to v3's `call_graph` formula (formalized by `dense_eq_attenuated_graph_attn` and
+   `dense_attenuation_factor_lt_one`; by contrast, the `call_graph` denominator jump of $e^{-\beta}$
+   when a neighbor exits the edge list is noted here as a modeling remark, not separately proved).
 -/
 
 @[expose] public noncomputable section

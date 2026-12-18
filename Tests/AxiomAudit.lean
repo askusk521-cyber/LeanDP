@@ -55,15 +55,17 @@ assert_no_sorry LeanDP.Cert.seE2A_subspace_perturbation_bound
 assert_no_sorry LeanDP.Cert.annulus_delsarte_occupancy_le
 assert_no_sorry LeanDP.Cert.multiShell_signed_vector_resultant_le
 assert_no_sorry LeanDP.Cert.subintervalEnvBoundsDyadic_sound
-assert_no_sorry LeanDP.Cert.certifyDPModelStridesDyadic
+-- Note: `CERT-11`, `CERT-17`, and `EXE-01` below are executable `def`s (not proved-sound theorems);
+-- these pins check only that their definitions are free of `sorryAx` and non-foundational axioms.
+assert_no_sorry LeanDP.Cert.certifyDPModelStridesDyadic -- executable `def` (CERT-11)
 assert_no_sorry LeanDP.Cert.swigluJet6_mem_dyadic
 assert_no_sorry LeanDP.Cert.mem_besselRBFJet6TightDyadic
 assert_no_sorry LeanDP.Cert.quinticHermite_twoEndpoint_deriv_perturbation_sharp
 assert_no_sorry LeanDP.Cert.quinticHermite_smoothSubspace_channel_bounds
 assert_no_sorry LeanDP.Cert.quinticHornerFp64ToFp32_error_bounds
-assert_no_sorry LeanDP.Cert.certifyDPA4CStridesDyadic
+assert_no_sorry LeanDP.Cert.certifyDPA4CStridesDyadic -- executable `def` (CERT-17)
 assert_no_sorry LeanDP.Cert.quinticHermite_twoEndpoint_value_perturbation_sharp
-assert_no_sorry LeanDP.Exe.handleCertifyJson
+assert_no_sorry LeanDP.Exe.handleCertifyJson -- executable `def` (EXE-01)
 
 #assert_trust kernel LeanDP.Spec.ExtReal.safeForVectorNormPullback_no_nan
 #assert_trust kernel LeanDP.Spec.contDiff_two_splice
@@ -92,15 +94,16 @@ assert_no_sorry LeanDP.Exe.handleCertifyJson
 #assert_trust kernel LeanDP.Cert.annulus_delsarte_occupancy_le
 #assert_trust kernel LeanDP.Cert.multiShell_signed_vector_resultant_le
 #assert_trust kernel LeanDP.Cert.subintervalEnvBoundsDyadic_sound
-#assert_trust kernel LeanDP.Cert.certifyDPModelStridesDyadic
+-- Note: `CERT-11`, `CERT-17`, and `EXE-01` are executable `def`s (not proved-sound theorems).
+#assert_trust kernel LeanDP.Cert.certifyDPModelStridesDyadic -- executable `def` (CERT-11)
 #assert_trust kernel LeanDP.Cert.swigluJet6_mem_dyadic
 #assert_trust kernel LeanDP.Cert.mem_besselRBFJet6TightDyadic
 #assert_trust kernel LeanDP.Cert.quinticHermite_twoEndpoint_deriv_perturbation_sharp
 #assert_trust kernel LeanDP.Cert.quinticHermite_smoothSubspace_channel_bounds
 #assert_trust kernel LeanDP.Cert.quinticHornerFp64ToFp32_error_bounds
-#assert_trust kernel LeanDP.Cert.certifyDPA4CStridesDyadic
+#assert_trust kernel LeanDP.Cert.certifyDPA4CStridesDyadic -- executable `def` (CERT-17)
 #assert_trust kernel LeanDP.Cert.quinticHermite_twoEndpoint_value_perturbation_sharp
-#assert_trust kernel LeanDP.Exe.handleCertifyJson
+#assert_trust kernel LeanDP.Exe.handleCertifyJson -- executable `def` (EXE-01)
 
 /-! ## 2. Whole-Library Foundational-Axiom-Only Sweep (`collectAxioms`) -/
 
@@ -118,14 +121,31 @@ run_meta do
     | none => false
 
   let mut taintedDecls : Array (Name × List Name) := #[]
-  for (n, _) in env.constants.toList do
+  let mut overrideDecls : Array (Name × String) := #[]
+  for (n, info) in env.constants.toList do
     if isLeanDPModule n && !n.isInternal then
       let axs ← collectAxioms n
       let bad := axs.toList.filter fun a => !allowedFoundational.contains a
       unless bad.isEmpty do
         taintedDecls := taintedDecls.push (n, bad)
+      if info.isUnsafe then
+        overrideDecls := overrideDecls.push (n, "isUnsafe")
+      if let some impl := Lean.Compiler.getImplementedBy? env n then
+        let isAutoCtorIdx : Bool :=
+          match n with
+          | .str p "ctorIdx" =>
+            impl == .str n "_impl" &&
+              match env.find? p with | some (.inductInfo _) => true | _ => false
+          | _ => false
+        unless isAutoCtorIdx do
+          overrideDecls := overrideDecls.push (n, s!"implementedBy:{impl}")
+      if Lean.Compiler.hasCSimpAttribute env n then
+        overrideDecls := overrideDecls.push (n, "hasCSimp")
   unless taintedDecls.isEmpty do
     throwError "LeanDP declarations depend on non-foundational axioms (custom axiom / sorryAx / native_decide):\n\
       {taintedDecls.toList}"
+  unless overrideDecls.isEmpty do
+    throwError "LeanDP declarations carry forbidden compiler/runtime overrides (isUnsafe / implementedBy / hasCSimp):\n\
+      {overrideDecls.toList}"
 
 end

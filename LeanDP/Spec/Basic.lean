@@ -167,6 +167,22 @@ theorem safeForVectorNormPullback_at_zero (c : Fin 3) :
     norm_num [normSq3, Fin.sum_univ_three]
   simp [h0, h3, mul, add]
 
+/-- Exactness on nonzero displacements (`‖v‖₂ ≠ 0`): `safeForVectorNormPullback v c` equals the
+exact unit-vector component `v c / ‖v‖₂`. Note `ExtReal` models real arithmetic plus `NaN` (not
+IEEE-754 underflow/overflow `0 * Inf = NaN` or downstream `1 / r` division pullbacks). -/
+theorem safeForVectorNormPullback_of_ne_zero {v : Vec3} (hv : norm3 v ≠ 0) (c : Fin 3) :
+    safeForVectorNormPullback v c = .val (v c / norm3 v) := by
+  have hsq_nn : 0 ≤ normSq3 v := Finset.sum_nonneg fun k _ => sq_nonneg (v k)
+  have hsq_pos : 0 < normSq3 v := by
+    refine lt_of_le_of_ne hsq_nn fun h0 => hv ?_
+    simp [norm3, ← h0]
+  have hsqrt_ne : Real.sqrt (normSq3 v) ≠ 0 := by simpa [norm3] using hv
+  unfold safeForVectorNormPullback eagerWherePullback rawSqrtDeriv
+  simp only [hsq_pos, decide_true, ↓reduceIte, mul, add, norm3]
+  congr 1
+  field_simp [hsqrt_ne]
+  ring
+
 end ExtReal
 
 end LeanDP.Spec

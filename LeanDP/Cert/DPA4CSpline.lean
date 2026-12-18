@@ -162,14 +162,11 @@ theorem quinticHermite_smoothSubspace_channel_bounds
     linarith
 
 /-- Master Theorem 2B (`dpa4c_gated_edge_and_atomic_force_error_le`):
-Propagating per-channel tabulated errors $(\varepsilon_{\text{val}}, \varepsilon_{\text{der}})$
+Abstract monotonicity lemma propagating per-channel errors $(\varepsilon_{\text{val}}, \varepsilon_{\text{der}})$
 through `OrderedPairFiLM` ($a(r) = s \cdot g(r) + b$) and external `C3CutoffEnvelope`
-($|E(r)| \le 1$, $|E'(r)| \le L_{\text{env}}$, angular basis Lipschitz $L_{\text{ang}} / r_{\min}$),
-and summing over $N_{\text{nbor}}$ active edges into the readout + `FittingNet` Jacobian sensitivity
-$\Gamma_{\text{fit}} \ge 0$, bounds the 3D single-atom force error:
-$$\|\mathbf{F}_i - \tilde{\mathbf{F}}_i\|_2 \le 2 N_{\text{nbor}} \Gamma_{\text{fit}} |s_{\max}|
-  \Bigl(\varepsilon_{\text{der}} + \Bigl(L_{\text{env}} + \frac{L_{\text{ang}}}{r_{\min}}\Bigr)
-    \varepsilon_{\text{val}}\Bigr).$$ -/
+($|E(r)| \le 1$, $|E'(r)| \le L_{\text{env}}$, angular basis Lipschitz $L_{\text{ang}} / r_{\min}$).
+Note: assumes the single-atom force decomposition `hf` (which omits fitting/readout Hessian cross
+terms and does not formalize a full 3D `DPA-4c` potential) directly as a hypothesis. -/
 theorem dpa4c_gated_edge_and_atomic_force_error_le
     {g gTilde E dE sPair bPair rMin lEnv lAng ΓFit : ℝ} {nNbor : ℕ}
     (hrMin : 0 < rMin) (hΓ : 0 ≤ ΓFit) (hlAng : 0 ≤ lAng)
@@ -447,6 +444,37 @@ theorem dpa4c_window_gated_force_error_le
     _ = 2 * (nNbor : ℝ) * ΓFit * |sPair| *
           (eMax * εDer + (dEMax + (lAng / rWinLo) * eMax) * εVal) := by ring
 
+/-- Exact rational evaluation of $E_p(x) = (1 - x)^4 \sum_{k=0}^{p-1} \binom{k+3}{3} x^k$ on $[0, 1]$. -/
+def c3CutoffEnvelopeRat (p : ℕ) (x : ℚ) : ℚ :=
+  if p == 0 ∨ 1 ≤ x then 0
+  else if x ≤ 0 then 1
+  else
+    Id.run do
+      let u := 1 - x
+      let mut s : ℚ := 0
+      let mut xp : ℚ := 1
+      for k in [0:p] do
+        s := s + (Nat.choose (k + 3) 3 : ℚ) * xp
+        xp := xp * x
+      return (u ^ 4) * s
+
+/-- Exact rational evaluation of $|E_p'(x)| = p \binom{p+3}{3} x^{p-1} (1 - x)^3$ on $[0, 1]$. -/
+def c3CutoffEnvelopeAbsDerivRat (p : ℕ) (x : ℚ) : ℚ :=
+  if p == 0 ∨ 1 ≤ x ∨ x < 0 then 0
+  else
+    let coeff : ℚ := (p : ℚ) * (Nat.choose (p + 3) 3 : ℚ)
+    coeff * (x ^ (p - 1)) * ((1 - x) ^ 3)
+
+/-- Exact rational window upper bound on $\sup_{x \in [x_{\text{lo}}, x_{\text{hi}}]} |E_p'(x)|$
+for any $p \ge 1$ (unimodal around $x^* = (p - 1) / (p + 2)$, matching `4 / 7` at `p = 5`). -/
+def c3CutoffEnvelopeDerivWindowUpperRat (p : ℕ) (xLo xHi : ℚ) : ℚ :=
+  if p == 0 then 0
+  else
+    let xStar : ℚ := ((p - 1 : ℕ) : ℚ) / ((p + 2 : ℕ) : ℚ)
+    if xHi ≤ xStar then c3CutoffEnvelopeAbsDerivRat p xHi
+    else if xStar ≤ xLo then c3CutoffEnvelopeAbsDerivRat p xLo
+    else c3CutoffEnvelopeAbsDerivRat p xStar
+
 /-- Exact rational evaluation of $E_5(x) = (1 - x)^4 (1 + 4x + 10x^2 + 20x^3 + 35x^4)$ on $x \in [0, 1]$. -/
 def c3CutoffEnvelope5Rat (x : ℚ) : ℚ :=
   if x ≤ 0 then 1
@@ -480,17 +508,20 @@ structure DPA4CCertSpecRat where
   gaussianCoeff : ℚ
   hiddenLayers : Array LinearNoBiasRat
   outputLayer : LinearNoBiasRat
+  -- Optional per-stride output layers (length `strides.size` when non-empty); when empty,
+  -- all strides share `outputLayer` without duplicating projections.
+  outputLayers : Array LinearNoBiasRat := #[]
   outputScale : ℚ := 1
   modeHead : Option LinearNoBiasRat := none
-  -- Optional smooth SVD residual output layer `W_out - W_out_hat` enclosed directly via
-  -- `IntervalDyadic` (`quinticHermite_smoothSubspace_channel_bounds`, free of `1/h` jitter blowup)
+  -- Trusted external inputs (NOT computed/verified from weights inside Lean):
+  -- `residualOutputLayer`/`residualOutputLayers` (caller asserts `= W_out - W_out_hat`),
+  -- `pairScaleMax`, `readoutAndFitLip`, `angularLip`, `lowRankDelta0/1/2`.
   residualOutputLayer : Option LinearNoBiasRat := none
-  -- Effective channel-to-force sensitivity multiplier `gammaForce` (incorporating PairFiLM scale,
-  -- degree-floor normalizer, bispectrum readout operator norm, output `inv_std`, and `FittingNet`
-  -- Jacobian operator norm, or computed from provided `fittingLayers` if `gammaForce <= 0`)
+  residualOutputLayers : Array (Option LinearNoBiasRat) := #[]
   pairScaleMax : ℚ := 1
   readoutAndFitLip : ℚ := 1
-  envelopeDerivMax : ℚ := 0  -- if <= 0, uses exact `p=5` bound `280 * (4/7)^4 * (3/7)^3 / rcut`
+  envelopeDerivMax : ℚ := 0  -- if <= 0, uses exact `C3CutoffEnvelope(p = envP)` window bounds
+  envP : ℕ := 5              -- cutoff envelope order `p >= 1` when `envelopeDerivMax <= 0`
   angularLip : ℚ := 3
   -- Optional per-stride SVD low-rank endpoint residuals `(delta0, delta1, delta2)` (length = strides.size)
   lowRankDelta0 : Array ℚ := #[]
@@ -498,7 +529,9 @@ structure DPA4CCertSpecRat where
   lowRankDelta2 : Array ℚ := #[]
   epsFp32 : ℚ := 1 / (2 ^ 24)
   epsFp64 : ℚ := 1 / (2 ^ 53)
-  hornerFactor : ℚ := 5
+  -- Default `13` covers `1 + γ_10 * (1 + u)` (Higham Thm 5.1 deg-5 Horner + fp32 cast for `u ≤ 2^-24`).
+  -- External rounding assumptions: `dx = r - r_k` rounding, subnormals, and overflow are excluded.
+  hornerFactor : ℚ := 13
   subdivisions : ℕ := 1024
   strides : Array ℚ
   prec : Int := -53
@@ -516,106 +549,192 @@ structure DPA4CStrideCertResultRat where
   maxChannelM1 : ℚ
   lowRankChannelDerivBound : ℚ
 
-/-- Native Lean 4 `DPA-4c` certifier executing `evalDPA4CRadialBranchJet6Fast` (`SiluRBFJet.lean`)
-and `dpa4c_three_in_one_channel_bounds` (`DPA4CSpline.lean`). -/
+/-- Executable native Lean 4 `DPA-4c` dyadic force-error certifier (NOT yet proved-sound end-to-end
+as a Lean `theorem`; composed from kernel-checked leaf lemmas including `mem_besselRBFJet6TightDyadic`,
+`swigluJet6_mem_dyadic`, `quinticHermite_peano_bounds`, `quinticHermite_smoothSubspace_channel_bounds`,
+`annulus_delsarte_occupancy_le`, and `multiShell_signed_vector_resultant_le`).
+Uses full 4-shell Delsarte signed-resultant Abel summation for radial terms (never dropping
+`nNborMax - 21` outer-shell neighbors) and scalar Delsarte occupancy counts (`∑ wTrans = nNborMax`)
+for transverse/envelope-derivative terms. Includes exact `c_3, c_4, c_5` quintic Hermite Taylor
+bounds and `CERT-14`/`CERT-18` `fp64` knot-perturbation terms (excluding `dx = r - r_k` rounding,
+subnormals, overflow, and fitting/readout Hessian cross terms).
+Trusted external JSON inputs: `pairScaleMax`, `readoutAndFitLip`, `angularLip`, `lowRankDelta0/1/2`,
+`residualOutputLayer`, and `residualOutputLayers`. Computes the shared RBF + `SwiGLUMLP` hidden
+6-jet (and optional `modeHead`) once over `[0, rcut]` and projects per-stride `outputLayers[k]` /
+`residualOutputLayers[k]` (`c0`/`c1`-only for residuals) without re-running hidden propagation. -/
 def certifyDPA4CStridesDyadic (spec : DPA4CCertSpecRat) : Array DPA4CStrideCertResultRat :=
   Id.run do
     let jetPrec := if spec.prec ≤ 0 then spec.prec else -53
     let prec := min jetPrec (-128)
     let nSubs := max 1 spec.subdivisions
     let rcutQ := spec.rcut
+    let envP := max 1 spec.envP
     let fastHidden := spec.hiddenLayers.map fun l => compileLinearNoBiasDyadic l jetPrec
-    let fastOut := compileLinearNoBiasDyadic spec.outputLayer jetPrec
     let outScaleDy := ratIntervalDyadic spec.outputScale jetPrec
     let fastMode := spec.modeHead.map fun l => compileLinearNoBiasDyadic l jetPrec
-    let fastResOut := spec.residualOutputLayer.map fun l => compileLinearNoBiasDyadic l jetPrec
+    let nMode : ℕ := match spec.modeHead with | some m => m.nOut | none => 0
+    let zeroP := constJet6Pack 0 jetPrec
+    let z0 := zeroP.c0
+    let zDy := IntervalDyadic.singleton LeanCert.Core.Dyadic.zero
 
-    let nCh := spec.outputLayer.nOut + (match spec.modeHead with | some m => m.nOut | none => 0)
-    let mut subM0 : Array (Array ℚ) := Array.mkEmpty nSubs
-    let mut subM1 : Array (Array ℚ) := Array.mkEmpty nSubs
-    let mut subM2 : Array (Array ℚ) := Array.mkEmpty nSubs
-    let mut subM3 : Array (Array ℚ) := Array.mkEmpty nSubs
-    let mut subM6 : Array (Array ℚ) := Array.mkEmpty nSubs
-    let mut subLrE0 : Array (Array ℚ) := Array.mkEmpty nSubs
-    let mut subLrE1 : Array (Array ℚ) := Array.mkEmpty nSubs
-    let mut globalMaxM6 : ℚ := 0
-    let mut globalMaxM1 : ℚ := 0
-    let mut globalMaxSmoothLrDer : ℚ := 0
-
+    -- Pass 0: compute shared RBF + SwiGLUMLP hidden 6-jets (and optional modeHead) ONCE
+    let mut subHidden : Array (Array DyadicJet6Pack) := Array.mkEmpty nSubs
+    let mut subModes : Array (Array DyadicJet6Pack) := Array.mkEmpty nSubs
     for idx in [0:nSubs] do
       let qLo := (idx : ℚ) * rcutQ / (nSubs : ℚ)
       let qHi := ((idx + 1 : ℕ) : ℚ) * rcutQ / (nSubs : ℚ)
       let ivRat : IntervalRat :=
         if h : qLo ≤ qHi then ⟨qLo, qHi, h⟩ else IntervalRat.singleton qLo
       let ivDy := IntervalDyadic.ofIntervalRat ivRat jetPrec
-      let packs := evalDPA4CRadialBranchJet6Fast
-        spec.isBessel spec.freqs spec.gaussianCoeff
-        fastHidden fastOut outScaleDy fastMode ivDy jetPrec spec.depth
-      let mut m0A : Array ℚ := Array.mkEmpty nCh
-      let mut m1A : Array ℚ := Array.mkEmpty nCh
-      let mut m2A : Array ℚ := Array.mkEmpty nCh
-      let mut m3A : Array ℚ := Array.mkEmpty nCh
-      let mut m6A : Array ℚ := Array.mkEmpty nCh
-      for c in [0:nCh] do
-        let pk := packs.getD c (constJet6Pack 0 jetPrec)
-        let a0 := max |pk.c0.lo.toRat| |pk.c0.hi.toRat|
-        let a1 := max |pk.c1.lo.toRat| |pk.c1.hi.toRat|
-        let a2 := dyadicHi (2 * max |pk.c2.lo.toRat| |pk.c2.hi.toRat|) prec
-        let a3 := dyadicHi (6 * max |pk.c3.lo.toRat| |pk.c3.hi.toRat|) prec
-        let c6Sc := scaleRatDyadic 720 pk.c6 jetPrec
-        let a6 := max |c6Sc.lo.toRat| |c6Sc.hi.toRat|
-        m0A := m0A.push a0
-        m1A := m1A.push a1
-        m2A := m2A.push a2
-        m3A := m3A.push a3
-        m6A := m6A.push a6
-        if globalMaxM6 < a6 then globalMaxM6 := a6
-        if globalMaxM1 < a1 then globalMaxM1 := a1
-      subM0 := subM0.push m0A
-      subM1 := subM1.push m1A
-      subM2 := subM2.push m2A
-      subM3 := subM3.push m3A
-      subM6 := subM6.push m6A
-      match fastResOut with
-      | none =>
-        subLrE0 := subLrE0.push #[]
-        subLrE1 := subLrE1.push #[]
-      | some fRes =>
-        let errPacks := evalDPA4CRadialBranchJet6Fast
-          spec.isBessel spec.freqs spec.gaussianCoeff
-          fastHidden fRes outScaleDy none ivDy jetPrec spec.depth
-        let mut e0A : Array ℚ := Array.mkEmpty nCh
-        let mut e1A : Array ℚ := Array.mkEmpty nCh
-        let inPhys : Bool := !(spec.minNborDist ≤ rcutQ && qHi < spec.minNborDist)
+      let mut hidden : Array DyadicJet6Pack := Array.mkEmpty spec.freqs.size
+      for w in spec.freqs do
+        let pk :=
+          if spec.isBessel then besselRBFJet6TightDyadicPack w ivDy jetPrec spec.depth
+          else gaussianRBFJet6DyadicPack spec.gaussianCoeff w ivDy jetPrec spec.depth
+        hidden := hidden.push pk
+      for hLyr in fastHidden do
+        hidden := propagateSwiGLUHiddenFast hLyr hidden jetPrec spec.depth
+      subHidden := subHidden.push hidden
+      subModes := subModes.push
+        (match fastMode with
+         | some mH => applyLinearNoBiasJet6Fast mH hidden jetPrec
+         | none => #[])
+
+    -- Project shared hidden 6-jets through an output layer + cached modeHead into normalized
+    -- magnitude bounds `a_k = max |pk.c_k| ≈ |g^(k)| / k!` (`k = 0..5`) and `m6 = 720 * a_6`.
+    let projectOut (fastOut : LinearNoBiasDyadic) := Id.run do
+      let nCh := fastOut.nOut + nMode
+      let mut sJ0 : Array (Array ℚ) := Array.mkEmpty nSubs
+      let mut sJ1 : Array (Array ℚ) := Array.mkEmpty nSubs
+      let mut sJ2 : Array (Array ℚ) := Array.mkEmpty nSubs
+      let mut sJ3 : Array (Array ℚ) := Array.mkEmpty nSubs
+      let mut sJ4 : Array (Array ℚ) := Array.mkEmpty nSubs
+      let mut sJ5 : Array (Array ℚ) := Array.mkEmpty nSubs
+      let mut sM6 : Array (Array ℚ) := Array.mkEmpty nSubs
+      let mut maxM6 : ℚ := 0
+      let mut maxM1 : ℚ := 0
+      for idx in [0:nSubs] do
+        let rawOut := applyLinearNoBiasJet6Fast fastOut (subHidden.getD idx #[]) jetPrec
+        let modes := subModes.getD idx #[]
+        let mut j0A : Array ℚ := Array.mkEmpty nCh
+        let mut j1A : Array ℚ := Array.mkEmpty nCh
+        let mut j2A : Array ℚ := Array.mkEmpty nCh
+        let mut j3A : Array ℚ := Array.mkEmpty nCh
+        let mut j4A : Array ℚ := Array.mkEmpty nCh
+        let mut j5A : Array ℚ := Array.mkEmpty nCh
+        let mut m6A : Array ℚ := Array.mkEmpty nCh
         for c in [0:nCh] do
-          if c < spec.outputLayer.nOut then
-            let epk := errPacks.getD c (constJet6Pack 0 jetPrec)
-            let ev0 := max |epk.c0.lo.toRat| |epk.c0.hi.toRat|
-            let ev1 := max |epk.c1.lo.toRat| |epk.c1.hi.toRat|
-            e0A := e0A.push ev0
-            e1A := e1A.push ev1
-            if inPhys && globalMaxSmoothLrDer < ev1 then globalMaxSmoothLrDer := ev1
-          else
-            e0A := e0A.push 0
-            e1A := e1A.push 0
-        subLrE0 := subLrE0.push e0A
-        subLrE1 := subLrE1.push e1A
+          let pk :=
+            if c < fastOut.nOut then
+              scaleJet6PackByInterval outScaleDy (rawOut.getD c zeroP) jetPrec
+            else
+              modes.getD (c - fastOut.nOut) zeroP
+          let a0 := max |pk.c0.lo.toRat| |pk.c0.hi.toRat|
+          let a1 := max |pk.c1.lo.toRat| |pk.c1.hi.toRat|
+          let a2 := max |pk.c2.lo.toRat| |pk.c2.hi.toRat|
+          let a3 := max |pk.c3.lo.toRat| |pk.c3.hi.toRat|
+          let a4 := max |pk.c4.lo.toRat| |pk.c4.hi.toRat|
+          let a5 := max |pk.c5.lo.toRat| |pk.c5.hi.toRat|
+          let c6Sc := scaleRatDyadic 720 pk.c6 jetPrec
+          let a6 := max |c6Sc.lo.toRat| |c6Sc.hi.toRat|
+          j0A := j0A.push a0; j1A := j1A.push a1; j2A := j2A.push a2
+          j3A := j3A.push a3; j4A := j4A.push a4; j5A := j5A.push a5; m6A := m6A.push a6
+          if maxM6 < a6 then maxM6 := a6
+          if maxM1 < a1 then maxM1 := a1
+        sJ0 := sJ0.push j0A; sJ1 := sJ1.push j1A; sJ2 := sJ2.push j2A
+        sJ3 := sJ3.push j3A; sJ4 := sJ4.push j4A; sJ5 := sJ5.push j5A; sM6 := sM6.push m6A
+      return (sJ0, sJ1, sJ2, sJ3, sJ4, sJ5, sM6, maxM6, maxM1)
+
+    -- Project residual output layer (`c0`/`c1` only; exact match with `applyLinearNoBiasJet6Fast`)
+    let projectRes (fastRes : Option LinearNoBiasDyadic) (nOut nCh : ℕ) :=
+      match fastRes with
+      | none => (#[], #[], (0 : ℚ))
+      | some fRes => Id.run do
+          let mut sE0 : Array (Array ℚ) := Array.mkEmpty nSubs
+          let mut sE1 : Array (Array ℚ) := Array.mkEmpty nSubs
+          let mut maxDer : ℚ := 0
+          for idx in [0:nSubs] do
+            let hidden := subHidden.getD idx #[]
+            let qHi := ((idx + 1 : ℕ) : ℚ) * rcutQ / (nSubs : ℚ)
+            let inPhys : Bool := !(spec.minNborDist ≤ rcutQ && qHi < spec.minNborDist)
+            let mut e0A : Array ℚ := Array.mkEmpty nCh
+            let mut e1A : Array ℚ := Array.mkEmpty nCh
+            for c in [0:nOut] do
+              let col := fRes.weightT.getD c #[]
+              let mut acc0 := z0
+              let mut acc1 := z0
+              for i in [0:fRes.nIn] do
+                let wi := col.getD i zDy
+                let xi := hidden.getD i zeroP
+                acc0 := addDyadic acc0 (mulDyadic wi xi.c0 jetPrec) jetPrec
+                acc1 := addDyadic acc1 (mulDyadic wi xi.c1 jetPrec) jetPrec
+              let sc0 := mulDyadic outScaleDy acc0 jetPrec
+              let sc1 := mulDyadic outScaleDy acc1 jetPrec
+              let ev0 := max |sc0.lo.toRat| |sc0.hi.toRat|
+              let ev1 := max |sc1.lo.toRat| |sc1.hi.toRat|
+              e0A := e0A.push ev0
+              e1A := e1A.push ev1
+              if inPhys && maxDer < ev1 then maxDer := ev1
+            for _ in [nOut:nCh] do
+              e0A := e0A.push 0
+              e1A := e1A.push 0
+            sE0 := sE0.push e0A
+            sE1 := sE1.push e1A
+          return (sE0, sE1, maxDer)
+
+    let perStrideOut : Bool := !spec.outputLayers.isEmpty
+    let perStrideRes : Bool := !spec.residualOutputLayers.isEmpty
+    let sharedOutProj :=
+      if perStrideOut then (#[], #[], #[], #[], #[], #[], #[], (0 : ℚ), (0 : ℚ))
+      else projectOut (compileLinearNoBiasDyadic spec.outputLayer jetPrec)
+    let sharedResProj :=
+      if perStrideRes then (#[], #[], (0 : ℚ))
+      else projectRes
+        (spec.residualOutputLayer.map fun l => compileLinearNoBiasDyadic l jetPrec)
+        spec.outputLayer.nOut (spec.outputLayer.nOut + nMode)
 
     let peanoVal : ℚ := 1 / 46080
     let peanoDer : ℚ := dyadicHi (sqrtUpperRat 5 prec / 30000) prec
     let lrC2 : ℚ := dyadicHi (sqrtUpperRat 3 prec / 18) prec
     let rFloor : ℚ := max (1 / 1000) spec.minNborDist
-    -- Using 4-shell Delsarte signed resultant cap V3 <= 17.4 vs raw nNborMax for realistic 3D packing
-    let a3 : ℚ := 47 / 72
-    let v3Cap := sqrtUpperRat (21 * (2 * (1 - a3) + a3 * 21)) prec
-    let effNbor : ℚ := min (spec.nNborMax : ℚ) (max 1 v3Cap)
-    let forcePrefac : ℚ :=
-      dyadicHi (2 * effNbor * |spec.readoutAndFitLip| * |spec.pairScaleMax|) prec
+    -- 4-shell Delsarte Abel weights (`∑ wRad = nNborMax`, `∑ wTrans = nNborMax`):
+    -- When `minNborDist <= 0`, Delsarte packing does not apply, so fall back to full `nNborMax`.
+    let nQ : ℚ := (spec.nNborMax : ℚ)
+    let usePacking : Bool := 0 < spec.minNborDist
+    let rShells : Array ℚ :=
+      if usePacking then
+        #[spec.minNborDist, spec.minNborDist * (21 / 20),
+          spec.minNborDist * (28 / 25), spec.minNborDist * (6 / 5)]
+      else #[rFloor, rFloor, rFloor, rFloor]
+    let (wRad, wTrans) : Array ℚ × Array ℚ :=
+      if usePacking then
+        let n1 := min nQ 14; let n2 := min nQ 17; let n3 := min nQ 21
+        let a1 : ℚ := 241 / 441; let a2 : ℚ := 943 / 1568; let a3 : ℚ := 47 / 72
+        let v1 := min nQ (sqrtUpperRat (14 * (2 * (1 - a1) + a1 * 14)) prec)
+        let v2 := min nQ (max v1 (sqrtUpperRat (17 * (2 * (1 - a2) + a2 * 17)) prec))
+        let v3 := min nQ (max v2 (sqrtUpperRat (21 * (2 * (1 - a3) + a3 * 21)) prec))
+        (#[v1, v2 - v1, v3 - v2, nQ - v3], #[n1, n2 - n1, n3 - n2, nQ - n3])
+      else (#[nQ, 0, 0, 0], #[nQ, 0, 0, 0])
+    let forcePrefac : ℚ := dyadicHi (2 * |spec.readoutAndFitLip| * |spec.pairScaleMax|) prec
+    let fp64CastAmp : ℚ := dyadicHi (1 + spec.hornerFactor * spec.epsFp32) prec
     let wSub : ℚ := rcutQ / (nSubs : ℚ)
 
     let mut out : Array DPA4CStrideCertResultRat := Array.mkEmpty spec.strides.size
     for sIdx in [0:spec.strides.size] do
       let h := spec.strides.getD sIdx (1 / 500)
+      let curOutSpec :=
+        if perStrideOut then spec.outputLayers.getD sIdx spec.outputLayer else spec.outputLayer
+      let nCh := curOutSpec.nOut + nMode
+      let (subJ0, subJ1, subJ2, subJ3, subJ4, subJ5, subM6, strideMaxM6, strideMaxM1) :=
+        if perStrideOut then projectOut (compileLinearNoBiasDyadic curOutSpec jetPrec)
+        else sharedOutProj
+      let curResSpec : Option LinearNoBiasRat :=
+        if perStrideRes then spec.residualOutputLayers.getD sIdx none else spec.residualOutputLayer
+      let (subLrE0, subLrE1, strideMaxSmoothLrDer) :=
+        if perStrideRes then
+          projectRes (curResSpec.map fun l => compileLinearNoBiasDyadic l jetPrec)
+            curOutSpec.nOut nCh
+        else sharedResProj
       let segRatio : ℚ := if 0 < h then rcutQ / h else 1
       let nSegs : ℕ :=
         if segRatio ≤ 0 then 1 else (segRatio.num.toNat + segRatio.den - 1) / segRatio.den
@@ -629,95 +748,134 @@ def certifyDPA4CStridesDyadic (spec : DPA4CCertSpecRat) : Array DPA4CStrideCertR
       let d2LR := spec.lowRankDelta2.getD sIdx 0
 
       let h2 := dyadicHi (h ^ 2) prec
+      let h3 := dyadicHi (h ^ 3) prec
+      let h4 := dyadicHi (h ^ 4) prec
       let h5 := dyadicHi (h ^ 5) prec
       let h6 := dyadicHi (h ^ 6) prec
       let lrDerCh := dyadicHi ((15 / 4 : ℚ) * (d0LR / h) + d1LR + lrC2 * h * d2LR) prec
       let lrValCh := dyadicHi (d0LR + (5 / 16 : ℚ) * h * d1LR + (1 / 32 : ℚ) * h2 * d2LR) prec
       let lrNormScale := sqrtUpperRat (max 1 nCh : ℚ) prec
 
-      -- Per-window worst L2 norm across channels weighted by exact window C3CutoffEnvelope bounds
-      -- (`c3CutoffEnvelope5_window_le`, `c3CutoffEnvelope5Deriv_window_le`,
-      -- `dpa4c_window_gated_force_error_le`).
-      let mut maxPeanoComb : ℚ := 0
-      let mut maxHornerComb : ℚ := 0
-      let mut maxLrComb : ℚ := 0
+      -- Per-shell radial and transverse worst-case channel L2 error norms (for 4-shell Abel sum)
+      let mut maxPeanoRad : Array ℚ := Array.replicate 4 0
+      let mut maxPeanoTrans : Array ℚ := Array.replicate 4 0
+      let mut maxHornerRad : Array ℚ := Array.replicate 4 0
+      let mut maxHornerTrans : Array ℚ := Array.replicate 4 0
+      let mut maxLrRad : Array ℚ := Array.replicate 4 0
+      let mut maxLrTrans : Array ℚ := Array.replicate 4 0
       for qIdx in [0:nSubs] do
         let winEnd := min nSubs (qIdx + cellSpan)
         let rLo : ℚ := (qIdx : ℚ) * wSub
         let rHi : ℚ := (winEnd : ℚ) * wSub
         if !(spec.minNborDist ≤ rcutQ && rHi < spec.minNborDist) then
-          let rEffLo : ℚ := max rFloor rLo
-          let eWinMax : ℚ :=
-            if 0 < spec.envelopeDerivMax then 1
-            else if 0 < rcutQ then dyadicHi (c3CutoffEnvelope5Rat (rEffLo / rcutQ)) prec
-            else 1
-          let dEWinMax : ℚ :=
-            if 0 < spec.envelopeDerivMax then spec.envelopeDerivMax
-            else if 0 < rcutQ then
-              dyadicHi
-                (c3CutoffEnvelope5DerivWindowUpperRat (rEffLo / rcutQ) (rHi / rcutQ) / rcutQ)
-                prec
-            else 0
-          let winTransCoeff : ℚ :=
-            dyadicHi (dEWinMax + (spec.angularLip / rEffLo) * eWinMax) prec
-
-          let mut pVec : Array ℚ := Array.mkEmpty nCh
-          let mut rVec : Array ℚ := Array.mkEmpty nCh
-          let mut lrSmoothVec : Array ℚ := Array.mkEmpty nCh
+          -- Compute channel-wise window error vectors once (independent of shell envelope weighting)
+          let mut pDerVec : Array ℚ := Array.mkEmpty nCh
+          let mut pValVec : Array ℚ := Array.mkEmpty nCh
+          let mut rDerVec : Array ℚ := Array.mkEmpty nCh
+          let mut rValVec : Array ℚ := Array.mkEmpty nCh
+          let mut lrE1Vec : Array ℚ := Array.mkEmpty nCh
+          let mut lrE0Vec : Array ℚ := Array.mkEmpty nCh
           for c in [0:nCh] do
-            let mut m0w : ℚ := 0
-            let mut m1w : ℚ := 0
-            let mut m2w : ℚ := 0
-            let mut m3w : ℚ := 0
-            let mut m6w : ℚ := 0
-            let mut e0w : ℚ := 0
-            let mut e1w : ℚ := 0
+            let mut a0w : ℚ := 0; let mut a1w : ℚ := 0; let mut a2w : ℚ := 0
+            let mut a3w : ℚ := 0; let mut a4w : ℚ := 0; let mut a5w : ℚ := 0
+            let mut m6w : ℚ := 0; let mut e0w : ℚ := 0; let mut e1w : ℚ := 0
             for p in [qIdx:winEnd] do
-              let v0 := (subM0.getD p #[]).getD c 0
-              let v1 := (subM1.getD p #[]).getD c 0
-              let v2 := (subM2.getD p #[]).getD c 0
-              let v3 := (subM3.getD p #[]).getD c 0
+              let v0 := (subJ0.getD p #[]).getD c 0
+              let v1 := (subJ1.getD p #[]).getD c 0
+              let v2 := (subJ2.getD p #[]).getD c 0
+              let v3 := (subJ3.getD p #[]).getD c 0
+              let v4 := (subJ4.getD p #[]).getD c 0
+              let v5 := (subJ5.getD p #[]).getD c 0
               let v6 := (subM6.getD p #[]).getD c 0
               let ev0 := (subLrE0.getD p #[]).getD c 0
               let ev1 := (subLrE1.getD p #[]).getD c 0
-              if m0w < v0 then m0w := v0
-              if m1w < v1 then m1w := v1
-              if m2w < v2 then m2w := v2
-              if m3w < v3 then m3w := v3
-              if m6w < v6 then m6w := v6
-              if e0w < ev0 then e0w := ev0
+              if a0w < v0 then a0w := v0; if a1w < v1 then a1w := v1
+              if a2w < v2 then a2w := v2; if a3w < v3 then a3w := v3
+              if a4w < v4 then a4w := v4; if a5w < v5 then a5w := v5
+              if m6w < v6 then m6w := v6; if e0w < ev0 then e0w := ev0
               if e1w < ev1 then e1w := ev1
-            let pDer := dyadicHi (peanoDer * h5 * m6w) prec
-            let pVal := dyadicHi (peanoVal * h6 * m6w) prec
-            pVec := pVec.push (dyadicHi (eWinMax * pDer + winTransCoeff * pVal) prec)
+            pDerVec := pDerVec.push (dyadicHi (peanoDer * h5 * m6w) prec)
+            pValVec := pValVec.push (dyadicHi (peanoVal * h6 * m6w) prec)
+            -- Exact `CERT-16` Horner coefficient sums using Taylor bounds on `buildQuinticCoeffs`:
+            -- `|c3|h^3 ≤ a3 h^3 + 49/720 m6 h^6`, `|c4|h^4 ≤ a4 h^4 + 29/240 m6 h^6`,
+            -- `|c5|h^5 ≤ a5 h^5 + 13/240 m6 h^6` (`a_k ≈ |g^(k)|/k!`, `m2 = 2 a2`).
+            let sumValC := dyadicHi
+              (a0w + a1w * h + a2w * h2 + a3w * h3 + a4w * h4 + a5w * h5 +
+                (35 / 144 : ℚ) * m6w * h6) prec
+            let sumDerC := dyadicHi
+              (a1w + 2 * a2w * h + 3 * a3w * h2 + 4 * a4w * h3 + 5 * a5w * h4 +
+                (23 / 24 : ℚ) * m6w * h5) prec
+            let fp64Val := dyadicHi
+              (spec.epsFp64 * (a0w + (5 / 16 : ℚ) * h * a1w + (1 / 16 : ℚ) * h2 * a2w)) prec
+            let fp64Der := dyadicHi
+              (spec.epsFp64 * ((15 / 4 : ℚ) * (a0w / h) + a1w + lrC2 * h * (2 * a2w))) prec
+            rValVec := rValVec.push
+              (dyadicHi (spec.hornerFactor * spec.epsFp32 * sumValC + fp64CastAmp * fp64Val) prec)
+            rDerVec := rDerVec.push
+              (dyadicHi (spec.hornerFactor * spec.epsFp32 * sumDerC + fp64CastAmp * fp64Der) prec)
+            lrE0Vec := lrE0Vec.push e0w
+            lrE1Vec := lrE1Vec.push e1w
+          let pDerN := vecNorm2UpperRat pDerVec prec
+          let pValN := vecNorm2UpperRat pValVec prec
+          let rDerN := vecNorm2UpperRat rDerVec prec
+          let rValN := vecNorm2UpperRat rValVec prec
+          let (lrDerN, lrValN) : ℚ × ℚ :=
+            match curResSpec with
+            | some _ => (vecNorm2UpperRat lrE1Vec prec, vecNorm2UpperRat lrE0Vec prec)
+            | none => (dyadicHi (lrNormScale * lrDerCh) prec, dyadicHi (lrNormScale * lrValCh) prec)
+          for sh in [0:4] do
+            let rSh := rShells.getD sh rFloor
+            if rSh ≤ rHi then
+              let rEffLo : ℚ := max (max rFloor rSh) rLo
+              let eWinMax : ℚ :=
+                if 0 < spec.envelopeDerivMax then 1
+                else if 0 < rcutQ then dyadicHi (c3CutoffEnvelopeRat envP (rEffLo / rcutQ)) prec
+                else 1
+              let dEWinMax : ℚ :=
+                if 0 < spec.envelopeDerivMax then spec.envelopeDerivMax
+                else if 0 < rcutQ then
+                  dyadicHi
+                    (c3CutoffEnvelopeDerivWindowUpperRat envP (rEffLo / rcutQ) (rHi / rcutQ) / rcutQ)
+                    prec
+                else 0
+              let winTransCoeff : ℚ :=
+                dyadicHi (dEWinMax + (spec.angularLip / rEffLo) * eWinMax) prec
+              let pR := dyadicHi (eWinMax * pDerN) prec
+              let pT := dyadicHi (winTransCoeff * pValN) prec
+              let hR := dyadicHi (eWinMax * rDerN) prec
+              let hT := dyadicHi (winTransCoeff * rValN) prec
+              let lR := dyadicHi (eWinMax * lrDerN) prec
+              let lT := dyadicHi (winTransCoeff * lrValN) prec
+              if maxPeanoRad.getD sh 0 < pR then maxPeanoRad := maxPeanoRad.set! sh pR
+              if maxPeanoTrans.getD sh 0 < pT then maxPeanoTrans := maxPeanoTrans.set! sh pT
+              if maxHornerRad.getD sh 0 < hR then maxHornerRad := maxHornerRad.set! sh hR
+              if maxHornerTrans.getD sh 0 < hT then maxHornerTrans := maxHornerTrans.set! sh hT
+              if maxLrRad.getD sh 0 < lR then maxLrRad := maxLrRad.set! sh lR
+              if maxLrTrans.getD sh 0 < lT then maxLrTrans := maxLrTrans.set! sh lT
 
-            -- fp64->fp32 Horner coefficient cast & evaluation bound + fp64 finite-diff floor
-            let hDer32 := dyadicHi
-              (spec.hornerFactor * spec.epsFp32 *
-                (m1w + m2w * h + (m3w / 2) * h2) + (6 * spec.epsFp64 * m0w) / h) prec
-            let hVal32 := dyadicHi
-              (spec.hornerFactor * spec.epsFp32 *
-                (m0w + m1w * h + (m2w / 2) * h2) + spec.epsFp64 * m0w) prec
-            rVec := rVec.push (dyadicHi (eWinMax * hDer32 + winTransCoeff * hVal32) prec)
-            lrSmoothVec := lrSmoothVec.push (dyadicHi (eWinMax * e1w + winTransCoeff * e0w) prec)
+      for rev in [0:3] do
+        let sh := 2 - rev
+        maxPeanoRad := maxPeanoRad.set! sh (max (maxPeanoRad.getD sh 0) (maxPeanoRad.getD (sh + 1) 0))
+        maxPeanoTrans := maxPeanoTrans.set! sh (max (maxPeanoTrans.getD sh 0) (maxPeanoTrans.getD (sh + 1) 0))
+        maxHornerRad := maxHornerRad.set! sh (max (maxHornerRad.getD sh 0) (maxHornerRad.getD (sh + 1) 0))
+        maxHornerTrans := maxHornerTrans.set! sh (max (maxHornerTrans.getD sh 0) (maxHornerTrans.getD (sh + 1) 0))
+        maxLrRad := maxLrRad.set! sh (max (maxLrRad.getD sh 0) (maxLrRad.getD (sh + 1) 0))
+        maxLrTrans := maxLrTrans.set! sh (max (maxLrTrans.getD sh 0) (maxLrTrans.getD (sh + 1) 0))
 
-          let pNorm := vecNorm2UpperRat pVec prec
-          let rNorm := vecNorm2UpperRat rVec prec
-          let winLr : ℚ :=
-            match fastResOut with
-            | some _ => vecNorm2UpperRat lrSmoothVec prec
-            | none => dyadicHi (lrNormScale * (eWinMax * lrDerCh + winTransCoeff * lrValCh)) prec
-          if maxPeanoComb < pNorm then maxPeanoComb := pNorm
-          if maxHornerComb < rNorm then maxHornerComb := rNorm
-          if maxLrComb < winLr then maxLrComb := winLr
+      let mut sumP : ℚ := 0; let mut sumH : ℚ := 0; let mut sumL : ℚ := 0
+      for sh in [0:4] do
+        let wr := wRad.getD sh 0; let wt := wTrans.getD sh 0
+        sumP := dyadicHi (sumP + wr * maxPeanoRad.getD sh 0 + wt * maxPeanoTrans.getD sh 0) prec
+        sumH := dyadicHi (sumH + wr * maxHornerRad.getD sh 0 + wt * maxHornerTrans.getD sh 0) prec
+        sumL := dyadicHi (sumL + wr * maxLrRad.getD sh 0 + wt * maxLrTrans.getD sh 0) prec
 
-      let peanoF := dyadicHi (forcePrefac * maxPeanoComb) prec
-      let lrF := dyadicHi (forcePrefac * maxLrComb) prec
-      let hornerF := dyadicHi (forcePrefac * maxHornerComb) prec
+      let peanoF := dyadicHi (forcePrefac * sumP) prec
+      let lrF := dyadicHi (forcePrefac * sumL) prec
+      let hornerF := dyadicHi (forcePrefac * sumH) prec
       let totF := dyadicHi (peanoF + lrF + hornerF) prec
       let lrDerReport : ℚ :=
-        match fastResOut with
-        | some _ => globalMaxSmoothLrDer
+        match curResSpec with
+        | some _ => strideMaxSmoothLrDer
         | none => lrDerCh
 
       out := out.push {
@@ -727,8 +885,8 @@ def certifyDPA4CStridesDyadic (spec : DPA4CCertSpecRat) : Array DPA4CStrideCertR
         peanoForceBound := peanoF
         lowRankForceBound := lrF
         hornerFp32ForceBound := hornerF
-        maxChannelM6 := globalMaxM6
-        maxChannelM1 := globalMaxM1
+        maxChannelM6 := strideMaxM6
+        maxChannelM1 := strideMaxM1
         lowRankChannelDerivBound := lrDerReport
       }
     return out
