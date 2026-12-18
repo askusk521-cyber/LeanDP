@@ -14,7 +14,7 @@
      - *SMT (`Z3`/`dReal`)*：擅长有界/无量词约束，不擅长高阶组合光滑性（`ContDiffOn`）与 6 阶 ODE 喷流组合；`dReal` 存在较大 C++ 求解器 TCB。
      - *Coq/Rocq (`Flocq`/`Gappa`/`VCFloat2`/`Coq.Interval`), `Isabelle/HOL`, `F\*`*：Coq/Rocq 在**比特级 IEEE-754 浮点验证**上更为成熟（需坦承 Lean 4 目前较弱）；Lean 4 的优势在于 `Mathlib4` 统一的实分析/多变量微积分 + `LeanCert` 二进区间 + 同语言编译可执行检查器。
      - *`mpmath` / `IntervalArithmetic.jl` / `SymPy`*：适合快速原型，但本身未经内核验证，也无法与 $C^k$/对称性/球堆积定理组合。
-   - 在 **Limitations & TCB** 中诚实说明：32 条内核定理 vs 3 条尚未端到端证明的可执行 `def`（`CERT-11`/`CERT-17`/`EXE-01`）、Lean 模型与上游 Python/C++/CUDA 之间的语义鸿沟、编译器/运行时 TCB、`se_e2_a` 与 `DPA-4c` 认证界的宽松度、认证运行耗时，以及 4 个上游 PR 尚未合并的现状。
+   - 在 **Limitations & TCB** 中诚实说明：49 条内核定理（32 条基准索引 + 15 条 `SplinePerturbation.lean` 新增固定配套 + 2 条未固定配套）vs 3 条尚未端到端证明的可执行 `def`（`CERT-11`/`CERT-17`/`EXE-01`）、Lean 模型与上游 Python/C++/CUDA 之间的语义鸿沟、编译器/运行时 TCB、`se_e2_a` 与 `DPA-4c` 认证界的宽松度、认证运行耗时，以及 4 个上游 PR 尚未合并的现状。
 
 ## 二、六图叙事弧线（所有数值严格来自再生 `manifests/*.json`）
 

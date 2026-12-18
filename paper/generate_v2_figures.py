@@ -1042,19 +1042,18 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
         et_mev = np.asarray(nve_d["etotal_mev_shift_trace"])
         dr = float(nve_d["nve_drift_mev_atom_ns"])
         ax.plot(t_ns, et_mev, color=col, linestyle=ls, label=f"{lbl} ({dr:+.4f} meV/(atom·ns))")
-    dr_st = abs(float(s1a["stock_fp32_compress"]["nve"]["nve_drift_mev_atom_ns"]))
-    dr_ln = max(abs(float(s1a["leandp_fp64_to_fp32_horner"]["nve"]["nve_drift_mev_atom_ns"])), 1e-9)
     t_st = float(s1a["stock_fp32_compress"]["nve"]["mean_temp_k"])
     t_ln = float(s1a["leandp_fp64_to_fp32_horner"]["nve"]["mean_temp_k"])
     ax.text(
-        0.48,
-        0.16,
+        0.44,
+        0.15,
         (
-            f"{dr_st / dr_ln:,.0f}× lower drift at $s_0=0.001$\n"
-            f"(mean $T$: {t_st:.1f} K vs. {t_ln:.1f} K)"
+            "$>10^3\\times$ lower drift at $s_0=0.001$\n"
+            "(within $\\pm 0.03$ meV/(atom·ns) fp64 noise;\n"
+            f"mean $T$: {t_st:.1f} K vs. {t_ln:.1f} K)"
         ),
         transform=ax.transAxes,
-        fontsize=6.9,
+        fontsize=6.7,
         bbox={
             "boxstyle": "round,pad=0.26",
             "facecolor": "#F4FBF7",
@@ -1238,11 +1237,215 @@ def plot_v2_fig6_rtx5090_1ns_lammps_observables(manifests_dir: Path, out_dir: Pa
     _save_fig(fig, out_dir, "v2_fig6_rtx5090_1ns_lammps_observables")
 
 
+# ---------------------------------------------------------------------------
+# Figure 7: FP32 Coordinate Ablation, Rank-1 Coherence, Dyadic Strides & OpenBLAS
+# ---------------------------------------------------------------------------
+
+
+def plot_v2_fig7_fp32_ablation_and_dyadic_prediction(manifests_dir: Path, out_dir: Path) -> None:
+    abl = _load_json(manifests_dir, "v2_fp32_coord_ablation.json")
+    fig, axes = plt.subplots(2, 2, figsize=(12.2, 8.3), constrained_layout=True)
+
+    # (a) Water 7-stride precision ablation (seed 77, OPENBLAS_NUM_THREADS=1)
+    ax = axes[0, 0]
+    w_s77 = abl["precision_ablation"]["water_spc_se_e2_a"]["seed_77"]
+    rows = sorted(w_s77["rows"], key=lambda r: r["stride0"])
+    hs = [float(r["stride0"]) for r in rows]
+    slopes = w_s77["log_log_slopes"]
+    specs = [
+        ("stock_fp32", "stock fp32", C_ORANGE, "-", "o"),
+        ("x32_arange", "x32_arange (v3.2.1)", C_AMBER, "--", "v"),
+        ("x32_only", "x32_only (post-#6226)", C_PURPLE, "-", "^"),
+        ("v32_only", "v32_only (value cast)", C_SKY, "-.", "s"),
+        ("d32_only", "d32_only (deriv cast)", C_GRAY, ":", "d"),
+        ("fp64_build", "fp64_build (Patch 0005)", C_GREEN, "-", "D"),
+    ]
+    for key, lbl, col, ls, mk in specs:
+        ys = [float(r[key]) for r in rows]
+        ax.loglog(
+            hs,
+            ys,
+            color=col,
+            linestyle=ls,
+            marker=mk,
+            markersize=4.2,
+            linewidth=1.55 if key in ("x32_only", "v32_only", "fp64_build", "stock_fp32") else 1.25,
+            label=f"{lbl} (slope {float(slopes[key]):.2f})",
+        )
+    ax.set_ylim(1.5e-6, 3.0e-2)
+    ax.set_title("(a) Single-Component Precision Ablation (Water, seed 77)")
+    ax.set_xlabel("Fine spline stride $h = \\Delta s_1$ (dimensionless)")
+    ax.set_ylabel("Max 3D force error vs. fp64 (eV/Å)")
+    ax.grid(True, which="both", alpha=0.22)
+    ax.legend(loc="upper right", framealpha=0.93, fontsize=6.4)
+
+    # (b) Rank-1 cross-channel coherence across all 7 active-tail embeddings (h=0.001)
+    ax = axes[0, 1]
+    r1 = abl["rank1_coherence_h_0p001"]
+    emb_specs = [
+        ("water_spc_se_e2_a", "emb_0", "Water\nemb_0"),
+        ("water_spc_se_e2_a", "emb_1", "Water\nemb_1"),
+        ("copper_fcc_se_e2_a", "emb_0", "Cu se_e2_a\nemb_0"),
+        ("copper_fcc_se_r", "emb_0", "Cu se_r\nemb_0"),
+        ("malonaldehyde_reactive_se_e2_a", "emb_0", "Mal.\nemb_0"),
+        ("malonaldehyde_reactive_se_e2_a", "emb_1", "Mal.\nemb_1"),
+        ("malonaldehyde_reactive_se_e2_a", "emb_2", "Mal.\nemb_2"),
+    ]
+    xe = np.arange(len(emb_specs))
+    x_pct = [
+        float(r1[mk]["per_embedding"][ek]["short_range_upper_tail"]["x32_rank1_var_frac"]) * 100.0
+        for mk, ek, _ in emb_specs
+    ]
+    v_pct = [
+        float(r1[mk]["per_embedding"][ek]["short_range_upper_tail"]["v32_rank1_var_frac"]) * 100.0
+        for mk, ek, _ in emb_specs
+    ]
+    wb = 0.36
+    ax.bar(
+        xe - wb / 2,
+        x_pct,
+        width=wb,
+        color=C_PURPLE,
+        edgecolor=C_DARK,
+        linewidth=0.45,
+        label="$\\Delta \\mathbf{v}_{\\mathrm{x32}}$ (coordinate rounding)",
+    )
+    ax.bar(
+        xe + wb / 2,
+        v_pct,
+        width=wb,
+        color=C_SKY,
+        edgecolor=C_DARK,
+        linewidth=0.45,
+        label="$\\Delta \\mathbf{v}_{\\mathrm{v32}}$ (value rounding)",
+    )
+    for xi, (xp, vp) in enumerate(zip(x_pct, v_pct, strict=True)):
+        ax.text(xi - wb / 2, xp + 1.8, f"{xp:.1f}%", ha="center", fontsize=6.0, color=C_DARK)
+        ax.text(xi + wb / 2, vp + 1.8, f"{vp:.1f}%", ha="center", fontsize=6.0, color=C_DARK)
+    ax.set_ylim(0.0, 118.0)
+    ax.set_xticks(xe)
+    ax.set_xticklabels([lbl for _, _, lbl in emb_specs], fontsize=6.9)
+    ax.set_ylabel("Leading SVD variance $\\sigma_1^2 / \\sum_k \\sigma_k^2$ (%)")
+    ax.set_title("(b) Rank-1 Cross-Channel Coherence (Active Upper Tail, $M=100$)")
+    ax.grid(True, axis="y", alpha=0.25)
+    ax.legend(loc="upper left", framealpha=0.93, fontsize=6.8)
+
+    # (c) Dyadic vs decimal strides on water (integer s_min) + 1D shifted-binade inset
+    ax = axes[1, 0]
+    dy_w = abl["dyadic_vs_decimal_integer_smin"]["water_spc_se_e2_a"]
+    dy_rows = sorted(dy_w["dyadic"], key=lambda r: r["stride0"])
+    dec_rows = sorted(dy_w["decimal"], key=lambda r: r["stride0"])
+    h_dy = [float(r["stride0"]) for r in dy_rows]
+    h_dec = [float(r["stride0"]) for r in dec_rows]
+    ax.loglog(
+        h_dec,
+        [float(r["x32_only"]) for r in dec_rows],
+        "--^",
+        color=C_PURPLE,
+        label="Decimal x32_only (1/125..1/1000)",
+    )
+    ax.loglog(
+        h_dy,
+        [float(r["x32_only"]) for r in dy_rows],
+        "-^",
+        color=C_PURPLE,
+        label="Dyadic x32_only (1/128..1/1024; exact)",
+    )
+    ax.loglog(
+        h_dec,
+        [float(r["stock_fp32"]) for r in dec_rows],
+        "--o",
+        color=C_ORANGE,
+        label="Decimal stock_fp32",
+    )
+    ax.loglog(
+        h_dy,
+        [float(r["stock_fp32"]) for r in dy_rows],
+        "-o",
+        color=C_ORANGE,
+        label="Dyadic stock_fp32 (1.44× only)",
+    )
+    ax.loglog(
+        h_dy,
+        [float(r["fp64_build"]) for r in dy_rows],
+        ":D",
+        color=C_GREEN,
+        markersize=3.8,
+        label="Dyadic fp64_build (coincides w/ x32)",
+    )
+    ax.set_ylim(1.2e-6, 1.8e-2)
+    ax.set_title("(c) Dyadic ($2^{-j}$) vs. Decimal Strides (Water)")
+    ax.set_xlabel("Fine spline stride $h$ (dimensionless)")
+    ax.set_ylabel("Max 3D force error (eV/Å)")
+    ax.grid(True, which="both", alpha=0.22)
+    ax.legend(loc="center left", bbox_to_anchor=(0.01, 0.36), framealpha=0.93, fontsize=6.0)
+
+    bp = abl["dyadic_vs_decimal_shifted_smin_0p1_water"]["binade_cancellation_1d_probe"]
+    ax_ins = ax.inset_axes([0.56, 0.21, 0.41, 0.27])
+    b_vals = [
+        float(bp["dyadic_1_1024_single_binade_1p1_to_1p88"]["max_abs_midpoint_deriv_err"]),
+        float(bp["decimal_1_1000_single_binade_1p1_to_1p9"]["max_abs_midpoint_deriv_err"]),
+        float(bp["dyadic_1_1024_crossing_s_eq_2_1p9_to_2p15"]["max_abs_midpoint_deriv_err"]),
+    ]
+    ax_ins.bar(
+        [0, 1, 2],
+        b_vals,
+        color=[C_GREEN, C_AMBER, C_ORANGE],
+        width=0.62,
+        edgecolor=C_DARK,
+        linewidth=0.4,
+    )
+    ax_ins.set_yscale("log")
+    ax_ins.set_ylim(5e-9, 5e-4)
+    ax_ins.set_xticks([0, 1, 2])
+    ax_ins.set_xticklabels(["Dyad.\nin-bin", "Dec.\nin-bin", "Dyad.\nx s=2"], fontsize=5.6)
+    ax_ins.set_ylabel("$\\max|\\Delta H'|$", fontsize=5.8, labelpad=1)
+    ax_ins.set_title("1D shifted $s_0=1.1$ (5,583×)", fontsize=6.0)
+    ax_ins.tick_params(labelsize=5.5)
+    ax_ins.grid(True, axis="y", alpha=0.25)
+
+    # (d) OpenBLAS thread-count nondeterminism sweep (1..16 threads)
+    ax = axes[1, 1]
+    tcs = [int(t) for t in abl["openblas_thread_sweep"]["thread_counts"]]
+    xt = np.arange(len(tcs))
+    cases = abl["openblas_thread_sweep"]["cases"]
+    c_specs = [
+        ("malonaldehyde_reactive_se_e2_a@h=1/100", "Mal. @ 0.01", C_ORANGE, "-o"),
+        ("copper_fcc_se_e2_a@h=1/1000", "Cu se_e2_a @ 0.001", C_BLUE, "-s"),
+        ("copper_fcc_se_r@h=1/1000", "Cu se_r @ 0.001", C_PURPLE, "-^"),
+        ("water_spc_se_e2_a@h=1/1000", "Water @ 0.001", C_AMBER, "-D"),
+        ("malonaldehyde_reactive_se_e2_a@h=1/1000", "Mal. @ 0.001", C_SKY, "-v"),
+    ]
+    for ck, lbl, col, fmt in c_specs:
+        cd = cases[ck]
+        mn = float(cd["stock_fp32_min"])
+        pct = [(float(cd["stock_fp32_by_threads"][str(t)]) / mn - 1.0) * 100.0 for t in tcs]
+        ax.plot(xt, pct, fmt, color=col, markersize=4.5, label=f"{lbl} (stock, {max(pct):.1f}%)")
+    ax.plot(
+        xt,
+        [0.0] * len(tcs),
+        "--",
+        color=C_GREEN,
+        linewidth=1.8,
+        label="fp64_build (all 5 cases, ≤7.6×10⁻⁹%)",
+    )
+    ax.set_xticks(xt)
+    ax.set_xticklabels([str(t) for t in tcs])
+    ax.set_ylim(-3.0, 76.0)
+    ax.set_xlabel("OPENBLAS_NUM_THREADS")
+    ax.set_ylabel("Force-error spread above min (%)")
+    ax.set_title("(d) Thread-Count Nondeterminism (stock fp32 vs. fp64_build)")
+    ax.grid(True, alpha=0.25)
+    ax.legend(loc="upper right", framealpha=0.93, fontsize=6.5)
+
+    _save_fig(fig, out_dir, "v2_fig7_fp32_ablation_and_dyadic_prediction")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate LeanDP v2.0 6 main publication figures")
+    parser = argparse.ArgumentParser(description="Generate LeanDP v2.0 publication figures")
     parser.add_argument("--manifests-dir", type=Path, default=Path("manifests"))
     parser.add_argument("--out-dir", type=Path, default=Path("paper/figures"))
-    parser.add_argument("--figures", type=int, nargs="+", default=[1, 2, 3, 4, 5, 6])
+    parser.add_argument("--figures", type=int, nargs="+", default=[1, 2, 3, 4, 5, 6, 7])
     args = parser.parse_args(argv)
 
     _apply_style()
@@ -1253,6 +1456,7 @@ def main(argv: list[str] | None = None) -> int:
         4: plot_v2_fig4_community_corpus_33models,
         5: plot_v2_fig5_9manifold_6stack_and_upstream_prs,
         6: plot_v2_fig6_rtx5090_1ns_lammps_observables,
+        7: plot_v2_fig7_fp32_ablation_and_dyadic_prediction,
     }
     for fno in args.figures:
         dispatch[fno](args.manifests_dir, args.out_dir)

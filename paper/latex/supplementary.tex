@@ -17,8 +17,9 @@
 \renewcommand{\theequation}{S\arabic{equation}}
 
 \title{\textbf{Supplementary Information for:\\
-Formalizing Mathematical Contracts and Approximation Envelopes for
-Machine-Learning Interatomic Potentials}}
+Why Finer Single-Precision Spline Grids Degrade Forces\\
+in Deep Potential Models: Machine-Checked Error Bounds\\
+and Formal Contracts}}
 \author{LeanDP Contributors\\
 \small Repository: \url{https://github.com/askusk521-cyber/LeanDP}}
 \date{}
@@ -62,7 +63,7 @@ auto-generated \texttt{ctorIdx.\_impl}).
 \toprule
 \textbf{Component} & \textbf{In TCB?} & \textbf{Verification Status \& Audit Mechanism} \\
 \midrule
-Lean 4.36.0 kernel \& \texttt{leanchecker} & \textbf{Yes} & Checks all 32 pinned + 2 companion theorems (0 \texttt{sorry}, 3 foundational axioms only); sequential per-leaf \texttt{.olean} replay. \\
+Lean 4.36.0 kernel \& \texttt{leanchecker} & \textbf{Yes} & Checks all 49 theorems (32 indexed + 15 newly pinned + 2 unpinned companions; 14{,}127 LOC across 24 files; 0 \texttt{sorry}, 3 foundational axioms only); sequential per-leaf \texttt{.olean} replay. \\
 \texttt{Mathlib4} (\texttt{v4.36.0}) \& \texttt{LeanCert} (\texttt{fe6aa490}) & \textbf{Yes} & Pinned by immutable Git tag / 40-char SHA in \texttt{lakefile.toml}; provides real analysis and outward-rounded \texttt{IntervalDyadic}. \\
 Lean~4 compiler, C compiler \& GMP runtime & \textbf{Yes} & Compiles \texttt{Main.lean} to \texttt{.lake/build/bin/leandp-cert}; not formally verified (unlike CompCert). \\
 Semantic gap (Lean models $\leftrightarrow$ \texttt{deepmd-kit}) & \textbf{Unverified} & Lean specifications are hand-transcribed from Python/C++/CUDA; mitigated empirically via 9-manifold $\times$ 6-stack differential testing. \\
@@ -77,16 +78,20 @@ Python diagnostic mirror, \texttt{fp32} heuristic bound, LAMMPS \& plotting scri
 \FloatBarrier
 \section{Complete Formal-to-Upstream Traceability Matrix}
 
-Table~\ref{tab:traceability} lists all 35 declarations compile-time pinned in
-\texttt{Tests/ReferenceCheck.lean}: 32 kernel-checked \texttt{theorem}/\texttt{lemma}
-entries and 3 executable \texttt{def} entries (\texttt{CERT-11}, \texttt{CERT-17},
-\texttt{EXE-01}).
-Two additional compiled companion theorems---not pinned in the 35-row table---are
+Table~\ref{tab:traceability} lists the 35 baseline declarations compile-time pinned
+in \texttt{Tests/ReferenceCheck.lean}: 32 kernel-checked
+\texttt{theorem}/\texttt{lemma} entries and 3 executable \texttt{def} entries
+(\texttt{CERT-11}, \texttt{CERT-17}, \texttt{EXE-01}).
+Additional compiled companion theorems---including
 \texttt{LeanDP.Spec.\allowbreak ExtReal.\allowbreak safeForVectorNormPullback\_\allowbreak of\_ne\_zero}
-(\texttt{Spec/Basic.lean}, exact pullback for $\mathbf{v} \neq \mathbf{0}$) and
+(\texttt{Spec/Basic.lean}, exact pullback for $\mathbf{v} \neq \mathbf{0}$),
 \texttt{LeanDP.Cert.\allowbreak tabulateUpperExtrap\_\allowbreak not\_\allowbreak contDiff\_two}
 (\texttt{Cert/Spline.lean}, $\neg \mathrm{ContDiff}\ \mathbb{R}\ 2$ when
-$G''(s_{\max}) \neq 0$).
+$G''(s_{\max}) \neq 0$), and the \texttt{SplinePerturbation.lean}
+difference-cancellation, coordinate-rounding, midpoint-joint, and multi-channel
+coherence theorems in Section~S4.2 (all \texttt{\#check}-pinned in
+\texttt{Tests/\allowbreak ReferenceCheck.lean} and axiom-audited)---are listed
+in \texttt{docs/REFERENCES.md}.
 
 \begin{scriptsize}
 \setlength{\tabcolsep}{3.2pt}
@@ -133,7 +138,7 @@ scope.}\label{tab:traceability}\\
 \texttt{CERT-10} & thm & \texttt{Cert/EnvMatBounds.lean} & \texttt{subintervalEnvBoundsDyadic\_sound} & \texttt{EnvMat.call} dyadic enclosure \\
 \texttt{CERT-12} & thm & \texttt{Cert/LogisticSwiGLUJet.lean} & \texttt{swigluJet6\_mem\_dyadic} & \texttt{SwiGLUMLP} (\texttt{sigmoid}/\texttt{SiLU}/\texttt{SwiGLU}) \\
 \texttt{CERT-13} & thm & \texttt{Cert/SiluRBFJet.lean} & \texttt{mem\_besselRBFJet6TightDyadic} & \texttt{RadialBasis} ($\sin(\omega r)/r$ 6-jet) \\
-\texttt{CERT-14} & thm & \texttt{Cert/SplinePerturbation.lean} & \texttt{quinticHermite\_\allowbreak twoEndpoint\_\allowbreak deriv\_\allowbreak perturbation\_\allowbreak sharp} & Sharp $15/4, 1, \sqrt{3}/18$ + attainability \\
+\texttt{CERT-14} & thm & \texttt{Cert/SplinePerturbation.lean} & \texttt{quinticHermite\_\allowbreak twoEndpoint\_\allowbreak deriv\_\allowbreak perturbation\_\allowbreak sharp} & Componentwise sharp $15/4, 1, \sqrt{3}/18$ (attained separately) \\
 \texttt{CERT-15} & thm & \texttt{Cert/DPA4CSpline.lean} & \texttt{quinticHermite\_\allowbreak smoothSubspace\_\allowbreak channel\_\allowbreak bounds} & Smooth subspace residual split \\
 \texttt{CERT-16} & thm & \texttt{Cert/SplinePerturbation.lean} & \texttt{quinticHornerFp64ToFp32\_\allowbreak error\_\allowbreak bounds} & Real Horner triangle inequality \\
 \texttt{CERT-18} & thm & \texttt{Cert/SplinePerturbation.lean} & \texttt{quinticHermite\_\allowbreak twoEndpoint\_\allowbreak value\_\allowbreak perturbation\_\allowbreak sharp} & Sharp $1, 5/16, 1/32$ + attainability \\
@@ -157,7 +162,7 @@ giving $\|g_c' - \mathcal{I}_5[\hat{g}_c]'\|_\infty \le
 \tfrac{\sqrt{5}}{30000} h^5 \|g_c^{(6)}\|_\infty + \|e_c'\|_\infty +
 \tfrac{\sqrt{5}}{30000} h^5 \|e_c^{(6)}\|_\infty$ without a $1/h$ term.
 Note the difference in reported table reductions across artifacts:
-\texttt{main.tex} Fig.~3d plots the cache-optimal stride $h^*$ from
+\texttt{main.tex} Fig.~5d plots the cache-optimal stride $h^*$ from
 \texttt{v2\_dpa4c\_cert\_and\_lowrank.json} (\texttt{Neo} \MetricDPAFourCNeoOptCacheRed{}
 at $h^* = \MetricDPAFourCNeoOptH\ \Ang$, \texttt{Air} \MetricDPAFourCAirCacheRed{}
 at $h^* = \MetricDPAFourCAirOptH\ \Ang$, \texttt{Plus} \MetricDPAFourCMaxCacheRed{}
@@ -188,28 +193,99 @@ By comparison, full-rank \texttt{float32} at the same strides achieves
 \MetricDPAFourCAirFullRankMeV{}, \MetricDPAFourCPlusFullRankMeV{}, and
 \MetricDPAFourCNeoFullRankMeV{}\ $\mathrm{meV/\Ang}$.
 
-\subsection{Offline \texttt{float64}-to-\texttt{float32} Horner Tabulation}
-In stock \texttt{BaseTabulate.\_build\_lower}, casting $(v_k, d_k, d_{2,k})$ to
+\subsection{Offline \texttt{float64}-to-\texttt{float32} Horner Tabulation and Companion Theorems}
+In stock \texttt{BaseTabulate.\_build\_lower}, quantizing knot coordinates
+(\texttt{xx}) and values/derivatives $(v_k, d_k, d_{2,k})$ to
 \texttt{float32} prior to forming $a_3 \propto h^{-3}$, $a_4 \propto h^{-4}$,
-$a_5 \propto h^{-5}$ produces the sharp $\tfrac{15}{4}\delta_0/h$ derivative error
-(\texttt{CERT-14}), which is up to \MetricFpThirtyTwoWaterFinestStockMeV{}\
-$\mathrm{meV/\Ang}$ on frozen water at $\Delta s_1 = 0.0005$ and
-\MetricScanWaterStockErrMeV{}\ $\mathrm{meV/\Ang}$ on SCAN water at $s_0 = 0.001$.
-Computing $[a_0,\dots,a_5]$ offline in \texttt{float64} and casting only finished
-coefficients to \texttt{float32} yields
+$a_5 \propto h^{-5}$ produces the componentwise-sharp $\tfrac{15}{4}\delta_0/h$
+derivative error (\texttt{CERT-14}, with its three terms attained separately at
+$\Delta x = h/2$, $0$, and $(3-\sqrt{3})h/6$), which is up to
+\MetricFpThirtyTwoWaterFinestStockMeV{}\ $\mathrm{meV/\Ang}$ on frozen water at
+$\Delta s_1 = 0.0005$ and \MetricScanWaterStockErrMeV{}\ $\mathrm{meV/\Ang}$ on
+SCAN water at $s_0 = 0.001$.
+Computing \texttt{xx} and $[a_0,\dots,a_5]$ offline in \texttt{float64} and
+casting only finished coefficients to \texttt{float32} yields
 \MetricFpThirtyTwoDefMinGain{}--\MetricFpThirtyTwoDefMaxGain{} gain at default
 $\Delta s_1 = 0.01$, \MetricFpThirtyTwoOptMinGain{}--\MetricFpThirtyTwoOptMaxGain{}
-optimal-vs-optimal, up to \MetricFpThirtyTwoMaxGain{} at $\Delta s_1 = 0.0005$, and
-\MetricTSStockDev{} $\to$ \MetricTSLeanDev{}\ $\mathrm{cm^{-1}}$ (\MetricTSGain{})
-on malonaldehyde TS normal modes at $\Delta s_1 = 0.002$.
+optimal-vs-optimal, up to \MetricFpThirtyTwoMaxGain{} at $\Delta s_1 = 0.0005$,
+and reduces maximum unprojected normal-mode frequency deviation from
+\MetricTSStockDev{} $\to$ \MetricTSLeanDev{}\ $\mathrm{cm^{-1}}$
+(\MetricTSGain{}; $45.03 \to 0.2072\ \mathrm{cm^{-1}}$ in
+\texttt{v2\_fp32\_\allowbreak coord\_\allowbreak ablation.json}) at
+$\Delta s_1 = 0.002$ and $\delta_{\mathrm{FD}} = 10^{-4}\ \Ang$ (and
+$13.26 \to 0.024\ \mathrm{cm^{-1}}$ at $\delta_{\mathrm{FD}} = 10^{-3}\ \Ang$)
+on the non-stationary 9-atom malonaldehyde fixed-geometry curvature Hessian
+(max residual force $0.03595\ \mathrm{eV/\Ang}$; translation--rotation-projected
+imaginary modes $-1830.45$ and $-66.97\ \mathrm{cm^{-1}}$ at
+$\delta_{\mathrm{FD}} = 10^{-4}\ \Ang$, and $-1830.45$ and
+$-66.95\ \mathrm{cm^{-1}}$ at $\delta_{\mathrm{FD}} = 10^{-3}\ \Ang$; not a
+converged first-order transition state).
+The 15 newly added, \texttt{\#check}-pinned and axiom-audited companion theorems in
+\texttt{LeanDP/Cert/SplinePerturbation.lean} (1{,}088 LOC, namespace \texttt{LeanDP.Cert}) are:
+\begin{enumerate}
+  \item \texttt{quinticHermite\_twoEndpoint\_deriv\_value\_diff\_eq} (\texttt{:657}): exact $\Delta H'(\tau h) = \frac{30\tau^2(1-\tau)^2}{h}(e_1 - e_0)$ for value-only perturbations.
+  \item \texttt{quinticHermite\_twoEndpoint\_deriv\_perturbation\_diff\_le} (\texttt{:668}): refined \texttt{CERT-14} keeping $\frac{15}{8h}|(v_1 - v_1') - (v_0 - v_0')|$.
+  \item \texttt{quinticHermite\_twoEndpoint\_deriv\_value\_diff\_le} (\texttt{:711}): $|\Delta H'| \le \frac{15}{8h}|e_1 - e_0|$ and $e_1 = e_0 \Rightarrow \Delta H' = 0$.
+  \item \texttt{mvt\_double\_difference\_le} (\texttt{:732}): double-difference MVT bound $M_1|\eta_1 - \eta_0| + M_2(x_1 - x_0)\min(|\eta_0|, |\eta_1|)$.
+  \item \texttt{quinticHermite\_fixedStep\_coordPerturbation\_deriv\_le} (\texttt{:790}): full fixed-step coordinate-rounding plus evaluation-rounding bound.
+  \item \texttt{quinticHermite\_fixedStep\_uniformShift\_deriv\_le} (\texttt{:871}): $\eta_1 = \eta_0 = \eta$ cancels $1/h$ identically, leaving $\frac{23}{8}|\eta| M_2 + \delta_1 + \frac{\sqrt{3}}{18}h(M_3|\eta| + \delta_2)$.
+  \item \texttt{quinticHermite\_fixedStep\_alternatingShift\_attained} (\texttt{:897}): $\eta_0 = -\eta, \eta_1 = \eta$ on $g_0 + g_1 x$ attains $\frac{15}{4}|g_1||\eta|/h$ at $h/2$.
+  \item \texttt{quinticHermite\_variableStep\_linear\_exact} (\texttt{:915}): $\tilde{h} = h + \eta_1 - \eta_0 \neq 0$ gives exact derivative $g_1$ everywhere.
+  \item \texttt{quinticHermite\_variableStep\_quadratic\_shifted\_exact} (\texttt{:925}): on $a x^2 + b x + c_0$, exact at shifted $\tau h - \eta_0$ and residual $2 a \eta_0$ at unshifted $\tau h$.
+  \item \texttt{quinticHermite\_midpoint\_joint\_deriv\_le} (\texttt{:938}): exact midpoint bound $\frac{15}{4}(\delta_0/h) + \frac{7}{8}\delta_1 + \frac{1}{16}h\delta_2$.
+  \item \texttt{quinticHermite\_midpoint\_joint\_deriv\_attained} (\texttt{:975}): simultaneous attainment of item~10 (main-text Eq.~(2)) at $h/2$ via $(-\delta_0, -\delta_1, -\delta_2)$ and $(\delta_0, -\delta_1, \delta_2)$.
+  \item \texttt{quinticHermite\_deriv\_envelope\_strict\_lt\_sum} (\texttt{:987}): strict inequality of the weighted cardinal envelope against Eq.~(1) whenever $\delta_0 > 0 \land (\delta_1 > 0 \lor \delta_2 > 0)$.
+  \item \texttt{quinticHermite\_multichannel\_value\_diff\_contract} (\texttt{:1033}): $\sum_c w_c \Delta H'_c = \frac{30\tau^2(1-\tau)^2}{h}\sum_c w_c (e_{1,c} - e_{0,c})$.
+  \item \texttt{quinticHermite\_multichannel\_coherent\_split} (\texttt{:1048}): splits $e_{1,c} - e_{0,c} = g_c \Delta\eta + r_c$ into rank-1 coherent plus residual terms.
+  \item \texttt{quinticHermite\_multichannel\_coherent\_aligned\_attained} (\texttt{:1068}): for $\mathbf{w} = \mathbf{g}$, $\mathbf{r} = \mathbf{0}$, attains $\frac{15}{8h}|\Delta\eta|\sum_c g_c^2$ at $h/2$.
+\end{enumerate}
+
+\subsection{\texttt{DPA-4} Weightless Cascaded \texttt{RMSNorm} 1D Toy Dimer}
+\texttt{SPEC-14} establishes a boundary-layer scaling trichotomy for an
+idealized, weightless back-to-back \texttt{RMSNorm} cascade ($\gamma = 1$, no
+linear weights, activations, or residual connections) along a unit-RMS ray,
+evaluated at the characteristic point $u_\varepsilon$ (Fig.~\ref{fig:si_smoothness}a,b).
+On a synthetic 320-step 1D toy dimer oscillating across $r_c = 6.0\ \Ang$ in a
+harmonic trap ($k = 2.0$, $r_{\mathrm{eq}} = 6.0\ \Ang$, $\Delta t = 0.015$,
+2--3 crossings, random weights; Fig.~\ref{fig:si_smoothness}c,d),
+\texttt{DPA-4 v1.0} (\texttt{edge\_norm=True}) exhibits $25.6\ \mathrm{meV}$
+($H=2$) and $0.98\ \mathrm{meV}$ ($H=1$) drift, versus
+$2.21 \times 10^{-3}\ \mathrm{meV}$ for \texttt{DPA-4c}
+(\MetricDPAFourNVESuppress{} and \MetricDPAFourNVESuppressHOne{} lower).
+Notably, \texttt{DPA-4 v1.5} (with \texttt{edge\_norm=True} or \texttt{False})
+already reaches the same $2.20 \times 10^{-3}\ \mathrm{meV}$ harmonic-trap
+Velocity--Verlet floor, confirming that this reduction is not unique to
+\texttt{DPA-4c} and was measured on a toy 1D dimer rather than production MD.
+
+\begin{figure}[htbp!]
+  \centering
+  \includegraphics[width=0.98\textwidth]{../figures/v2_fig2_smoothness_and_dpa4_rmsnorm.pdf}
+  \caption{Cutoff envelope regularity ($C^2 \setminus C^3 \to C^3 \setminus C^4$,
+  exact $E_5'''(u) = -1680\,u^2(1-u)(2 - 8u + 7u^2)$) and weightless cascaded
+  \texttt{RMSNorm} scaling (\texttt{SPEC-14}) on a synthetic 320-step 1D toy
+  dimer with random weights.}\label{fig:si_smoothness}
+\end{figure}
 
 \section{\MetricCorpusTotal-Checkpoint Cross-Generational Audit}
 
-Table~\ref{tab:corpus33} lists all \MetricCorpusTotal{} audited checkpoints
+Figure~\ref{fig:si_corpus} and Table~\ref{tab:corpus33} summarize all
+\MetricCorpusTotal{} audited checkpoints
 (\MetricCorpusExternal{} external, \MetricCorpusFixture{} \texttt{deepmd-kit}
 fixtures, \MetricCorpusToy{} authors' frozen analytical-toy \texttt{.dp} models).
+Note that all 8/8 external models with evaluated \texttt{fp32} Horner gain are
+already-compressed checkpoints (\texttt{already\_compressed\_in\_checkpoint=True},
+median gain \MetricAblExtFpMedGain{}, range
+\MetricCorpusExtMinFpGain{}--\MetricCorpusExtMaxFpGain{}).
 Full 64-character SHA-256 digests and provenance URLs are archived in
 \texttt{manifests/\allowbreak community\_\allowbreak corpus\_\allowbreak audit.json}.
+
+\begin{figure}[htbp!]
+  \centering
+  \includegraphics[width=0.98\textwidth]{../figures/v2_fig4_community_corpus_33models.pdf}
+  \caption{33-checkpoint cross-generational audit separating external community
+  models ($N = 26$), \texttt{deepmd-kit} fixtures ($N = 3$), and authors' frozen
+  analytical-toy \texttt{.dp} models ($N = 4$).}\label{fig:si_corpus}
+\end{figure}
 \input{corpus_table_si.tex}
 
 \section{Upstream PRs, Per-Model Tightness, and Excluded Runs}
@@ -230,7 +306,7 @@ archived in \texttt{upstream\_patches/}.}\label{tab:upstream}
 \textbf{ID} & \textbf{Status} & \textbf{Origin} & \textbf{Scope \& Notes} \\
 \midrule
 \texttt{UPSTREAM-01} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6226}{PR \#6226} (open, approved) & \texttt{CERT-01}, \texttt{02} & \texttt{se\_e3} \texttt{start\_index} off-by-one, \texttt{float32} \texttt{arange} drift, non-divisible stride truncation, zero-coarse-row tail bounds (touches C++/CUDA). \\
-\texttt{UPSTREAM-02} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6227}{PR \#6227} (open, approved) & \texttt{CERT-04}, \texttt{11} & Propagates \texttt{NativeLayer.idt} 0/1/2-order derivatives in \texttt{DPTabulate}, lifting the \texttt{resnet\_dt=True} ban (\MetricResnetDtStockErr{} $\to$ \MetricResnetDtLeanErr{}\ $\mathrm{eV/\Ang}$ MWE). \\
+\texttt{UPSTREAM-02} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6227}{PR \#6227} (open, approved; awaiting re-review) & \texttt{CERT-04}, \texttt{11} & Propagates \texttt{NativeLayer.idt} 0/1/2-order derivatives in \texttt{DPTabulate}, lifting the \texttt{resnet\_dt=True} ban (\MetricResnetDtStockErr{} $\to$ \MetricResnetDtLeanErr{}\ $\mathrm{eV/\Ang}$ MWE); earlier requested changes addressed in \texttt{55d785f}. \\
 \texttt{UPSTREAM-03} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6254}{PR \#6254} (open) & \texttt{SPEC-03} & Non-deduced \texttt{FPTYPE} cutoff bounds in C++/CUDA \texttt{spline5\_switch} and \texttt{env\_mat} (fixes $6.30\times 10^{-9}\ \mathrm{eV/\Ang}$ cutoff drift). \\
 \texttt{UPSTREAM-04} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6255}{PR \#6255} (open) & \texttt{CERT-15} & Opt-in (\texttt{envelope\_weighted=False} default) $[r_{\min}, r_c]$ Sobolev-$H^1$ SVD with per-channel \texttt{value\_scale} and $\ell_s = 1.0\ \Ang$: \MetricDPAFourCPRActivated{}/3 @ $0.002\ \Ang$ ($r_{\min}=0.90\ \Ang$; 6/8 strides \texttt{Air}/\texttt{Plus}, 8/8 \texttt{Neo}), 3/3 @ $0.025\ \Ang$ ($r_{\min}=0.75\ \Ang$); \MetricDPAFourCPRGainMin{}--\MetricDPAFourCPRGainMax{} gain vs.\ forced stock (unscaled: 3/3, \MetricDPAFourCForceGainMin{}--\MetricDPAFourCForceGainMax{}). \\
 \texttt{UPSTREAM-05} & \texttt{Patch 0005} (local, staged) & \texttt{CERT-14}, \texttt{16}, \texttt{18} & Offline \texttt{float64} Hermite synthesis + \texttt{float32} Horner table (\MetricFpThirtyTwoDefMinGain{}--\MetricFpThirtyTwoDefMaxGain{} @ $0.01$; \MetricFpThirtyTwoOptMinGain{}--\MetricFpThirtyTwoOptMaxGain{} opt-opt; stacked on \#6226/\#6227). \\
@@ -266,6 +342,30 @@ $\mathrm{meV/(atom\cdot ns)}$, $D_{\mathrm{Li}} = \MetricLYCDiffOvf \times 10^{-
 \texttt{act1\_continuum\_gap.json} ($56 \to 36$, $2.42\times$ inflation).
 Both code paths have been fixed to rescale \texttt{gr /= nnei}, and both raw traces
 are excluded from main-text claims and figures.
+
+\section{Precision Ablation Log--Log Slopes}
+
+Table~\ref{tab:slopes} lists the ordinary least-squares log--log slopes of max
+3D force error versus dimensionless stride $h \in \{0.05, 0.025, 0.01, 0.005,
+0.002, 0.001, 0.0005\}$ for both jitter seeds (77 and 78,
+\texttt{OPENBLAS\_NUM\_THREADS=1}, \texttt{manifests/\allowbreak v2\_fp32\_\allowbreak coord\_\allowbreak ablation.json}).
+
+\begin{table}[h!]
+\centering
+\caption{OLS log--log slopes (seed~77 / seed~78) across all four frozen analytical-toy models.}\label{tab:slopes}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Model} & \texttt{stock\_fp32} & \texttt{x32\_only} & \texttt{x32\_arange} & \texttt{v32\_only} & \texttt{d32\_only} & \texttt{fp64\_build} \\
+\midrule
+\texttt{water\_spc\_se\_e2\_a} & $-0.83 / -0.91$ & $-0.94 / -1.04$ & $-0.95 / -0.97$ & $-0.91 / -0.98$ & $-0.07 / -0.04$ & $-0.07 / -0.04$ \\
+\texttt{copper\_fcc\_se\_e2\_a} & $-1.02 / -1.01$ & $-1.04 / -1.05$ & $-1.08 / -1.05$ & $-0.99 / -0.98$ & $-0.04 / -0.01$ & $-0.02 / -0.00$ \\
+\texttt{copper\_fcc\_se\_r} & $-1.02 / -1.03$ & $-1.04 / -1.06$ & $-1.09 / -1.06$ & $-0.96 / -1.03$ & $-0.03 / -0.02$ & $-0.03 / -0.01$ \\
+\texttt{malon\_reactive\_se\_e2\_a} & $-1.02 / -0.95$ & $-1.07 / -1.11$ & $-1.14 / -1.04$ & $-0.82 / -0.85$ & $-0.02 / -0.12$ & $-0.02 / -0.12$ \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \bibliographystyle{unsrt}
 \bibliography{references}

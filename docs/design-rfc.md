@@ -2,7 +2,7 @@
 
 > **目标验证底座**：`deepmodeling/deepmd-kit` `v3.2.1`（`deepmd.dpmodel`、`BaseTabulate` / `DPTabulate`、`deepmd.dpmodel.descriptor.dpa4*` / `pt_expt` 及 PyTorch `.pth` / AOTInductor `.pt2` / JAX / TensorFlow `.pb` / 原生 C++/CUDA LAMMPS 六大执行栈）  
 > **形式化与二进区间底座**：`leanprover/lean4:v4.36.0` · `Mathlib4` (`v4.36.0`) · `LeanCert` (`fe6aa4903b16e9b27209deac8a64302abd62e030`)  
-> **全量可追溯索引**：32 条内核校验 `theorem`/`lemma` 与 3 条可执行 `def`（`CERT-11`、`CERT-17`、`EXE-01`）见 [`docs/REFERENCES.md`](REFERENCES.md)（由 [`Tests/ReferenceCheck.lean`](../Tests/ReferenceCheck.lean) 与 [`Tests/AxiomAudit.lean`](../Tests/AxiomAudit.lean) 守护）
+> **全量可追溯索引**：32 条基准索引 `theorem`/`lemma`、15 条 `SplinePerturbation.lean` 新增 `#check` 固定配套定理、2 条未固定配套定理（共 49 条内核校验定理）与 3 条可执行 `def`（`CERT-11`、`CERT-17`、`EXE-01`）见 [`docs/REFERENCES.md`](REFERENCES.md)（由 [`Tests/ReferenceCheck.lean`](../Tests/ReferenceCheck.lean) 与 [`Tests/AxiomAudit.lean`](../Tests/AxiomAudit.lean) 守护）
 
 | 属性 | 内容 |
 | --- | --- |
@@ -55,7 +55,7 @@ flowchart TD
   - `Spline.lean`：两相邻五次埃尔米特段在 `sExt` 处的 $C^2$ 拼接（`CERT-01`）、非整除拼接丧失 $C^0$（`CERT-02`）、尖锐 Peano 常数 $C_0 = 1/46080$ 与 $C_1 = \sqrt{5}/30000$（`CERT-03`）；
   - `TaylorJet.lean` / `LogisticSwiGLUJet.lean` / `SiluRBFJet.lean`：基于 `LeanCert.Core.IntervalDyadic`（`prec ≤ 0`）的 `tanh`、`sigmoid`、`silu`、`swiglu`、Gaussian RBF 与 Bessel $\sin(\omega r)/r$ RBF 6 阶泰勒喷流可靠性（注：`softplus`/`gelu`/`gelu_tf`/`gelu_erf` 尚无 Lean 6-Jet 证明）；
   - `MatrixNorms.lean` / `SphericalPacking.lean` / `EnvMatBounds.lean` / `DyadicRoots.lean`：迭代 Gram 谱范数、三阶张量展开、双线性 Frobenius 界、5 阶 Delsarte 球谐 SOS 壳层容量（`13, 14, 17, 21`）、4 壳层截断 Abel 求和带号矢量合力与 `EnvMat` 区间包络；
-  - `SplinePerturbation.lean` / `DPA4CSpline.lean`：两端点量化锐界与可达性（`CERT-14`：$\frac{15}{4}\delta_0/h + \delta_1 + \frac{\sqrt{3}}{18} h \delta_2$；`CERT-18`：$\delta_0 + \frac{5}{16}h\delta_1 + \frac{1}{32}h^2\delta_2$）、实数微扰下的 Horner 三角不等式上界（`CERT-16`，非完整 IEEE-754 规格化/FMA/`dx` 舍入证明）以及光滑线性子空间投影残差分解（`CERT-15`）。
+  - `SplinePerturbation.lean` / `DPA4CSpline.lean`：两端点量化分量锐界与分别可达性（`CERT-14`：$\frac{15}{4}\delta_0/h + \delta_1 + \frac{\sqrt{3}}{18} h \delta_2$，三项分别在 $h/2$、$0$、$(3-\sqrt{3})h/6$ 达到，非同时达到；`CERT-18`：$\delta_0 + \frac{5}{16}h\delta_1 + \frac{1}{32}h^2\delta_2$）、15 条差值抵消/固定与变步长坐标舍入/中点联合锐界/多通道秩-1 相干配套定理、实数微扰下的 Horner 三角不等式上界（`CERT-16`，非完整 IEEE-754 规格化/FMA/`dx` 舍入证明）以及光滑线性子空间投影残差分解（`CERT-15`）。
 - **3 条可执行 `def` 驱动（`CERT-11`, `CERT-17`, `EXE-01`，非端到端已证定理）**：
   - `DPModelCertifier.lean`（`certifyDPModelStridesDyadic`）、`DPA4CSpline.lean`（`certifyDPA4CStridesDyadic`）与 `Main.lean`（`handleCertifyJson`）由上述叶子引理组合实现为可执行二进区间计算程序（响应标记 `soundness_tier: "executable_dyadic_from_verified_lemmas"`），**目前尚未具备把输出有理数端到端连接回 `Mathlib` 实数的完整机器证明**。
 
