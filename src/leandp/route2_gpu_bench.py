@@ -451,6 +451,7 @@ def cmd_bench_throughput(stage4_dir: Path, out_dir: Path, steps: int = 2000) -> 
                     "neigh_modify every 10 delay 0 check yes",
                     "timestep 0.0005",
                     "fix 1 all nve",
+                    "thermo_style custom step temp pe ke etotal",
                     "thermo 500",
                     "run 50",
                     f"run {steps}",
