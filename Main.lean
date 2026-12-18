@@ -171,8 +171,13 @@ instance : FromJson RawFittingLayer where
       | .ok v => fromJson? (α := String) v
     return { n_in, n_out, weight, bias, idt, resnet, activation }
 
+def allowedFittingActivations : Array String :=
+  #["none", "linear", "tanh", "sigmoid", "softplus", "silu", "gelu", "gelu_erf", "gelu_tf"]
+
 def RawFittingLayer.toFittingLayerRatChecked (raw : RawFittingLayer) :
     Except String FittingLayerRat := do
+  if !allowedFittingActivations.contains raw.activation then
+    throw s!"RawFittingLayer: unsupported/non-smooth activation '{raw.activation}' (allowed: {allowedFittingActivations.toList})"
   let w ← decodeWeightMatrix raw.weight raw.n_in raw.n_out "RawFittingLayer"
   if raw.bias.size != raw.n_out then
     throw s!"RawFittingLayer: bias length ({raw.bias.size}) != n_out ({raw.n_out})"
@@ -268,6 +273,7 @@ structure RawDPModelCertRequest where
   axis_neuron : Nat
   subdivisions : Nat := 256
   eps_mach : RawRat
+  extra_eps_mach : Array RawRat := #[]
   mixed_types_fitting : Bool := false
   embeddings : Array RawEmbeddingEntry
   fittings : Array (Array RawFittingLayer)
@@ -293,6 +299,7 @@ instance : FromJson RawDPModelCertRequest where
     let axis_neuron ← j.getObjValAs? Nat "axis_neuron"
     let subdivisions ← getOptField j "subdivisions" 256
     let eps_mach ← j.getObjValAs? RawRat "eps_mach"
+    let extra_eps_mach ← getOptField j "extra_eps_mach" (#[] : Array RawRat)
     let mixed_types_fitting ← getOptField j "mixed_types_fitting" false
     let embeddings ← j.getObjValAs? (Array RawEmbeddingEntry) "embeddings"
     let fittings ← j.getObjValAs? (Array (Array RawFittingLayer)) "fittings"
@@ -304,8 +311,8 @@ instance : FromJson RawDPModelCertRequest where
     return {
       is_se_r, rcut, rcut_smth, min_nbor_dist, davg0_min, davg0_max, dstd0_min,
       s_min_override, s_ext_override, sel, ng, axis_neuron, subdivisions, eps_mach,
-      mixed_types_fitting, embeddings, fittings, out_scales, strides, target_force_tol,
-      prec, depth
+      extra_eps_mach, mixed_types_fitting, embeddings, fittings, out_scales, strides,
+      target_force_tol, prec, depth
     }
 
 structure CertifyRequest where
@@ -377,13 +384,13 @@ instance : FromJson RawDPA4CCertRequest where
     let gaussian_coeff ← getOptField j "gaussian_coeff" ({ n := -1, d := 1 } : RawRat)
     let hidden_layers ← j.getObjValAs? (Array RawLinearNoBias) "hidden_layers"
     let output_layer ← j.getObjValAs? RawLinearNoBias "output_layer"
-    let output_scale ← getOptField j "output_scale" ({ n := 1, d := 1 } : RawRat)
+    let output_scale ← j.getObjValAs? RawRat "output_scale"
     let mode_head ← getOptFieldNone j "mode_head"
     let residual_output_layer ← getOptFieldNone j "residual_output_layer"
-    let pair_scale_max ← getOptField j "pair_scale_max" ({ n := 1, d := 1 } : RawRat)
-    let readout_and_fit_lip ← getOptField j "readout_and_fit_lip" ({ n := 1, d := 1 } : RawRat)
-    let envelope_deriv_max ← getOptField j "envelope_deriv_max" ({ n := 0, d := 1 } : RawRat)
-    let angular_lip ← getOptField j "angular_lip" ({ n := 3, d := 1 } : RawRat)
+    let pair_scale_max ← j.getObjValAs? RawRat "pair_scale_max"
+    let readout_and_fit_lip ← j.getObjValAs? RawRat "readout_and_fit_lip"
+    let envelope_deriv_max ← j.getObjValAs? RawRat "envelope_deriv_max"
+    let angular_lip ← j.getObjValAs? RawRat "angular_lip"
     let low_rank_delta0 ← getOptField j "low_rank_delta0" (#[] : Array RawRat)
     let low_rank_delta1 ← getOptField j "low_rank_delta1" (#[] : Array RawRat)
     let low_rank_delta2 ← getOptField j "low_rank_delta2" (#[] : Array RawRat)
@@ -408,6 +415,10 @@ def handleDPA4CCertChecked (req : RawDPA4CCertRequest) : Except String Json := d
   let prec ← checkDyadicPrec req.prec
   if req.subdivisions == 0 then
     throw "certify_dpa4c: subdivisions must be positive"
+  if req.n_nbor_max == 0 then
+    throw "certify_dpa4c: n_nbor_max must be positive"
+  if req.freqs.isEmpty then
+    throw "certify_dpa4c: freqs must be non-empty"
   if req.strides.isEmpty then
     throw "certify_dpa4c: strides must be non-empty"
   let rcutQ ← req.rcut.toRatChecked
@@ -437,6 +448,8 @@ def handleDPA4CCertChecked (req : RawDPA4CCertRequest) : Except String Json := d
   let eps32Q ← req.eps_fp32.toRatChecked
   let eps64Q ← req.eps_fp64.toRatChecked
   let hornerQ ← req.horner_factor.toRatChecked
+  if outScaleQ < 0 ∨ pairScaleQ < 0 ∨ fitLipQ < 0 ∨ envDerQ < 0 ∨ angLipQ < 0 then
+    throw "certify_dpa4c: sensitivity/scale parameters must be non-negative"
   if eps32Q < 0 ∨ eps64Q < 0 ∨ hornerQ < 0 then
     throw "certify_dpa4c: rounding parameters must be non-negative"
   let stridesQ ← req.strides.mapM RawRat.toRatChecked
@@ -446,7 +459,11 @@ def handleDPA4CCertChecked (req : RawDPA4CCertRequest) : Except String Json := d
   let tolOptQ ←
     match req.target_force_tol with
     | none => pure none
-    | some t => some <$> t.toRatChecked
+    | some t =>
+      let tQ ← t.toRatChecked
+      if tQ ≤ 0 then
+        throw s!"certify_dpa4c: target_force_tol ({tQ}) must be strictly positive"
+      pure (some tQ)
   let spec : DPA4CCertSpecRat := {
     rcut := rcutQ
     minNborDist := rMinQ
@@ -543,16 +560,26 @@ def handleDPModelCertChecked (req : RawDPModelCertRequest) : Except String Json 
   let rcutQ ← req.rcut.toRatChecked
   let rsQ ← req.rcut_smth.toRatChecked
   let rMinQ ← req.min_nbor_dist.toRatChecked
-  if rMinQ ≤ 0 ∨ rcutQ ≤ rMinQ ∨ rcutQ ≤ rsQ then
+  if rMinQ ≤ 0 ∨ rsQ < 0 ∨ rcutQ ≤ rMinQ ∨ rcutQ ≤ rsQ then
     throw s!"certify_dp_model: invalid radial parameters r_min={rMinQ}, r_s={rsQ}, r_c={rcutQ}"
+  if req.sel.isEmpty || !req.sel.any (· > 0) then
+    throw "certify_dp_model: sel must be non-empty and contain at least one positive slot count"
+  if req.ng == 0 || req.axis_neuron == 0 || (!req.is_se_r && req.axis_neuron > req.ng) then
+    throw s!"certify_dp_model: invalid ng={req.ng}, axis_neuron={req.axis_neuron} (is_se_r={req.is_se_r})"
   let mu0MinQ ← req.davg0_min.toRatChecked
   let mu0MaxQ ← req.davg0_max.toRatChecked
+  if mu0MinQ > mu0MaxQ then
+    throw s!"certify_dp_model: inverted davg0 range [{mu0MinQ}, {mu0MaxQ}]"
   let sig0MinQ ← req.dstd0_min.toRatChecked
   if sig0MinQ ≤ 0 then
     throw s!"certify_dp_model: dstd0_min ({sig0MinQ}) must be strictly positive"
   let epsMachQ ← req.eps_mach.toRatChecked
   if epsMachQ < 0 then
     throw s!"certify_dp_model: eps_mach ({epsMachQ}) must be non-negative"
+  let extraEpsQ ← req.extra_eps_mach.mapM RawRat.toRatChecked
+  for eq in extraEpsQ do
+    if eq < 0 then
+      throw s!"certify_dp_model: extra_eps_mach ({eq}) must be non-negative"
   let embeddingsQ ← req.embeddings.mapM (fun e => e.toEmbeddingEntryRatChecked req.is_se_r)
   let fittingsQ ← req.fittings.mapM (fun net => do
     if net.isEmpty then
@@ -565,6 +592,8 @@ def handleDPModelCertChecked (req : RawDPModelCertRequest) : Except String Json 
             throw s!"certify_dp_model: fitting layer {idx} n_out != layer {idx + 1} n_in"
     return decoded)
   let outScalesQ ← req.out_scales.mapM RawRat.toRatChecked
+  if outScalesQ.size != fittingsQ.size then
+    throw s!"certify_dp_model: out_scales length ({outScalesQ.size}) != fittings length ({fittingsQ.size})"
   let stridesQ ← req.strides.mapM RawRat.toRatChecked
   for ds in stridesQ do
     if ds ≤ 0 then
@@ -572,12 +601,23 @@ def handleDPModelCertChecked (req : RawDPModelCertRequest) : Except String Json 
   let tolOptQ ←
     match req.target_force_tol with
     | none => pure none
-    | some t => some <$> t.toRatChecked
+    | some t =>
+      let tQ ← t.toRatChecked
+      if tQ ≤ 0 then
+        throw s!"certify_dp_model: target_force_tol ({tQ}) must be strictly positive"
+      pure (some tQ)
   let sMinComputed : Int := (-mu0MaxQ / sig0MinQ).floor
   let fRmin := quinticSwitchDivRRat rsQ rcutQ rMinQ
   let sExtComputed : Int := ((fRmin - mu0MinQ) / sig0MinQ).ceil
   let sMinVal := req.s_min_override.getD sMinComputed
-  let sExtVal := max (sMinVal + 1) (req.s_ext_override.getD sExtComputed)
+  let sExtRaw := req.s_ext_override.getD (max (sMinVal + 1) sExtComputed)
+  if sExtRaw ≤ sMinVal then
+    throw s!"certify_dp_model: s_ext ({sExtRaw}) must be strictly greater than s_min ({sMinVal})"
+  let sExtVal := sExtRaw
+  let spanQ : ℚ := ((sExtVal - sMinVal : Int) : ℚ)
+  for ds in stridesQ do
+    if (spanQ / ds).den != 1 then
+      throw s!"certify_dp_model: stride ({ds}) does not evenly divide span s_ext - s_min = {sExtVal - sMinVal}"
   let spec : DPModelCertSpecRat := {
     isSeR := req.is_se_r
     rcut := rcutQ
@@ -598,15 +638,19 @@ def handleDPModelCertChecked (req : RawDPModelCertRequest) : Except String Json 
     prec := prec
     depth := req.depth
   }
-  let certs := certifyDPModelStridesDyadic spec
-  let certJsonArr := certs.map fun c =>
-    Json.mkObj [
-      ("stride0", toJson (toRawRat c.stride0)),
-      ("certified_force_bound", toJson (toRawRat c.certifiedForceBound)),
-      ("truncation_force_bound", toJson (toRawRat c.truncationForceBound)),
-      ("rounding_force_bound", toJson (toRawRat c.roundingForceBound)),
-      ("naive_spectral_force_bound", toJson (toRawRat c.naiveSpectralForceBound))
-    ]
+  let allCerts := certifyDPModelMultiEpsDyadic spec (#[epsMachQ] ++ extraEpsQ)
+  let certs := allCerts.getD 0 #[]
+  let encodeCertArr (arr : Array StrideCertResultRat) : Array Json :=
+    arr.map fun c =>
+      Json.mkObj [
+        ("stride0", toJson (toRawRat c.stride0)),
+        ("certified_force_bound", toJson (toRawRat c.certifiedForceBound)),
+        ("truncation_force_bound", toJson (toRawRat c.truncationForceBound)),
+        ("rounding_force_bound", toJson (toRawRat c.roundingForceBound)),
+        ("naive_spectral_force_bound", toJson (toRawRat c.naiveSpectralForceBound))
+      ]
+  let certJsonArr := encodeCertArr certs
+  let extraJsonArr := (allCerts.extract 1 allCerts.size).map (fun arr => Json.arr (encodeCertArr arr))
   let recJson : Json :=
     match tolOptQ with
     | none => Json.null
@@ -630,7 +674,8 @@ def handleDPModelCertChecked (req : RawDPModelCertRequest) : Except String Json 
     ("s_min", toJson sMinVal),
     ("s_ext", toJson sExtVal),
     ("recommended_stride0", recJson),
-    ("results", Json.arr certJsonArr)
+    ("results", Json.arr certJsonArr),
+    ("extra_results", Json.arr extraJsonArr)
   ]
 
 def handleResNetCertChecked (req : CertifyRequest) : Except String Json := do
@@ -697,6 +742,11 @@ def runSelfTest : Json :=
 
 end LeanDP.Exe
 
+def exitCodeForResponse (resp : Lean.Json) : UInt32 :=
+  match resp.getObjValAs? String "status" with
+  | .ok "ok" => 0
+  | _ => 1
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--stdin"] =>
@@ -704,11 +754,11 @@ def main (args : List String) : IO UInt32 := do
     let payload ← stdin.readToEnd
     let resp := LeanDP.Exe.handleCertifyJson payload
     IO.println resp.compress
-    return 0
+    return exitCodeForResponse resp
   | ["--json", payload] =>
     let resp := LeanDP.Exe.handleCertifyJson payload
     IO.println resp.compress
-    return 0
+    return exitCodeForResponse resp
   | [] | ["--self-test"] =>
     let resp := LeanDP.Exe.runSelfTest
     IO.println resp.compress

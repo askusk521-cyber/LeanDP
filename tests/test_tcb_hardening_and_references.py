@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import ast
 import re
+import subprocess
 import tomllib
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
 from leandp.gates import strip_lean_comments
-from leandp.lean_backend import _json_to_fraction, _rat_to_json, invoke_leandp_cert_raw
+from leandp.lean_backend import (
+    _json_to_fraction,
+    _l2_norm_upper,
+    _rat_to_json,
+    fraction_to_float64_upper,
+    invoke_leandp_cert_raw,
+    resolve_leandp_cert_binary,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MAX_LEAN_MODULE_LINES = 1200
@@ -120,13 +129,116 @@ def test_leandp_cert_fail_closed_on_malformed_inputs() -> None:
     assert resp_mode["status"] == "error"
     assert "unknown certification mode" in str(resp_mode["error"])
 
+    # 7. CLI exits non-zero on structured JSON error
+    binary = resolve_leandp_cert_binary(REPO_ROOT)
+    proc = subprocess.run(
+        [str(binary), "--json", '{"mode":"unknown_cert_mode"}'],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert '"status":"error"' in proc.stdout
+
+    # 8. certify_dpa4c must reject missing safety-critical sensitivity parameters
+    bad_dpa4c = {
+        "mode": "certify_dpa4c",
+        "rcut": {"n": 6, "d": 1},
+        "min_nbor_dist": {"n": 1, "d": 1},
+        "n_nbor_max": 4,
+        "is_bessel": True,
+        "freqs": [{"n": 1, "d": 1}],
+        "hidden_layers": [],
+        "output_layer": {"n_in": 1, "n_out": 1, "weight": [[{"n": 1, "d": 1}]]},
+        "strides": [{"n": 1, "d": 10}],
+    }
+    resp_dpa4c = invoke_leandp_cert_raw(bad_dpa4c, repo_root=REPO_ROOT)
+    assert resp_dpa4c["status"] == "error"
+
+    # 9. certify_dp_model rejects bad activation, inverted s_ext, and non-divisible stride
+    def _base_dp_model() -> dict[str, object]:
+        return {
+            "mode": "certify_dp_model",
+            "is_se_r": True,
+            "rcut": {"n": 6, "d": 1},
+            "rcut_smth": {"n": 1, "d": 2},
+            "min_nbor_dist": {"n": 1, "d": 1},
+            "davg0_min": {"n": 0, "d": 1},
+            "davg0_max": {"n": 0, "d": 1},
+            "dstd0_min": {"n": 1, "d": 1},
+            "sel": [4],
+            "ng": 1,
+            "axis_neuron": 1,
+            "subdivisions": 4,
+            "eps_mach": {"n": 1, "d": 1000000},
+            "mixed_types_fitting": False,
+            "embeddings": [
+                {
+                    "layers": [
+                        {
+                            "n_in": 1,
+                            "n_out": 1,
+                            "weight": [[{"n": 1, "d": 2}]],
+                            "bias": [{"n": 0, "d": 1}],
+                        }
+                    ],
+                    "mu0": {"n": 0, "d": 1},
+                    "sigma_r": {"n": 1, "d": 1},
+                    "sigma_a": {"n": 1, "d": 1},
+                }
+            ],
+            "fittings": [
+                [
+                    {
+                        "n_in": 1,
+                        "n_out": 1,
+                        "weight": [[{"n": 1, "d": 2}]],
+                        "bias": [{"n": 0, "d": 1}],
+                        "activation": "tanh",
+                    }
+                ]
+            ],
+            "out_scales": [{"n": 1, "d": 1}],
+            "strides": [{"n": 1, "d": 10}],
+        }
+
+    for bad_act in ("relu", "silut", "bogus_act"):
+        p_act = _base_dp_model()
+        p_act["fittings"][0][0]["activation"] = bad_act  # type: ignore[index]
+        r_act = invoke_leandp_cert_raw(p_act, repo_root=REPO_ROOT)
+        assert r_act["status"] == "error", f"Expected {bad_act!r} to be rejected, got {r_act}"
+
+    p_inv_s = _base_dp_model()
+    p_inv_s["s_min"] = 5
+    p_inv_s["s_ext"] = 5
+    r_inv_s = invoke_leandp_cert_raw(p_inv_s, repo_root=REPO_ROOT)
+    assert r_inv_s["status"] == "error" and "s_ext" in str(r_inv_s["error"])
+
+    p_nondiv = _base_dp_model()
+    p_nondiv["s_min"] = 0
+    p_nondiv["s_ext"] = 10
+    p_nondiv["strides"] = [{"n": 3, "d": 10}]
+    r_nondiv = invoke_leandp_cert_raw(p_nondiv, repo_root=REPO_ROOT)
+    assert r_nondiv["status"] == "error" and "divide" in str(r_nondiv["error"])
+
+    # 10. Python rational-to-float64 upper bounds handle overflow and stay strictly >= exact L2
+    huge = Fraction(10**400, 1)
+    assert fraction_to_float64_upper(huge) == float("inf")
+    assert _l2_norm_upper((huge,)) == float("inf")
+    vec = (Fraction(1, 3), Fraction(1, 7), Fraction(2, 11))
+    l2_hi = _l2_norm_upper(vec)
+    assert Fraction.from_float(l2_hi) ** 2 >= sum((v * v for v in vec), Fraction(0, 1))
+
 
 def test_lean_module_size_budgets_physics_docstrings_and_forbidden_tokens() -> None:
     lean_files = sorted((REPO_ROOT / "LeanDP").rglob("*.lean"))
     assert len(lean_files) >= 18
     forbidden_re = re.compile(
-        r"\b(sorryAx|mkSorry|admit|implemented_by|csimp|native_decide)\b|"
-        r"^[ \t]*((@\[[^\]]*\]|private|protected|noncomputable|unsafe)[ \t]+)*axiom[ \t]+",
+        r"\b(sorry|sorryAx|mkSorry|admit|implemented_by|csimp|native_decide)\b|"
+        r"^[ \t]*((@\[[^\]]*\]|private|protected|noncomputable|unsafe|partial)[ \t]+)*"
+        r"axiom[ \t]+|"
+        r"^[ \t]*((@\[[^\]]*\]|private|protected|noncomputable|public)[ \t]+)*"
+        r"(unsafe|partial)[ \t]+",
         re.MULTILINE,
     )
 

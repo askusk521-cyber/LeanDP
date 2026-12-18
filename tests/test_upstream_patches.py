@@ -88,13 +88,22 @@ def test_upstream_patch_archive_and_ledger_integrity() -> None:
         for target_rel in entry["target_files"]:
             assert f"a/{target_rel}" in text, f"{target_rel} missing from {patch_path.name}"
 
+    refs_text = (REPO_ROOT / "docs" / "REFERENCES.md").read_text(encoding="utf-8")
+    for entry in entries:
+        for decl in str(entry["lean_theorem_origin"]).split("&"):
+            decl_name = decl.strip()
+            assert f"`{decl_name}`" in refs_text, (
+                f"{entry['id']}: lean_theorem_origin {decl_name!r} "
+                "is missing from docs/REFERENCES.md"
+            )
+
 
 def test_patch_0003_switcher_fptype_cutoff_truncation_mwe() -> None:
     r = np.linspace(3.9001, 4.7999, 501, dtype=np.float64)
     v_bug, d_bug = _cxx_spline5_switch_buggy_float_bounds(r, 3.9, 4.8)
     v_fix, d_fix = _cxx_spline5_switch_fixed_fptype_bounds(r, 3.9, 4.8)
 
-    # Unpatched `const float&` leaks >1e-7 switch-derivative error (>400x fp64 machine roundoff)
+    # Unpatched `const float&` leaks >1e-7 switch-derivative error (>4.5e8x fp64 machine epsilon)
     deriv_leak = float(np.max(np.abs(d_bug - d_fix)))
     val_leak = float(np.max(np.abs(v_bug - v_fix)))
     assert deriv_leak > 1.0e-7

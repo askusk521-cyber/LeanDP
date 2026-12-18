@@ -53,3 +53,6 @@ def test_single_corpus_entry_audit_is_side_effect_free() -> None:
                 rec["critical_overflow_density_ang3"] > 0.0
             )
             return
+    raise AssertionError(
+        "Expected at least one tracked frozen .dp entry in COMMUNITY_CORPUS_CATALOG"
+    )

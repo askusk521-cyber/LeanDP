@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -56,37 +57,98 @@ def invoke_leandp_cert_raw(
     *,
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Send a JSON payload to ``leandp-cert --stdin`` and return the parsed JSON response."""
+    """Send a JSON payload to ``leandp-cert --stdin`` and return the parsed JSON response.
+
+    Note: ``leandp-cert`` exits with code 1 on structured fail-closed errors
+    (``{"status": "error", "error": ...}``); callers that require success should check
+    ``resp.get("status") == "ok"``.
+    """
     binary = resolve_leandp_cert_binary(repo_root)
     raw_text = payload if isinstance(payload, str) else json.dumps(payload)
     proc = subprocess.run(
         [str(binary), "--stdin"],
         input=raw_text,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
-    resp = json.loads(proc.stdout)
+    try:
+        resp = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"leandp-cert exited {proc.returncode} with non-JSON stdout={proc.stdout!r} "
+            f"stderr={proc.stderr!r}"
+        ) from exc
     if not isinstance(resp, dict):
         raise RuntimeError(f"Expected JSON object from leandp-cert, got: {resp!r}")
+    if proc.returncode != 0 and resp.get("status") != "error":
+        raise RuntimeError(
+            f"leandp-cert exited {proc.returncode} with unexpected payload: {resp!r} "
+            f"stderr={proc.stderr!r}"
+        )
     return resp
 
 
 def fraction_to_float64_upper(q: Fraction) -> float:
     """Convert an exact ``Fraction`` to an IEEE-754 ``float64`` guaranteed ``>= q``."""
-    f = float(q)
+    try:
+        f = float(q)
+    except OverflowError:
+        return float("inf") if q >= 0 else float("-inf")
     if not np.isfinite(f):
-        return float("inf")
+        return float("inf") if q >= 0 else float("-inf")
     if Fraction.from_float(f) < q:
         return float(np.nextafter(f, np.inf))
     return f
 
 
+def _l2_norm_upper(values: Sequence[Fraction]) -> float:
+    """Compute a rigorous IEEE-754 ``float64`` upper bound on ``sqrt(sum(v**2))``."""
+    if not values:
+        return 0.0
+    sq_sum = sum((v * v for v in values), Fraction(0, 1))
+    if sq_sum == 0:
+        return 0.0
+    sq_hi = fraction_to_float64_upper(sq_sum)
+    if not math.isfinite(sq_hi):
+        return float("inf")
+    root = math.sqrt(sq_hi)
+    while math.isfinite(root) and Fraction.from_float(root) * Fraction.from_float(root) < sq_sum:
+        root = float(np.nextafter(root, np.inf))
+    return root
+
+
+def _leandp_cert_is_stale(candidate: Path, root: Path) -> bool:
+    """Return True if any tracked Lean TCB source/manifest is newer than ``candidate``."""
+    try:
+        bin_mtime = candidate.stat().st_mtime_ns
+    except OSError:
+        return True
+    watch_paths: list[Path] = [
+        root / "Main.lean",
+        root / "LeanDP.lean",
+        root / "lakefile.toml",
+        root / "lake-manifest.json",
+    ]
+    lean_dir = root / "LeanDP"
+    if lean_dir.is_dir():
+        watch_paths.extend(lean_dir.rglob("*.lean"))
+    for src in watch_paths:
+        try:
+            if src.stat().st_mtime_ns > bin_mtime:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def resolve_leandp_cert_binary(repo_root: Path | None = None) -> Path:
-    """Locate the compiled ``leandp-cert`` binary under ``.lake/build/bin/``."""
+    """Locate the up-to-date compiled ``leandp-cert`` binary under ``.lake/build/bin/``."""
     root = repo_root or DEFAULT_REPO_ROOT
     candidate = root / ".lake" / "build" / "bin" / "leandp-cert"
-    if candidate.is_file() and os.access(candidate, os.X_OK):
+    exists_exec = candidate.is_file() and os.access(candidate, os.X_OK)
+    stale = exists_exec and _leandp_cert_is_stale(candidate, root)
+    if exists_exec and not stale:
         return candidate
 
     lake_bin = shutil.which("lake")
@@ -95,6 +157,11 @@ def resolve_leandp_cert_binary(repo_root: Path | None = None) -> Path:
         if elan_lake.is_file():
             lake_bin = str(elan_lake)
     if lake_bin is None:
+        if stale:
+            raise RuntimeError(
+                f"Compiled binary at {candidate} is older than Lean sources under {root}, "
+                "and `lake` is not installed to rebuild it."
+            )
         raise FileNotFoundError(
             f"Compiled binary not found at {candidate} and `lake` is not installed."
         )
@@ -127,13 +194,11 @@ class LeanSubintervalBound:
 
     @property
     def m0_l2_upper(self) -> float:
-        arr = np.array([float(q) for q in self.m0_channel_max], dtype=np.float64)
-        return float(np.nextafter(np.linalg.norm(arr, ord=2), np.inf))
+        return _l2_norm_upper(self.m0_channel_max)
 
     @property
     def m6_l2_upper(self) -> float:
-        arr = np.array([float(q) for q in self.m6_channel_max], dtype=np.float64)
-        return float(np.nextafter(np.linalg.norm(arr, ord=2), np.inf))
+        return _l2_norm_upper(self.m6_channel_max)
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +303,29 @@ def _serialize_layers_for_lean(
     return out
 
 
+def _parse_dp_model_stride_bounds(
+    items: Sequence[dict[str, Any]],
+    s_min_out: int,
+    s_ext_out: int,
+) -> tuple[LeanDPModelStrideBound, ...]:
+    out_certs: list[LeanDPModelStrideBound] = []
+    for item in items:
+        out_certs.append(
+            LeanDPModelStrideBound(
+                stride0=_json_to_fraction(item["stride0"]),
+                s_min=s_min_out,
+                s_ext=s_ext_out,
+                certified_force_bound_rat=_json_to_fraction(item["certified_force_bound"]),
+                truncation_force_bound_rat=_json_to_fraction(item["truncation_force_bound"]),
+                rounding_force_bound_rat=_json_to_fraction(item["rounding_force_bound"]),
+                naive_spectral_force_bound_rat=_json_to_fraction(
+                    item["naive_spectral_force_bound"]
+                ),
+            )
+        )
+    return tuple(out_certs)
+
+
 def certify_dp_model_via_lean(
     model: Any,
     strides: Sequence[Fraction],
@@ -257,10 +345,38 @@ def certify_dp_model_via_lean(
     pairs via ``Fraction.from_float`` and parses the exact rational certificates returned by
     ``LeanDP.Cert.certifyDPModelStridesDyadic``.
     """
+    certs_tuple, rec_stride = certify_dp_model_multi_eps_via_lean(
+        model,
+        strides,
+        min_nbor_dist=min_nbor_dist,
+        eps_mach=eps_mach,
+        extra_eps_mach=(),
+        subdivisions=subdivisions,
+        target_force_tol=target_force_tol,
+        prec=prec,
+        depth=depth,
+        repo_root=repo_root,
+    )
+    return certs_tuple[0], rec_stride
+
+
+def certify_dp_model_multi_eps_via_lean(
+    model: Any,
+    strides: Sequence[Fraction],
+    *,
+    min_nbor_dist: Fraction,
+    eps_mach: Fraction | float,
+    extra_eps_mach: Sequence[Fraction | float] = (),
+    subdivisions: int = 256,
+    target_force_tol: Fraction | float | None = None,
+    prec: int = -53,
+    depth: int = 12,
+    repo_root: Path | None = None,
+) -> tuple[tuple[tuple[LeanDPModelStrideBound, ...], ...], Fraction | None]:
+    """Certify a `.dp` model across one or more `eps_mach` values in a single `leandp-cert` pass."""
     if not strides:
         raise ValueError("strides must be non-empty")
 
-    binary = resolve_leandp_cert_binary(repo_root)
     descrpt = model.atomic_model.descriptor
     fitting = getattr(model.atomic_model, "fitting_net", None) or model.atomic_model.fitting
 
@@ -361,7 +477,11 @@ def certify_dp_model_via_lean(
         raw_fittings.append(
             _serialize_layers_for_lean(list(fnet.layers), include_fitting_meta=True)
         )
-        scale_val = abs(float(out_std_arr[min(ti, out_std_arr.size - 1)]))
+        scale_val = (
+            float(np.max(np.abs(out_std_arr)))
+            if fitting.mixed_types
+            else abs(float(out_std_arr[min(ti, out_std_arr.size - 1)]))
+        )
         raw_scales.append(_rat_to_json(scale_val))
 
     payload: dict[str, object] = {
@@ -386,17 +506,12 @@ def certify_dp_model_via_lean(
         "prec": int(prec),
         "depth": int(depth),
     }
+    if extra_eps_mach:
+        payload["extra_eps_mach"] = [_rat_to_json(ep) for ep in extra_eps_mach]
     if target_force_tol is not None:
         payload["target_force_tol"] = _rat_to_json(target_force_tol)
 
-    proc = subprocess.run(
-        [str(binary), "--stdin"],
-        input=json.dumps(payload),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    resp = json.loads(proc.stdout)
+    resp = invoke_leandp_cert_raw(payload, repo_root=repo_root)
     if resp.get("status") != "ok":
         raise RuntimeError(f"leandp-cert returned error: {resp}")
 
@@ -405,22 +520,12 @@ def certify_dp_model_via_lean(
     rec_raw = resp.get("recommended_stride0")
     rec_stride = _json_to_fraction(rec_raw) if isinstance(rec_raw, dict) else None
 
-    out_certs: list[LeanDPModelStrideBound] = []
-    for item in resp["results"]:
-        out_certs.append(
-            LeanDPModelStrideBound(
-                stride0=_json_to_fraction(item["stride0"]),
-                s_min=s_min_out,
-                s_ext=s_ext_out,
-                certified_force_bound_rat=_json_to_fraction(item["certified_force_bound"]),
-                truncation_force_bound_rat=_json_to_fraction(item["truncation_force_bound"]),
-                rounding_force_bound_rat=_json_to_fraction(item["rounding_force_bound"]),
-                naive_spectral_force_bound_rat=_json_to_fraction(
-                    item["naive_spectral_force_bound"]
-                ),
-            )
-        )
-    return tuple(out_certs), rec_stride
+    primary = _parse_dp_model_stride_bounds(resp["results"], s_min_out, s_ext_out)
+    extras = tuple(
+        _parse_dp_model_stride_bounds(arr, s_min_out, s_ext_out)
+        for arr in resp.get("extra_results", [])
+    )
+    return (primary, *extras), rec_stride
 
 
 def certify_resnet_via_lean(
@@ -445,10 +550,13 @@ def certify_resnet_via_lean(
     if idts is not None and len(idts) != len(layers):
         raise ValueError("idts length must match layers length")
 
-    binary = resolve_leandp_cert_binary(repo_root)
     exact_intervals: list[tuple[Fraction, Fraction]] = []
     raw_intervals = []
     for lo, hi in intervals:
+        if not isinstance(lo, Fraction) and not math.isfinite(float(lo)):
+            raise ValueError(f"Non-finite interval endpoint lo={lo!r}")
+        if not isinstance(hi, Fraction) and not math.isfinite(float(hi)):
+            raise ValueError(f"Non-finite interval endpoint hi={hi!r}")
         q_lo = lo if isinstance(lo, Fraction) else Fraction.from_float(float(lo))
         q_hi = hi if isinstance(hi, Fraction) else Fraction.from_float(float(hi))
         if q_lo > q_hi:
@@ -478,14 +586,7 @@ def certify_resnet_via_lean(
         "intervals": raw_intervals,
         "layers": raw_layers,
     }
-    proc = subprocess.run(
-        [str(binary), "--stdin"],
-        input=json.dumps(payload),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    resp = json.loads(proc.stdout)
+    resp = invoke_leandp_cert_raw(payload, repo_root=repo_root)
     if resp.get("status") != "ok":
         raise RuntimeError(f"leandp-cert returned error: {resp}")
 
@@ -548,7 +649,6 @@ def certify_dpa4c_via_lean(
     if not strides:
         raise ValueError("strides must be non-empty")
 
-    binary = resolve_leandp_cert_binary(repo_root)
     payload: dict[str, object] = {
         "mode": "certify_dpa4c",
         "rcut": _rat_to_json(rcut),
@@ -584,14 +684,7 @@ def certify_dpa4c_via_lean(
     if target_force_tol is not None:
         payload["target_force_tol"] = _rat_to_json(target_force_tol)
 
-    proc = subprocess.run(
-        [str(binary), "--stdin"],
-        input=json.dumps(payload),
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    resp = json.loads(proc.stdout)
+    resp = invoke_leandp_cert_raw(payload, repo_root=repo_root)
     if resp.get("status") != "ok":
         raise RuntimeError(f"leandp-cert (certify_dpa4c) returned error: {resp}")
 

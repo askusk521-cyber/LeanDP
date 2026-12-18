@@ -17,7 +17,7 @@ jobs:
       - name: Guard - no user axioms, sorry, synthetic holes, or unsafe overrides
         run: |
           if find LeanDP Main.lean -name '*.lean' -print0 | xargs -0 grep -nE \
-            '^[[:space:]]*((@\[[^]]*\]|private|protected|noncomputable|unsafe)[[:space:]]+)*axiom[[:space:]]+'; then
+            '^[[:space:]]*((@\[[^]]*\]|private|protected|noncomputable|unsafe|partial)[[:space:]]+)*axiom[[:space:]]+'; then
             echo "Found forbidden axiom declaration(s) in LeanDP/ or Main.lean"
             exit 1
           fi
@@ -29,17 +29,19 @@ jobs:
             exit 1
           fi
 
-      - name: Build LeanDP library and leandp-cert executable
+      - name: Fetch Mathlib cache and build LeanDP
         uses: leanprover/lean-action@v1
         with:
           auto-config: false
           use-mathlib-cache: true
+          build: true
           test: false
           lint: false
 
-      - name: Run FormalTests (AxiomAudit + ReferenceCheck) and sequential kernel replay
+      - name: Build leandp-cert, FormalTests (AxiomAudit + ReferenceCheck), and sequential kernel replay
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
+          lake build LeanDP leandp-cert
           lake build FormalTests
           for mod in LeanDP Main Tests.AxiomAudit Tests.ReferenceCheck; do
             lake env leanchecker "$mod"
@@ -48,7 +50,12 @@ jobs:
       - name: Smoke-test compiled leandp-cert self-test and fail-closed rejection
         run: |
           ./.lake/build/bin/leandp-cert --self-test | grep -q '"status":"ok"'
-          ./.lake/build/bin/leandp-cert --json '{"mode":"bogus"}' | grep -q '"status":"error"'
+          set +e
+          bad_out="$(./.lake/build/bin/leandp-cert --json '{"mode":"bogus"}')"
+          bad_rc=$?
+          set -e
+          test "$bad_rc" -ne 0
+          echo "$bad_out" | grep -q '"status":"error"'
 
       - name: Upload compiled leandp-cert TCB binary
         uses: actions/upload-artifact@v4
@@ -80,12 +87,12 @@ jobs:
       - name: Install package and dev dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,dp]"
+          pip install -e ".[dev,dp,oracle]"
 
       - name: Lint and format check with ruff
         run: |
-          ruff check src tests
-          ruff format --check src tests
+          ruff check src tests paper/generate_v2_figures.py paper/sync_latex_metrics.py
+          ruff format --check src tests paper/generate_v2_figures.py paper/sync_latex_metrics.py
 
       - name: Run full cross-stack pytest suite
         run: pytest

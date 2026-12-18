@@ -15,7 +15,7 @@ from leandp.constants import (
 )
 from leandp.dp_audit import certify_dp_model_stride, load_energy_dpmodel
 from leandp.gates import count_lean_sorries, strip_lean_comments
-from leandp.lean_backend import certify_dp_model_via_lean
+from leandp.lean_backend import certify_dp_model_multi_eps_via_lean
 
 TCB_AUDIT_COMPONENTS: tuple[dict[str, str], ...] = (
     {
@@ -120,23 +120,20 @@ def run_native_tcb_frozen_audit(
         mdl = load_energy_dpmodel(dp_path)
         r_min_q = Fraction(r_min_str)
 
-        lean_f64, rec_f64 = certify_dp_model_via_lean(
+        (lean_f64, lean_f32), rec_f64 = certify_dp_model_multi_eps_via_lean(
             mdl,
             strides,
             min_nbor_dist=r_min_q,
             eps_mach=IEEE754_FLOAT64_UNIT_ROUNDOFF,
+            extra_eps_mach=(IEEE754_FLOAT32_UNIT_ROUNDOFF,),
             subdivisions=subdivisions,
             target_force_tol=1.0e-4,
             repo_root=repo_root,
         )
-        lean_f32, rec_f32 = certify_dp_model_via_lean(
-            mdl,
-            strides,
-            min_nbor_dist=r_min_q,
-            eps_mach=IEEE754_FLOAT32_UNIT_ROUNDOFF,
-            subdivisions=subdivisions,
-            target_force_tol=5.0e-3,
-            repo_root=repo_root,
+        f32_tol_q = Fraction.from_float(5.0e-3)
+        rec_f32 = max(
+            (lc.stride0 for lc in lean_f32 if lc.certified_force_bound_rat <= f32_tol_q),
+            default=None,
         )
 
         # Cross-check Python mirror at stride 1/100 against compiled Lean binary

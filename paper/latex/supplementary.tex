@@ -7,6 +7,7 @@
 \usepackage[colorlinks=true,linkcolor=blue!65!black,citecolor=blue!65!black,urlcolor=blue!65!black]{hyperref}
 
 \newcommand{\Ang}{\text{\normalfont\AA}}
+\input{metrics_stage4.tex}
 
 \renewcommand{\thesection}{S\arabic{section}}
 \renewcommand{\thetable}{S\arabic{table}}
@@ -128,7 +129,7 @@ Table~\ref{tab:traceability} lists all 35 flagship machine-checked declarations 
 
 \subsection{Breakthrough A: Smooth Subspace Decomposition and Physical Sobolev-$H^1$ SVD for \texttt{DPA-4c}}
 
-In \texttt{DescrptDPA4C}, degree-0 radial channels $g_c(r)$ ($c \in \{C_1, \dots, C-1\}$) enter the node moments linearly after multiplication by the pair-conditioning scale $\alpha_{ij,c}$ and the fifth-order cutoff envelope $E_5(r/r_c) = (1-u)^4(1 + 4u + 10u^2 + 20u^3 + 35u^4)$ ($u = r/r_c$). Stock \texttt{build\_low\_rank\_table} in \texttt{deepmd-kit 3.2.1} fits a rank-$K$ ($K=32$) SVD over the entire $[0, r_c]$ knot vector \emph{after} dividing each column by $\|g_c\|_{L^\infty([0,r_c])}$, and rejects the basis unless every channel satisfies relative value and slope error $\le 10^{-8}$. On all official \texttt{DPA4C-OMol25-100M} models with $C > 48$ (\texttt{Neo}, \texttt{Air}, \texttt{Plus}), this check fails ($0/3$ activation, returning \texttt{empty()}). Moreover, naively relaxing $10^{-8}$ explodes 3D atomic force errors to $1.29$--$2.65\ \mathrm{eV/\Ang}$ because unweighted $[0, r_c]$ SVD wastes singular vectors on unphysical nuclear-overlap Bessel oscillations ($r < 0.90\ \mathrm{\Ang}$) and inflates near-dead channels via $1/\|g_c\|_\infty$.
+In \texttt{DescrptDPA4C}, degree-0 radial channels $g_c(r)$ ($c \in \{C_1, \dots, C-1\}$) enter the node moments linearly after multiplication by the pair-conditioning scale $\alpha_{ij,c}$ and the fifth-order cutoff envelope $E_5(r/r_c) = (1-u)^4(1 + 4u + 10u^2 + 20u^3 + 35u^4)$ ($u = r/r_c$). Stock \texttt{build\_low\_rank\_table} in \texttt{deepmd-kit 3.2.1} fits a rank-$K$ ($K=32$) SVD over the entire $[0, r_c]$ knot vector \emph{after} dividing each column by $\|g_c\|_{L^\infty([0,r_c])}$, and rejects the basis unless every channel satisfies relative value and slope error $\le 10^{-8}$. On all official \texttt{DPA4C-OMol25-100M} models with $C \in \{64, 128\}$ (\texttt{Neo}, \texttt{Air}, \texttt{Plus}), this check fails ($0/3$ activation, returning \texttt{empty()}). Moreover, naively relaxing $10^{-8}$ explodes 3D atomic force errors to $\MetricDPAFourCForcedMinErr$--$\MetricDPAFourCForcedMaxErr\ \mathrm{eV/\Ang}$ because unweighted $[0, r_c]$ SVD wastes singular vectors on unphysical nuclear-overlap Bessel oscillations ($r < 0.90\ \mathrm{\Ang}$) and inflates near-dead channels via $1/\|g_c\|_\infty$.
 
 In \texttt{LeanDP/Cert/DPA4CSpline.lean} (\texttt{CERT-15}), we prove that because quintic Hermite interpolation $\mathcal{I}_5$ is a linear operator on $C^2$ functions, projecting $g(r)$ onto a fixed linear subspace $P = V_K V_K^T$ yields a smooth residual $e(r) = g(r)(I - P) \in C^6([0, r_c])$ satisfying
 \begin{equation}
@@ -151,7 +152,7 @@ with \emph{zero} $\frac{15}{4}\frac{\delta_0}{h}$ inverse-stride blowup (unlike 
   \end{bmatrix},
   \qquad \ell_s = 0.25\ \mathrm{\Ang}.
 \end{equation}
-The resulting $(S, 6(C_1 + K + M_{\mathrm{mode}}))$ \texttt{basis\_table} and $(K, C - C_1)$ \texttt{basis\_matrix} tensors are 100\% binary-ABI compatible with the precompiled CUDA Mega-Kernel \texttt{dpa4c\_canonical\_compress\_energy\_force}, activating low-rank folded execution on $3/3$ ($100\%$) models, reducing 3D force error by $40.1\times$--$224.5\times$ over forced stock SVD ($11.8$--$41.3\ \mathrm{meV/\Ang}$ vs.\ $1.29$--$2.65\ \mathrm{eV/\Ang}$), and shrinking active tables by $29.6\times$--$47.2\times$ ($4.78\ \mathrm{MB} \to 161.7\ \mathrm{KB}$ on \texttt{Air}; $9.28\ \mathrm{MB} \to 196.8\ \mathrm{KB}$ on \texttt{Plus}).
+The resulting $(S, 6(C_1 + K + M_{\mathrm{mode}}))$ \texttt{basis\_table} and $(K, C - C_1)$ \texttt{basis\_matrix} tensors are 100\% binary-ABI compatible with the precompiled CUDA Mega-Kernel \texttt{dpa4c\_canonical\_compress\_energy\_force}, activating low-rank folded execution on $3/3$ ($100\%$) models, reducing 3D force error by $\MetricDPAFourCForceGainMin$--$\MetricDPAFourCForceGainMax$ over forced stock SVD ($\MetricDPAFourCPlusErrMeV$--$\MetricDPAFourCNeoErrMeV\ \mathrm{meV/\Ang}$ vs.\ $\MetricDPAFourCForcedMinErr$--$\MetricDPAFourCForcedMaxErr\ \mathrm{eV/\Ang}$), and shrinking active tables by $\MetricDPAFourCNeoCacheRed$--$\MetricDPAFourCMaxCacheRed$ ($4,781.3\ \mathrm{KiB} \to 161.7\ \mathrm{KiB}$ on \texttt{Air}; $9,281.3\ \mathrm{KiB} \to 196.8\ \mathrm{KiB}$ on \texttt{Plus}).
 
 \subsection{Breakthrough B: Eliminating \texttt{BaseTabulate}'s 10-Year \texttt{float32} U-Curve and Unlocking \texttt{resnet\_dt=True}}
 
@@ -170,7 +171,7 @@ All 33 real open-source checkpoints audited by \texttt{leandp audit-corpus} (arc
   \item \textbf{Generation 2 (\texttt{DPA-2}, 2 checkpoints)}: \texttt{DPA-2.4-7M.pt} (29-head periodic-table foundation model) and \texttt{Water-SCAN-DPA2.pth}, both passing $O(3)$ isotropy and strict \texttt{sel}-invariance.
   \item \textbf{Generation 3 (\texttt{DPA-3}, 2 checkpoints)}: \texttt{DPA-3.1-3M.pt} and \texttt{DPA-3.2-5M.pt}, graph-native unbounded-neighbor line-graph potentials ($C^2$ smoothness).
   \item \textbf{Generation 4a (\texttt{DPA-4}, 11 checkpoints)}: \texttt{DPA4-Beta.pt} (\texttt{v1.0}), \texttt{DPA4-OMat24} (5 scales), \texttt{DPA4-OMol25-100M} (4 scales), and \texttt{Water-SCAN-DPA4.pt}, confirming $C^3/C^4$ envelope upgrades alongside \texttt{RMSNorm} boundary-layer diagnostics (\texttt{SPEC-14}).
-  \item \textbf{Generation 4b (\texttt{DPA-4c}, 5 checkpoints)}: Official \texttt{DPA4C-OMol25-100M} (\texttt{Nano}, \texttt{Mini}, \texttt{Neo}, \texttt{Air}, \texttt{Plus}), raising low-rank Mega-Kernel activation from $0/3$ ($0\%$) to $3/3$ ($100\%$) with $7.9\times$--$47.2\times$ GPU spline cache compression.
+  \item \textbf{Generation 4b (\texttt{DPA-4c}, 5 checkpoints)}: Official \texttt{DPA4C-OMol25-100M} (\texttt{Nano} $C=8$, \texttt{Mini} $C=32$, \texttt{Neo} $C=64$, \texttt{Air} $C=64$, \texttt{Plus} $C=128$), raising low-rank Mega-Kernel activation from $0/3$ ($0\%$) to $3/3$ ($100\%$) with $19.4\times$--$47.2\times$ GPU spline cache compression at cache-optimal strides.
 \end{itemize}
 
 Table~\ref{tab:corpus33} provides the complete per-checkpoint SHA-256 digest, smoothness/\texttt{sel} classification, critical overflow safety margin, and constructive unlock ledger across all 33 models.
@@ -189,9 +190,9 @@ Table~\ref{tab:upstream} summarizes the four constructive upstream contributions
 \toprule
 \textbf{ID} & \textbf{Upstream Status} & \textbf{Originating Theorem} & \textbf{Constructive Engineering Fix \& Impact} \\
 \midrule
-\texttt{UPSTREAM-01} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6226}{PR \#6226} (\texttt{njzjz-bot} LGTM) & \texttt{CERT-01}, \texttt{CERT-02} & Fixes \texttt{se\_e3} \texttt{start\_index + 1} off-by-one bug, \texttt{float32} knot \texttt{arange} drift, and non-divisible stride truncation. \\
-\texttt{UPSTREAM-02} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6227}{PR \#6227} (\texttt{njzjz-bot} LGTM) & \texttt{CERT-04}, \texttt{CERT-11} & Propagates \texttt{idt} 0/1/2-order derivatives across \texttt{DPTabulate}, lifting the 8-year \texttt{resnet\_dt=True} compression ban across \texttt{dpa1}/\texttt{dpa2}/\texttt{se\_e2\_a}. \\
-\texttt{UPSTREAM-03} & \texttt{Patch 0003} (staged) & \texttt{SPEC-03} & Fixes C++/CUDA \texttt{switcher.h:60} \texttt{const float\&} truncation of non-dyadic \texttt{double} cutoffs ($6.30\times 10^{-9}\ \mathrm{eV/\Ang} \to 10^{-16}\ \mathrm{eV/\Ang}$). \\
+\texttt{UPSTREAM-01} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6226}{PR \#6226} (open, under review) & \texttt{CERT-01}, \texttt{CERT-02} & Fixes \texttt{se\_e3} \texttt{start\_index + 1} off-by-one bug, \texttt{float32} knot \texttt{arange} drift, non-divisible stride truncation, and zero-coarse-row tail bounds. \\
+\texttt{UPSTREAM-02} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6227}{PR \#6227} (open, under review) & \texttt{CERT-04}, \texttt{CERT-11} & Propagates \texttt{idt} 0/1/2-order derivatives across \texttt{DPTabulate}, lifting the 8-year \texttt{resnet\_dt=True} compression ban across \texttt{dpa1}/\texttt{dpa2}/\texttt{se\_e2\_a}. \\
+\texttt{UPSTREAM-03} & \texttt{Patch 0003} (staged) & \texttt{SPEC-03} & Fixes C++/CUDA \texttt{switcher.h:64--65} \texttt{const float\&} truncation of non-dyadic \texttt{double} cutoffs ($6.30\times 10^{-9}\ \mathrm{eV/\Ang} \to 10^{-16}\ \mathrm{eV/\Ang}$). \\
 \texttt{UPSTREAM-04} & \texttt{Patch 0004} (staged) & \texttt{CERT-15}, \texttt{CERT-16} & Decouples offline \texttt{float64} divided differences from \texttt{float32} Horner tables ($1,327\times$ accuracy gain) and enables physical Sobolev-$H^1$ \texttt{DPA-4c} low-rank SVD ($0/3 \to 3/3$ activation). \\
 \bottomrule
 \end{tabular}

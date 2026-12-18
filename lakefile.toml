@@ -22,6 +22,7 @@ precompileModules = false
 [[lean_lib]]
 name = "FormalTests"
 roots = [
+  "Main",
   "Tests.AxiomAudit",
   "Tests.ReferenceCheck",
 ]

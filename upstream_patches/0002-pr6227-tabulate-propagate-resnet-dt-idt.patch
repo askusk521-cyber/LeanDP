@@ -87,7 +87,7 @@ index 46bc774..48b250e 100644
              if (tt[0] not in range(self.repinit.ntypes)) or (
                  tt[1] not in range(self.repinit.ntypes)
 diff --git a/deepmd/utils/tabulate_math.py b/deepmd/utils/tabulate_math.py
-index 401840e..9c8d45f 100644
+index 401840e..94c9a38 100644
 --- a/deepmd/utils/tabulate_math.py
 +++ b/deepmd/utils/tabulate_math.py
 @@ -175,9 +175,14 @@ def unaggregated_dy_dx(
@@ -180,7 +180,7 @@ index 401840e..9c8d45f 100644
 +            idt = self._idt_backend[layer_key][idx]
              if layer == 0:
                  xbar = xp.matmul(xx, matrix) + bias
-+                act = self._layer_0(xx, matrix, bias)
++                act = self._activation_fn(xbar)
 +                dy_act = unaggregated_dy_dx_s(
 +                    act,
 +                    matrix,
@@ -261,7 +261,7 @@ index 401840e..9c8d45f 100644
 +                    dy2 = dy2_act
              else:
                  ybar = xp.matmul(yy, matrix) + bias
-+                act = self._layer_0(yy, matrix, bias)
++                act = self._activation_fn(ybar)
 +                scaled_act = act * idt if idt is not None else act
                  if self.neuron[layer] == self.neuron[layer - 1]:
 -                    zz = self._layer_0(yy, matrix, bias) + yy
@@ -337,7 +337,23 @@ index 401840e..9c8d45f 100644
                  dy = dz
                  yy = zz
  
-@@ -524,72 +518,84 @@ class DPTabulate(BaseTabulate):
+@@ -469,15 +463,6 @@ class DPTabulate(BaseTabulate):
+         d2 = to_numpy_array(dy2).astype(self.data_type)
+         return vv, dd, d2
+ 
+-    def _layer_0(self, x: Any, w: Any, b: Any) -> Any:
+-        xp = array_api_compat.array_namespace(x, w, b)
+-        return self._activation_fn(xp.matmul(x, w) + b)
+-
+-    def _layer_1(self, x: Any, w: Any, b: Any) -> tuple[Any, Any]:
+-        xp = array_api_compat.array_namespace(x, w, b)
+-        t = xp.concat([x, x], axis=1)
+-        return t, self._activation_fn(xp.matmul(x, w) + b) + t
+-
+     def _get_descrpt_type(self) -> str:
+         """Determine descriptor type from serialized data."""
+         data = self.descrpt.serialize()
+@@ -524,72 +509,52 @@ class DPTabulate(BaseTabulate):
              raise RuntimeError("Unsupported descriptor")
          return layer_size
  
@@ -349,14 +365,16 @@ index 401840e..9c8d45f 100644
          result = {}
          for layer in range(1, self.layer_size + 1):
              result["layer_" + str(layer)] = []
-             if self.descrpt_type == "Atten":
+-            if self.descrpt_type == "Atten":
 -                node = self.embedding_net_nodes[0]["layers"][layer - 1]["@variables"][
 -                    var_name
 -                ]
++            if self.descrpt_type in ("Atten", "T_TEBD"):
 +                vars_d = self.embedding_net_nodes[0]["layers"][layer - 1]["@variables"]
 +                node = vars_d.get(var_name) if optional else vars_d[var_name]
                  result["layer_" + str(layer)].append(node)
-             elif self.descrpt_type == "A":
+-            elif self.descrpt_type == "A":
++            elif self.descrpt_type in ("A", "R"):
                  if self.type_one_side:
                      for ii in range(self.ntypes):
                          if not self._all_excluded(ii):
@@ -400,51 +418,37 @@ index 401840e..9c8d45f 100644
 +                        ][layer - 1]["@variables"]
 +                        node = vars_d.get(var_name) if optional else vars_d[var_name]
                          result["layer_" + str(layer)].append(node)
-             elif self.descrpt_type == "T_TEBD":
+-            elif self.descrpt_type == "T_TEBD":
 -                node = self.embedding_net_nodes[0]["layers"][layer - 1]["@variables"][
 -                    var_name
 -                ]
-+                vars_d = self.embedding_net_nodes[0]["layers"][layer - 1]["@variables"]
-+                node = vars_d.get(var_name) if optional else vars_d[var_name]
-                 result["layer_" + str(layer)].append(node)
-             elif self.descrpt_type == "R":
-                 if self.type_one_side:
-                     for ii in range(self.ntypes):
-                         if not self._all_excluded(ii):
+-                result["layer_" + str(layer)].append(node)
+-            elif self.descrpt_type == "R":
+-                if self.type_one_side:
+-                    for ii in range(self.ntypes):
+-                        if not self._all_excluded(ii):
 -                            node = self.embedding_net_nodes[ii]["layers"][layer - 1][
-+                            vars_d = self.embedding_net_nodes[ii]["layers"][layer - 1][
-                                 "@variables"
+-                                "@variables"
 -                            ][var_name]
-+                            ]
-+                            node = (
-+                                vars_d.get(var_name) if optional else vars_d[var_name]
-+                            )
-                             result["layer_" + str(layer)].append(node)
-                         else:
+-                            result["layer_" + str(layer)].append(node)
+-                        else:
 -                            result["layer_" + str(layer)].append(np.array([]))
-+                            result["layer_" + str(layer)].append(empty_excluded)
-                 else:
-                     for ii in range(self.ntypes * self.ntypes):
-                         if (
-                             ii // self.ntypes,
-                             ii % self.ntypes,
-                         ) not in self.exclude_types:
+-                else:
+-                    for ii in range(self.ntypes * self.ntypes):
+-                        if (
+-                            ii // self.ntypes,
+-                            ii % self.ntypes,
+-                        ) not in self.exclude_types:
 -                            node = self.embedding_net_nodes[
-+                            vars_d = self.embedding_net_nodes[
-                                 (ii % self.ntypes) * self.ntypes + ii // self.ntypes
+-                                (ii % self.ntypes) * self.ntypes + ii // self.ntypes
 -                            ]["layers"][layer - 1]["@variables"][var_name]
-+                            ]["layers"][layer - 1]["@variables"]
-+                            node = (
-+                                vars_d.get(var_name) if optional else vars_d[var_name]
-+                            )
-                             result["layer_" + str(layer)].append(node)
-                         else:
+-                            result["layer_" + str(layer)].append(node)
+-                        else:
 -                            result["layer_" + str(layer)].append(np.array([]))
-+                            result["layer_" + str(layer)].append(empty_excluded)
              else:
                  raise RuntimeError("Unsupported descriptor")
          return result
-@@ -600,6 +606,9 @@ class DPTabulate(BaseTabulate):
+@@ -600,6 +565,9 @@ class DPTabulate(BaseTabulate):
      def _get_matrix(self) -> Any:
          return self._get_network_variable("w")
  
@@ -454,6 +458,21 @@ index 401840e..9c8d45f 100644
      def _convert_numpy_to_tensor(self) -> None:
          """No-op: data stays as numpy arrays."""
          pass
+diff --git a/doc/freeze/compress.md b/doc/freeze/compress.md
+index c56d881..dc331dc 100644
+--- a/doc/freeze/compress.md
++++ b/doc/freeze/compress.md
+@@ -157,6 +157,10 @@ Model compression, with little loss of accuracy, can greatly speed up MD inferen
+ 
+ The model compression interface requires the version of DeePMD-kit used in the original model generation should be `2.0.0-alpha.0` or above. If one has a frozen 1.2 or 1.3 model, one can upgrade it through the `dp convert-from` interface. (eg: `dp convert-from 1.2/1.3 -i old_frozen_model.pb -o new_frozen_model.pb`)
+ 
++> [!WARNING]
++> **Recompressing `resnet_dt=True` descriptor models (`dpmodel`, PyTorch, PyTorch-Exportable, JAX)**:
++> Earlier versions of `DPTabulate` omitted the per-layer embedding-net residual timestep (`idt`) when computing spline polynomial coefficients for descriptors with `resnet_dt=True` (such as `se_e2_a` and `se_r`). Because compressed spline tables are baked into the saved artifact at compression time, upgrading DeePMD-kit and loading an existing compressed model does **not** repair previously saved tables. Any affected model compressed with an earlier version must be recompressed from the original uncompressed model using `dp compress`.
++
+ **Acceptable descriptor type**
+ 
+ Not any descriptor supports model compression.
 diff --git a/source/tests/common/dpmodel/test_model_compression_resnet_dt.py b/source/tests/common/dpmodel/test_model_compression_resnet_dt.py
 new file mode 100644
 index 0000000..61e9bd2

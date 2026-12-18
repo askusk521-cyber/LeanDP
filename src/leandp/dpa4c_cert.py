@@ -414,7 +414,7 @@ def build_dpa4c_tables(
     v_scale_unw = np.maximum(np.max(np.abs(val_sc), axis=0), tiny)
     s_scale_unw = np.maximum(np.max(np.abs(fst_sc), axis=0), tiny)
 
-    if low_rank_mode == "upstream":
+    if low_rank_mode in ("upstream", "upstream_forced"):
         # Exact mirror of `graph_compress.py:867-896`
         samples = (
             np.concatenate([val_sc, fst_sc * STOCK_LOW_RANK_SLOPE_LENGTH], axis=0) / v_scale_unw
@@ -457,6 +457,8 @@ def build_dpa4c_tables(
             np.all(val_err_unw <= STOCK_LOW_RANK_TOLERANCE * v_scale_unw)
             and np.all(slp_err_unw <= STOCK_LOW_RANK_TOLERANCE * s_scale_unw)
         )
+    elif low_rank_mode == "upstream_forced":
+        adopted = True
     else:
         adopted = bool(phys_gated_slp_err <= sobolev_rel_tol * max(max_phys_gated_slp, tiny))
 
@@ -1107,15 +1109,22 @@ def certify_dpa4c_checkpoint(
 
     rows: list[dict[str, Any]] = []
     violations = 0
+    eligible_lr = int(descrpt.channels) in COMPILED_LOW_RANK_BASIS
     for h_q, lc in zip(strides, lean_certs, strict=True):
         h_f = float(h_q)
         art_full = build_dpa4c_tables(descrpt, h_f, low_rank_mode="none", min_nbor_dist=r_min_f)
         art_act = build_dpa4c_tables(
             descrpt, h_f, low_rank_mode=low_rank_mode, min_nbor_dist=r_min_f
         )
+        art_forced = (
+            build_dpa4c_tables(descrpt, h_f, low_rank_mode="upstream_forced", min_nbor_dist=r_min_f)
+            if eligible_lr
+            else None
+        )
 
         emp_full = 0.0
         emp_act = 0.0
+        emp_forced: float | None = 0.0 if art_forced is not None else None
         for (cf, tf, cellf), f_ref in zip(probe_frames, ref_forces, strict=True):
             _, f_full = eval_dpa4c_energy_and_forces(model, cf, tf, cellf, table_artifacts=art_full)
             emp_full = max(emp_full, float(np.max(np.linalg.norm(f_full - f_ref, axis=-1))))
@@ -1126,10 +1135,23 @@ def certify_dpa4c_checkpoint(
                 emp_act = max(emp_act, float(np.max(np.linalg.norm(f_lr - f_ref, axis=-1))))
             else:
                 emp_act = emp_full
+            if art_forced is not None and emp_forced is not None:
+                _, f_forced = eval_dpa4c_energy_and_forces(
+                    model, cf, tf, cellf, table_artifacts=art_forced
+                )
+                emp_forced = max(
+                    emp_forced, float(np.max(np.linalg.norm(f_forced - f_ref, axis=-1)))
+                )
 
         viol = emp_act > lc.certified_force_bound
         if viol:
             violations += 1
+
+        force_gain_3d = (
+            float(emp_forced) / max(emp_act, 1.0e-30)
+            if emp_forced is not None and emp_act > 0.0
+            else 1.0
+        )
 
         rows.append(
             {
@@ -1138,6 +1160,8 @@ def certify_dpa4c_checkpoint(
                 "table_segments": lc.table_segments,
                 "empirical_fullrank_fp32_max_force_error": emp_full,
                 "empirical_active_max_force_error": emp_act,
+                "empirical_forced_stock_svd_max_force_error": emp_forced,
+                "sobolev_vs_forced_stock_3d_force_gain": force_gain_3d,
                 "certified_force_bound": lc.certified_force_bound,
                 "peano_force_bound": lc.peano_force_bound,
                 "low_rank_force_bound": lc.low_rank_force_bound,
@@ -1151,13 +1175,13 @@ def certify_dpa4c_checkpoint(
             }
         )
 
-    # Pick cache-optimal certified stride (default target: L-curve knee)
+    # Pick cache-optimal certified stride (L-curve knee: Peano <= 2 * asymptotic floor)
     best_row = next(
         (
             r
             for r in rows
             if r["peano_force_bound"]
-            <= max(r["horner_fp32_force_bound"], r["low_rank_force_bound"], 1.0e-4)
+            <= 2.0 * max(r["horner_fp32_force_bound"], r["low_rank_force_bound"], 1.0e-4)
         ),
         rows[-1],
     )
@@ -1192,6 +1216,12 @@ def certify_dpa4c_checkpoint(
         "cache_optimal_active_table_bytes": best_row["active_table_bytes"],
         "cache_optimal_memory_reduction_factor": best_row["memory_reduction_vs_stock_0p002"],
         "cache_optimal_empirical_force_error": best_row["empirical_active_max_force_error"],
+        "cache_optimal_forced_stock_svd_force_error": best_row[
+            "empirical_forced_stock_svd_max_force_error"
+        ],
+        "cache_optimal_sobolev_vs_forced_stock_3d_force_gain": best_row[
+            "sobolev_vs_forced_stock_3d_force_gain"
+        ],
         "bound_violation_count": violations,
         "stride_sweep": rows,
     }
@@ -1226,6 +1256,22 @@ def run_dpa4c_certification_and_lowrank_unlock(
             stock_lr_activated += int(bool(rep["stock_upstream_low_rank_adopted"]))
             leandp_lr_activated += int(bool(rep["leandp_sobolev_low_rank_adopted"]))
 
+    eligible_reports = [
+        r for r in reports.values() if int(r["channels"]) in COMPILED_LOW_RANK_BASIS
+    ]
+    forced_errs = [
+        float(row["empirical_forced_stock_svd_max_force_error"])
+        for r in eligible_reports
+        for row in r["stride_sweep"]
+        if row["stride_angstrom"] <= 0.0401
+        and row["empirical_forced_stock_svd_max_force_error"] is not None
+    ]
+    force_gains_3d = [
+        float(row["sobolev_vs_forced_stock_3d_force_gain"])
+        for r in eligible_reports
+        for row in r["stride_sweep"]
+        if row["stride_angstrom"] <= 0.0401
+    ]
     manifest: dict[str, Any] = {
         "benchmark": (
             "LeanDP v2.0 - Native Lean 4 DPA-4c L-Curve & Sobolev Low-Rank Mega-Kernel Unlock"
@@ -1243,6 +1289,10 @@ def run_dpa4c_certification_and_lowrank_unlock(
         "max_sobolev_slope_gain_factor": max(
             r["sobolev_vs_stock_phys_slope_gain"] for r in reports.values()
         ),
+        "forced_stock_svd_min_force_error_ev_ang": min(forced_errs) if forced_errs else 0.0,
+        "forced_stock_svd_max_force_error_ev_ang": max(forced_errs) if forced_errs else 0.0,
+        "min_sobolev_vs_forced_stock_3d_force_gain": min(force_gains_3d) if force_gains_3d else 1.0,
+        "max_sobolev_vs_forced_stock_3d_force_gain": max(force_gains_3d) if force_gains_3d else 1.0,
         "models": reports,
     }
     if write_manifest:

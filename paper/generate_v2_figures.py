@@ -104,7 +104,7 @@ def plot_v2_fig1_controlled_approx_overview(manifests_dir: Path, out_dir: Path) 
     ]
     vals = [
         float(fp32["resnet_dt_unlock_audit"]["se_e2_a_stock_silent_corruption_force_err_ev_a"]),
-        2.65,
+        float(dpa4c.get("forced_stock_svd_max_force_error_ev_ang", 2.65)),
         0.035,
         float(air_row["empirical_active_max_force_error"]),
         float(finest_w["stock_f32_max_force_error"]),
@@ -508,9 +508,17 @@ def plot_v2_fig3_tcb_and_dual_unlocks(manifests_dir: Path, out_dir: Path) -> Non
                 linewidth=1.6,
                 label="DPA4C-Air full-rank fp32 spline",
             )
-    # Show forced stock unweighted [0, r_c] SVD force error floor (1.29-2.65 eV/A)
+    # Show forced stock unweighted [0, r_c] SVD force error floor from manifest
+    f_min = float(dpa4c.get("forced_stock_svd_min_force_error_ev_ang", 1.29))
+    f_max = float(dpa4c.get("forced_stock_svd_max_force_error_ev_ang", 2.65))
+    g_min = float(dpa4c.get("min_sobolev_vs_forced_stock_3d_force_gain", 40.1))
+    g_max = float(dpa4c.get("max_sobolev_vs_forced_stock_3d_force_gain", 224.5))
     ax.axhspan(
-        1.29, 2.65, color=C_ORANGE, alpha=0.14, label="Forced stock [0, r_c] SVD (1.29–2.65 eV/Å)"
+        f_min,
+        f_max,
+        color=C_ORANGE,
+        alpha=0.14,
+        label=f"Forced stock [0, r_c] SVD ({f_min:.2f}–{f_max:.2f} eV/Å)",
     )
     ax.axhline(
         0.035,
@@ -523,7 +531,7 @@ def plot_v2_fig3_tcb_and_dual_unlocks(manifests_dir: Path, out_dir: Path) -> Non
         0.04,
         0.14,
         (
-            "40.1x–224.5x lower 3D force error\n"
+            f"{g_min:.1f}x–{g_max:.1f}x lower 3D force error\n"
             "than forced stock [0, r_c] SVD;\n"
             "0/40 leandp-cert bound violations"
         ),
@@ -536,7 +544,7 @@ def plot_v2_fig3_tcb_and_dual_unlocks(manifests_dir: Path, out_dir: Path) -> Non
             "alpha": 0.93,
         },
     )
-    ax.set_ylim(5.0e-5, 8.0)
+    ax.set_ylim(5.0e-5, max(8.0, f_max * 2.5))
     ax.set_title("(c) Breakthrough A: DPA-4c Smooth Low-Rank L-Curve (CERT-15)")
     ax.set_xlabel("Uniform radial spline stride $h$ (Å)")
     ax.set_ylabel("Empirical 3D atomic force error (eV/Å)")
@@ -545,13 +553,14 @@ def plot_v2_fig3_tcb_and_dual_unlocks(manifests_dir: Path, out_dir: Path) -> Non
 
     # (d) DPA-4c GPU active table cache reduction (MB -> KB) & 0/3 -> 3/3 low-rank activation
     ax = axes[1, 1]
-    m_list = [
-        ("DPA4C-Nano-OMol25-100M-v20260820", "Nano\n(C=32)"),
-        ("DPA4C-Mini-OMol25-100M-v20260820", "Mini\n(C=48)"),
-        ("DPA4C-Neo-OMol25-100M-v20260820", "Neo*\n(C=64)"),
-        ("DPA4C-Air-OMol25-100M-v20260820", "Air*\n(C=64)"),
-        ("DPA4C-Plus-OMol25-100M-v20260820", "Plus*\n(C=128)"),
+    m_specs = [
+        ("DPA4C-Nano-OMol25-100M-v20260820", "Nano"),
+        ("DPA4C-Mini-OMol25-100M-v20260820", "Mini"),
+        ("DPA4C-Neo-OMol25-100M-v20260820", "Neo*"),
+        ("DPA4C-Air-OMol25-100M-v20260820", "Air*"),
+        ("DPA4C-Plus-OMol25-100M-v20260820", "Plus*"),
     ]
+    m_list = [(k, f"{short}\n(C={int(dpa4c['models'][k]['channels'])})") for k, short in m_specs]
     xm = np.arange(len(m_list))
     stock_kb = [
         float(dpa4c["models"][k]["stock_default_0p002_table_bytes"]) / 1024.0 for k, _ in m_list
@@ -908,7 +917,7 @@ def plot_v2_fig5_9manifold_6stack_and_upstream_prs(manifests_dir: Path, out_dir:
         0.81,
         (
             f"Upstream deepmd-kit impact:\n"
-            f"{n_prs} LGTM PRs (#6226, #6227)\n"
+            f"{n_prs} open PRs (#6226, #6227)\n"
             f"+ {len(up['entries']) - n_prs} constructive patches"
         ),
         transform=ax.transAxes,

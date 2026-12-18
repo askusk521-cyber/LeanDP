@@ -77,7 +77,7 @@ def _rehydrate_energy_model_dict(raw_dict: dict[str, Any]) -> EnergyModel:
 
     emb_nets = desc_d["embeddings"]["networks"]
     for idx, net_ser in enumerate(emb_nets):
-        key = (idx,) if descrpt.type_one_side else (idx // len(type_map), idx % len(type_map))
+        key = (idx,) if descrpt.type_one_side else (idx % len(type_map), idx // len(type_map))
         target_net = descrpt.embeddings[key]
         for lyr_obj, lyr_ser in zip(target_net.layers, net_ser["layers"], strict=True):
             v = lyr_ser["@variables"]

@@ -22,6 +22,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import pickle
 import struct
 import zipfile
@@ -42,6 +43,11 @@ from leandp.dpa4c_cert import (
 from leandp.fp32_tabulate import (
     convert_dpmodel_to_native_float32,
     synthesize_exact_compressed_dpmodel,
+)
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_UPSTREAM_DEEPMD_ROOT = Path(
+    os.environ.get("DEEPMD_KIT_ROOT", str(_REPO_ROOT.parent / "deepmd-kit"))
 )
 
 
@@ -200,7 +206,7 @@ COMMUNITY_CORPUS_CATALOG: tuple[CorpusEntrySpec, ...] = (
         "Water-SCAN-DPA4",
         "DPA-4 (v1.1+)",
         "Gen-4 (DPA-4)",
-        "/home/lhshen/deepmd-kit/examples/water/dpa4/lmp/pretrained.pt",
+        str(_UPSTREAM_DEEPMD_ROOT / "examples/water/dpa4/lmp/pretrained.pt"),
         "https://github.com/deepmodeling/deepmd-kit/blob/devel/examples/water/dpa4/lmp/pretrained.pt",
         "SCAN-DFT Liquid Water",
         0.100,
@@ -238,7 +244,7 @@ COMMUNITY_CORPUS_CATALOG: tuple[CorpusEntrySpec, ...] = (
         "Water-SCAN-DPA2",
         "DPA-2",
         "Gen-2 (DPA-1/2)",
-        "/home/lhshen/deepmd-kit/examples/water/dpa2/frozen_model.pth",
+        str(_UPSTREAM_DEEPMD_ROOT / "examples/water/dpa2/frozen_model.pth"),
         "https://github.com/deepmodeling/deepmd-kit/blob/devel/examples/water/dpa2/frozen_model.pth",
         "SCAN-DFT Liquid Water",
         0.100,
@@ -248,7 +254,7 @@ COMMUNITY_CORPUS_CATALOG: tuple[CorpusEntrySpec, ...] = (
         "Water-SCAN-SeA-PT",
         "se_e2_a",
         "Gen-1 (se_e2_a/se_r)",
-        "/home/lhshen/deepmd-kit/source/tests/infer/deeppot_sea.pth",
+        str(_UPSTREAM_DEEPMD_ROOT / "source/tests/infer/deeppot_sea.pth"),
         "https://github.com/deepmodeling/deepmd-kit/blob/devel/source/tests/infer/deeppot_sea.pth",
         "SCAN-DFT Liquid Water (TorchScript)",
         0.100,
@@ -329,7 +335,7 @@ COMMUNITY_CORPUS_CATALOG: tuple[CorpusEntrySpec, ...] = (
         "LeanDP-Frozen-Water-SeA",
         "se_e2_a",
         "Gen-1 (se_e2_a/se_r)",
-        "/home/lhshen/leanDP/datasets/frozen/water_spc_se_e2_a.dp",
+        str(_REPO_ROOT / "datasets/frozen/water_spc_se_e2_a.dp"),
         "https://github.com/askusk521-cyber/LeanDP/blob/main/datasets/frozen/water_spc_se_e2_a.dp",
         "Condensed Liquid Water (.dp HDF5)",
         0.100,
@@ -338,7 +344,7 @@ COMMUNITY_CORPUS_CATALOG: tuple[CorpusEntrySpec, ...] = (
         "LeanDP-Frozen-Cu-SeA",
         "se_e2_a",
         "Gen-1 (se_e2_a/se_r)",
-        "/home/lhshen/leanDP/datasets/frozen/copper_fcc_se_e2_a.dp",
+        str(_REPO_ROOT / "datasets/frozen/copper_fcc_se_e2_a.dp"),
         "https://github.com/askusk521-cyber/LeanDP/blob/main/datasets/frozen/copper_fcc_se_e2_a.dp",
         "FCC Copper Metal (.dp HDF5)",
         0.085,
@@ -347,7 +353,7 @@ COMMUNITY_CORPUS_CATALOG: tuple[CorpusEntrySpec, ...] = (
         "LeanDP-Frozen-Cu-SeR",
         "se_r",
         "Gen-1 (se_e2_a/se_r)",
-        "/home/lhshen/leanDP/datasets/frozen/copper_fcc_se_r.dp",
+        str(_REPO_ROOT / "datasets/frozen/copper_fcc_se_r.dp"),
         "https://github.com/askusk521-cyber/LeanDP/blob/main/datasets/frozen/copper_fcc_se_r.dp",
         "FCC Copper Radial (.dp HDF5)",
         0.085,
@@ -356,7 +362,7 @@ COMMUNITY_CORPUS_CATALOG: tuple[CorpusEntrySpec, ...] = (
         "LeanDP-Frozen-Malonaldehyde-SeA",
         "se_e2_a",
         "Gen-1 (se_e2_a/se_r)",
-        "/home/lhshen/leanDP/datasets/frozen/malonaldehyde_reactive_se_e2_a.dp",
+        str(_REPO_ROOT / "datasets/frozen/malonaldehyde_reactive_se_e2_a.dp"),
         "https://github.com/askusk521-cyber/LeanDP/blob/main/datasets/frozen/malonaldehyde_reactive_se_e2_a.dp",
         "Intramolecular Proton Transfer (.dp HDF5)",
         0.090,

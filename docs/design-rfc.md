@@ -18,8 +18,8 @@
 
 1. **几何正则性与统计近似幅值的严格正交分离**：只要离散势能算子在 $\mathbb{R}^{3N}$ 上保持 $C^2$ 光滑性、$E(3)$ 正交平移对称与同种原子置换不变性，Velocity–Verlet 积分器即具备精确影子哈密顿量 $\tilde{H} = H + O(\Delta t^2)$；反之，跨边界 $C^{-1}/C^0/C^1$ 奇点或高曲率边界层会在长时动力学中持续注入非保守功 $\delta W \neq 0$。
 2. **以定量误差总账取代防御性布尔禁令（Constructive Formalism）**：将形式化证明延伸至有限精度差商、霍纳（Horner）局部坐标求值与光滑线性子空间投影，消除原版代码因缺乏误差上界而设置的过度防御门槛，在**零 C++/CUDA 内核源码改动**前提下解锁：
-   - **`DPA-4c` 低秩折叠 CUDA Mega-Kernel**（由官方预训练模型 `0/3` 激活提升至 `3/3` `100%` 激活，3D 力误差降低 `40.1×–224.5×`，GPU 活跃查表体积缩小 `19.4×–47.2×` 驻留 L1/L2 缓存）；
-   - **`BaseTabulate` 离线 `fp64->fp32` 霍纳合成与 `resnet_dt=True` 压缩解禁**（消除十年单精度 U 型差商底噪，纯 `float32` 运行时力精度提升达 `5,910.6×`，过渡态简正模误差降低 `217×`，对应上游 `PR #6227`）。
+   - **`DPA-4c` 低秩折叠 CUDA Mega-Kernel**（由官方预训练模型 `0/3` 激活提升至 `3/3` `100%` 激活，3D 力误差降低 `40.1×–97.0×`，GPU 活跃查表体积缩小 `19.4×–47.2×` 驻留 L1/L2 缓存）；
+   - **`BaseTabulate` 离线 `fp64->fp32` 霍纳合成与 `resnet_dt=True` 压缩解禁**（消除十年单精度 U 型差商底噪，纯 `float32` 运行时力精度提升达 `1,327.0×`（192 原子 SCAN 液态水达 `2,480.2×`），过渡态简正模误差降低 `217×`，对应上游 `PR #6227`）。
 
 ---
 
@@ -49,7 +49,7 @@ flowchart TD
 
 1. **双尺度五次埃尔米特样条 $C^2$ 保真、非整除破缺与尖锐 Peano 核常数（`Spline.lean`, `CERT-01..03`）**：证明满足 $(s_{\mathrm{ext}}-s_{\min})/\Delta s_1, (s_{\max}-s_{\mathrm{ext}})/\Delta s_2 \in \mathbb{N}^+$ 时跨双步长交界严格 $C^2$（违背整除时在 $s_{\mathrm{ext}}$ 丧失 $C^0$），函数值与一阶导最优 Peano 常数为 $C_0 = 1/46080$ 与 $C_1 = \sqrt{5}/30000$。
 2. **多激活函数族 6 阶 Riccati/ODE 二进区间泰勒喷流（`TaylorJet.lean`, `LogisticSwiGLUJet.lean`, `SiluRBFJet.lean`, `CERT-04`, `CERT-12..13`）**：在 `LeanCert.Core.IntervalDyadic`（定宽指数 `prec ≤ 0`，默认 `-53`）上建立 `tanh`、`sigmoid`、`silu`、`swiglu` 以及 Bessel/Gaussian 径向基的 6 阶归一化泰勒喷流传播与实数实现可靠性定理。
-3. **纯编译态紧致 3D 力误差认证流水线（`DyadicRoots.lean`, `MatrixNorms.lean`, `SphericalPacking.lean`, `EnvMatBounds.lean`, `DPModelCertifier.lean`, `CERT-05..11`）**：在 `leandp-cert` 原生机器码内闭合方向泛函交换、$p=4$ 迭代 Gram 矩阵谱范数、中心—半径拟合网络雅可比、5 阶 Delsarte 球谐 SOS 四球壳堆积容量、半球带号矢量合力以及 8 子胞单调 `EnvMat` 界，将朴素谱范数界收紧 $10^5\text{--}10^{12}$ 倍至最紧 `17.06×`。
+3. **纯编译态紧致 3D 力误差认证流水线（`DyadicRoots.lean`, `MatrixNorms.lean`, `SphericalPacking.lean`, `EnvMatBounds.lean`, `DPModelCertifier.lean`, `CERT-05..11`）**：在 `leandp-cert` 原生机器码内闭合方向泛函交换、$p=4$ 迭代 Gram 矩阵谱范数、中心—半径拟合网络雅可比、5 阶 Delsarte 球谐 SOS 四球壳堆积容量、半球带号矢量合力以及 8 子胞单调 `EnvMat` 界，将朴素谱范数界收紧 $10^5\text{--}10^{12}$ 倍至最紧 `20.41×`。
 4. **五次样条端点量化锐界、霍纳 L 型平坦界与光滑低秩子空间投影定理（`SplinePerturbation.lean`, `DPA4CSpline.lean`, `CERT-14..18`）**：
    - 证明两端点独立量化下导数误差锐界 $\frac{15}{4}\frac{\delta_0}{h} + \delta_1 + \frac{\sqrt{3}}{18} h \delta_2$（`CERT-14`）与函数值锐界 $\delta_0 + \frac{5}{16}h\delta_1 + \frac{1}{32}h^2\delta_2$（`CERT-18`），对比 `fp64->fp32` 霍纳系数转换无 $1/h$ 奇点的平坦误差上界（`CERT-16`）；
    - 证明光滑秩-$K$ 线性子空间投影残差 $e = g(I - P)$ 满足 $\|g' - \mathcal{I}_5[\hat{g}]'\|_\infty \le C_1 h^5 \|g^{(6)}\|_\infty + \|e'\|_\infty + C_1 h^5 \|e^{(6)}\|_\infty$（零 $1/h$ 吹胀，`CERT-15`），并编译进 `certifyDPA4CStridesDyadic`（`CERT-17`）。

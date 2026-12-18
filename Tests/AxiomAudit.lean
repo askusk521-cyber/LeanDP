@@ -29,6 +29,7 @@ public section
 /-! ## 1. `assert_no_sorry` & `#assert_trust kernel` Pins on Flagship Theorems -/
 
 assert_no_sorry LeanDP.Spec.ExtReal.safeForVectorNormPullback_no_nan
+assert_no_sorry LeanDP.Spec.contDiff_two_splice
 assert_no_sorry LeanDP.Spec.quinticSwitch_contDiff_two
 assert_no_sorry LeanDP.Spec.quinticSwitch_not_contDiff_three
 assert_no_sorry LeanDP.Spec.expSwitchMasked_not_continuousAt_rc
@@ -65,6 +66,7 @@ assert_no_sorry LeanDP.Cert.quinticHermite_twoEndpoint_value_perturbation_sharp
 assert_no_sorry LeanDP.Exe.handleCertifyJson
 
 #assert_trust kernel LeanDP.Spec.ExtReal.safeForVectorNormPullback_no_nan
+#assert_trust kernel LeanDP.Spec.contDiff_two_splice
 #assert_trust kernel LeanDP.Spec.quinticSwitch_contDiff_two
 #assert_trust kernel LeanDP.Spec.quinticSwitch_not_contDiff_three
 #assert_trust kernel LeanDP.Spec.expSwitchMasked_not_continuousAt_rc
