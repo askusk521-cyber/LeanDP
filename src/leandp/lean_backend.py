@@ -232,6 +232,29 @@ class LeanDPModelStrideBound:
 
 
 @dataclass(frozen=True, slots=True)
+class LeanVerifiedSeRCert:
+    """Certificate returned by theorem-backed ``certify_se_r_verified`` (CompCert-style)."""
+
+    stride0: Fraction
+    eps_mach: Fraction
+    s_min: Fraction
+    s_ext: Fraction
+    certified_force_bound_rat: Fraction
+    certified_force_bound_str: str
+    certified_force_bound_sci: str
+    soundness_tier: str
+    theorem: str
+    engine: str
+    prec: int
+    depth: int
+    explicit_assumptions: tuple[str, ...]
+
+    @property
+    def certified_force_bound(self) -> float:
+        return fraction_to_float64_upper(self.certified_force_bound_rat)
+
+
+@dataclass(frozen=True, slots=True)
 class LeanDPA4CStrideBound:
     """Exact rational `DPA-4c` force & low-rank bounds emitted by compiled ``leandp-cert``."""
 
@@ -583,6 +606,218 @@ def certify_dp_model_multi_eps_via_lean(
             raise RuntimeError("leandp-cert returned mismatched extra_results stride ordering")
         extras.append(parsed_extra)
     return (primary, *extras), rec_stride
+
+
+def _parse_rat_string(raw: object) -> Fraction:
+    """Fail-closed parser for ``"<num>/<den>"`` rational strings returned by ``leandp-cert``."""
+    if not isinstance(raw, str) or "/" not in raw:
+        raise ValueError(f"Expected '<num>/<den>' rational string, got: {raw!r}")
+    num_s, sep, den_s = raw.partition("/")
+    if not sep or "/" in den_s:
+        raise ValueError(f"Malformed rational string: {raw!r}")
+    num = int(num_s.strip())
+    den = int(den_s.strip())
+    if den <= 0:
+        raise ValueError(f"Non-positive denominator in rational string: {raw!r}")
+    return Fraction(num, den)
+
+
+def build_se_r_verified_payload(
+    model: Any,
+    *,
+    stride0: Fraction,
+    eps_mach: Fraction | float,
+    min_nbor_dist: Fraction,
+    s_min: Fraction | int | None = None,
+    s_ext: Fraction | int | None = None,
+    subdivisions: int = 256,
+    prec: int = -53,
+    depth: int = 12,
+) -> dict[str, object]:
+    """Build the fail-closed JSON payload for ``leandp-cert`` mode ``certify_se_r_verified``."""
+    from leandp.dp_audit import audit_dp_well_formedness
+    from leandp.fp32_tabulate import _spline5_switch_scalar
+
+    if stride0 <= 0:
+        raise ValueError(f"stride0 must be > 0, got {stride0}")
+    if min_nbor_dist <= 0:
+        raise ValueError(f"min_nbor_dist must be > 0, got {min_nbor_dist}")
+    if subdivisions <= 0:
+        raise ValueError(f"subdivisions must be > 0, got {subdivisions}")
+    if prec > 0:
+        raise ValueError(f"prec must be <= 0, got {prec}")
+    if depth < 0:
+        raise ValueError(f"depth must be >= 0, got {depth}")
+    if type(model.atomic_model).__name__ == "DPPropertyAtomicModel":
+        raise NotImplementedError("DPPropertyAtomicModel out_std scaling is not yet supported")
+    eps_q = eps_mach if isinstance(eps_mach, Fraction) else Fraction.from_float(float(eps_mach))
+    if eps_q < 0:
+        raise ValueError(f"eps_mach must be >= 0, got {eps_mach}")
+
+    wf = audit_dp_well_formedness(model)
+    if not wf.passed:
+        raise ValueError(f".dp model failed well-formedness pre-gates: {wf.violations}")
+    if wf.descriptor_activation.lower() != "tanh":
+        raise ValueError(
+            f"certify_se_r_verified requires 'tanh' embedding activation, "
+            f"got {wf.descriptor_activation!r}"
+        )
+
+    descrpt = model.atomic_model.descriptor
+    fitting = getattr(model.atomic_model, "fitting_net", None) or model.atomic_model.fitting
+    davg = np.asarray(descrpt.davg, dtype=np.float64)
+    dstd = np.asarray(descrpt.dstd, dtype=np.float64)
+    if davg.shape[-1] != 1:
+        raise ValueError("certify_se_r_verified only supports single-species se_r descriptors")
+    if int(descrpt.ntypes) != 1:
+        raise ValueError(
+            f"certify_se_r_verified requires single-species (ntypes=1), got {descrpt.ntypes}"
+        )
+    if float(getattr(descrpt, "env_protection", 0.0)) != 0.0:
+        raise ValueError("certify_se_r_verified requires env_protection == 0")
+    if bool(getattr(descrpt, "use_exp_switch", False)):
+        raise ValueError("certify_se_r_verified requires use_exp_switch == False")
+    if list(getattr(descrpt, "exclude_types", [])):
+        raise ValueError("certify_se_r_verified requires exclude_types == []")
+
+    sel_list = [int(x) for x in descrpt.get_sel()]
+    if len(sel_list) != 1 or sel_list[0] <= 0:
+        raise ValueError(f"Invalid single-species sel: {sel_list}")
+    sel = sel_list[0]
+    ng = int(descrpt.neuron[-1])
+
+    davg_vals = [Fraction.from_float(float(v)) for v in davg[..., 0].reshape(-1)]
+    dstd_vals = [Fraction.from_float(float(v)) for v in dstd[..., 0].reshape(-1)]
+    if len(set(davg_vals)) != 1 or len(set(dstd_vals)) != 1:
+        raise ValueError("certify_se_r_verified requires uniform davg and dstd across all slots")
+    mu0 = davg_vals[0]
+    sigma_r = dstd_vals[0]
+    if sigma_r <= 0:
+        raise ValueError(f"sigma_r must be > 0, got {sigma_r}")
+
+    emb_key = (0,) if bool(getattr(descrpt, "type_one_side", False)) else (0, 0)
+    emb_net = descrpt.embeddings[emb_key]
+    emb_layers = list(emb_net.layers)
+    if not emb_layers:
+        raise ValueError("Embedding network has zero layers")
+    emb_resnet_flags = [bool(lyr.resnet) for lyr in emb_layers]
+    if len(set(emb_resnet_flags)) != 1:
+        raise ValueError(
+            f"certify_se_r_verified requires uniform resnet flag across embedding layers, "
+            f"got {emb_resnet_flags}"
+        )
+    emb_resnet = all(emb_resnet_flags)
+    for idx, lyr in enumerate(emb_layers):
+        act = str(getattr(lyr, "activation_function", "tanh")).lower()
+        if act != "tanh":
+            raise ValueError(f"Embedding layer {idx} activation {act!r} != 'tanh'")
+
+    fnet = fitting.nets[()] if bool(getattr(fitting, "mixed_types", False)) else fitting.nets[(0,)]
+    fit_layers = _serialize_layers_for_lean(list(fnet.layers), include_fitting_meta=True)
+    if not fit_layers:
+        raise ValueError("Fitting network has zero layers")
+    fit_hidden = fit_layers[:-1]
+    fit_last = fit_layers[-1]
+    if int(fit_last["n_out"]) != 1:
+        raise ValueError(f"fit_last.n_out must be 1, got {fit_last['n_out']}")
+    if "idt" in fit_last and fit_last["idt"] is not None:
+        raise ValueError("certify_se_r_verified requires fit_last.idt to be absent/null")
+    if str(fit_last["activation"]).lower() not in {"none", "linear"}:
+        raise ValueError(
+            f"fit_last activation must be 'none' or 'linear', got {fit_last['activation']!r}"
+        )
+    for idx, hl in enumerate(fit_hidden):
+        if str(hl["activation"]).lower() != "tanh":
+            raise ValueError(f"fit_hidden[{idx}] activation {hl['activation']!r} != 'tanh'")
+
+    rcut_f = float(descrpt.get_rcut())
+    rcut_smth_f = float(descrpt.get_rcut_smth())
+    if s_min is None:
+        s_min_q = Fraction(math.floor(-mu0 / sigma_r), 1)
+    else:
+        s_min_q = s_min if isinstance(s_min, Fraction) else Fraction(int(s_min), 1)
+    if s_ext is None:
+        sw = _spline5_switch_scalar(float(min_nbor_dist), rcut_smth_f, rcut_f)
+        s_ext_q = Fraction(
+            math.ceil(((1.0 / float(min_nbor_dist)) * sw - float(mu0)) / float(sigma_r)), 1
+        )
+    else:
+        s_ext_q = s_ext if isinstance(s_ext, Fraction) else Fraction(int(s_ext), 1)
+
+    return {
+        "mode": "certify_se_r_verified",
+        "emb_layers": _serialize_layers_for_lean(emb_layers, include_fitting_meta=False),
+        "emb_resnet": emb_resnet,
+        "fit_hidden": fit_hidden,
+        "fit_last": fit_last,
+        "out_scale": _rat_to_json(Fraction(1, 1)),
+        "ng": ng,
+        "sel": sel,
+        "rcut": _rat_to_json(rcut_f),
+        "rcut_smth": _rat_to_json(rcut_smth_f),
+        "min_nbor_dist": _rat_to_json(min_nbor_dist),
+        "mu0": _rat_to_json(mu0),
+        "sigma_r": _rat_to_json(sigma_r),
+        "s_min": _rat_to_json(s_min_q),
+        "s_ext": _rat_to_json(s_ext_q),
+        "stride0": _rat_to_json(stride0),
+        "eps_mach": _rat_to_json(eps_q),
+        "subdivisions": int(subdivisions),
+        "prec": int(prec),
+        "depth": int(depth),
+    }
+
+
+def certify_se_r_verified_via_lean(
+    model: Any,
+    *,
+    stride0: Fraction,
+    eps_mach: Fraction | float,
+    min_nbor_dist: Fraction,
+    s_min: Fraction | int | None = None,
+    s_ext: Fraction | int | None = None,
+    subdivisions: int = 256,
+    prec: int = -53,
+    depth: int = 12,
+    repo_root: Path | None = None,
+) -> LeanVerifiedSeRCert:
+    """Invoke theorem-backed ``certify_se_r_verified`` (`certifySeRFunctional_sound`) via CLI."""
+    payload = build_se_r_verified_payload(
+        model,
+        stride0=stride0,
+        eps_mach=eps_mach,
+        min_nbor_dist=min_nbor_dist,
+        s_min=s_min,
+        s_ext=s_ext,
+        subdivisions=subdivisions,
+        prec=prec,
+        depth=depth,
+    )
+    resp = invoke_leandp_cert_raw(payload, repo_root=repo_root)
+    if resp.get("status") != "ok":
+        raise RuntimeError(f"leandp-cert certify_se_r_verified returned error: {resp}")
+    if resp.get("mode") != "certify_se_r_verified":
+        raise RuntimeError(f"Unexpected response mode: {resp.get('mode')!r}")
+    bound_str = resp["certified_force_bound"]
+    bound_rat = _parse_rat_string(bound_str)
+    s_min_q = _json_to_fraction(payload["s_min"])  # type: ignore[arg-type]
+    s_ext_q = _json_to_fraction(payload["s_ext"])  # type: ignore[arg-type]
+    eps_q = _json_to_fraction(payload["eps_mach"])  # type: ignore[arg-type]
+    return LeanVerifiedSeRCert(
+        stride0=stride0,
+        eps_mach=eps_q,
+        s_min=s_min_q,
+        s_ext=s_ext_q,
+        certified_force_bound_rat=bound_rat,
+        certified_force_bound_str=str(bound_str),
+        certified_force_bound_sci=str(resp["certified_force_bound_sci"]),
+        soundness_tier=str(resp["soundness_tier"]),
+        theorem=str(resp["theorem"]),
+        engine=str(resp["engine"]),
+        prec=int(resp["prec"]),
+        depth=int(resp["depth"]),
+        explicit_assumptions=tuple(str(x) for x in resp["explicit_assumptions"]),
+    )
 
 
 def certify_resnet_via_lean(

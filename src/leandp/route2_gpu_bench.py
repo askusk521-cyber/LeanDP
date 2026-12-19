@@ -1239,6 +1239,9 @@ def cmd_merge(out_dir: Path, output_path: Path) -> dict[str, Any]:
             "nve_drift_mev_atom_ns": _mean_sd_sem(
                 [r["nve"]["nve_drift_mev_atom_ns"] for r in runs]
             ),
+            "nve_abs_drift_mev_atom_ns": _mean_sd_sem(
+                [abs(r["nve"]["nve_drift_mev_atom_ns"]) for r in runs]
+            ),
             "nve_drift_first_half_mev_atom_ns": _mean_sd_sem(
                 [r["nve"]["nve_drift_first_half_mev_atom_ns"] for r in runs]
             ),
