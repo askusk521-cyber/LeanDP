@@ -72,4 +72,39 @@ public section
 #guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_multichannel_coherent_split
 #guard_msgs (drop info) in #check LeanDP.Cert.quinticHermite_multichannel_coherent_aligned_attained
 
+-- Cubic Hermite counterparts & quintic-vs-cubic ratio (`LeanDP/Cert/CubicSplinePerturbation.lean`):
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_twoEndpoint_deriv_value_diff_eq
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_twoEndpoint_deriv_perturbation_diff_le
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_twoEndpoint_deriv_value_diff_le
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_twoEndpoint_deriv_perturbation_sharp
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_twoEndpoint_deriv_perturbation_attained
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_midpoint_joint_deriv_le
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_midpoint_joint_deriv_attained
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_deriv_envelope_strict_lt_sum
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_fixedStep_coordPerturbation_deriv_le
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_fixedStep_uniformShift_deriv_le
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_fixedStep_alternatingShift_attained
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_multichannel_coherent_split
+#guard_msgs (drop info) in #check LeanDP.Cert.quintic_vs_cubic_rounding_sensitivity_ratio
+#guard_msgs (drop info) in #check LeanDP.Cert.cubicHermite_peano_bounds
+
+-- Single-species `se_r` specification & proved-sound parametric certifier (Route 2 Part B):
+#guard_msgs (drop info) in #check LeanDP.Spec.seRDescriptor_eq_slot_sum
+#guard_msgs (drop info) in #check LeanDP.Spec.seRDescriptor_mem_box
+#guard_msgs (drop info) in #check LeanDP.Spec.seRTotalEnergy_hasDerivAt_coord
+#guard_msgs (drop info) in #check LeanDP.Cert.vecNorm2UpperFunc_sound
+#guard_msgs (drop info) in #check LeanDP.Cert.opNormUpperFunc_sound
+#guard_msgs (drop info) in #check LeanDP.Cert.evalTanhNetFunc_sound
+#guard_msgs (drop info) in #check LeanDP.Cert.bisectRadialSeR_sound
+#guard_msgs (drop info) in #check LeanDP.Cert.subintervalEnvGradSeR_sound
+#guard_msgs (drop info) in #check LeanDP.Cert.delsarte4Shell_vector_sound
+#guard_msgs (drop info) in #check LeanDP.Cert.delsarte4Shell_scalar_sound
+#guard_msgs (drop info) in #check LeanDP.Cert.tanh_deriv_bounds
+#guard_msgs (drop info) in #check LeanDP.Cert.tanh_second_deriv_le
+#guard_msgs (drop info) in #check LeanDP.Cert.evalFitNetReal_hasFDerivAt
+#guard_msgs (drop info) in #check LeanDP.Cert.boundFitNetFunc_sound
+-- Executable pure-functional `def` proved sound by `certifySeRFunctional_sound`:
+#guard_msgs (drop info) in #check LeanDP.Cert.certifySeRFunctional
+#guard_msgs (drop info) in #check LeanDP.Cert.certifySeRFunctional_sound
+
 end

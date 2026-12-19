@@ -10,7 +10,7 @@ public import LeanDP
 /-!
 # `leandp-cert`: Fail-Closed Native Compiled Formal Certifier (`LeanDP-Cert` & `LeanCert`)
 
-Exposes three JSON certification protocols over `--stdin` / `--json` with strict **Fail-Closed**
+Exposes four JSON certification protocols over `--stdin` / `--json` with strict **Fail-Closed**
 deserialization (zero silent `0` or `[0, 0]` fallbacks on malformed denominators, inverted
 intervals, positive dyadic exponents, or mismatched tensor dimensions):
 
@@ -23,6 +23,9 @@ intervals, positive dyadic exponents, or mismatched tensor dimensions):
    certifier `certifyDPA4CStridesDyadic` (an executable `def` composed from kernel-checked leaf
    lemmas, consuming caller-supplied sensitivity parameters) across `Bessel`/`Gaussian` +
    `SwiGLUMLP` radial branches with low-rank SVD and `fp64→fp32` Horner bounds.
+4. **Proved-Sound `se_r` Mode (`mode = "certify_se_r_verified"`)**: Executes the pure-functional
+   certifier `LeanDP.Cert.certifySeRFunctional` backed end-to-end by the kernel-checked theorem
+   `LeanDP.Cert.certifySeRFunctional_sound` on a single-species `se_r` model and `(stride0, eps_mach)`.
 -/
 
 @[expose] public section
@@ -898,6 +901,143 @@ def handleResNetCertChecked (req : CertifyRequest) : Except String Json := do
     ("subintervals", Json.arr subResults)
   ]
 
+def padLeftZero (s : String) (width : Nat) : String :=
+  String.ofList (List.replicate (width - s.length) '0') ++ s
+
+def ratToSci (q : ℚ) : String :=
+  if q.num == 0 then "0.000000000000000e+00"
+  else
+    let sign := if q.num < 0 then "-" else ""
+    Id.run do
+      let mut num : Nat := q.num.natAbs
+      let mut den : Nat := q.den
+      let mut exp10 : Int := 0
+      for _ in [0 : num.log2 + den.log2 + 16] do
+        if num < den then num := num * 10; exp10 := exp10 - 1
+        else if num ≥ 10 * den then den := den * 10; exp10 := exp10 + 1
+        else break
+      let p15 : Nat := 1000000000000000
+      let mut scaled := (num * p15 + den / 2) / den
+      if scaled ≥ 10 * p15 then scaled := scaled / 10; exp10 := exp10 + 1
+      let es := if exp10 < 0 then "-" else "+"
+      return s!"{sign}{scaled / p15}.{padLeftZero (toString (scaled % p15)) 15}e{es}{padLeftZero (toString exp10.natAbs) 2}"
+
+structure RawVerifiedSeRRequest where
+  emb_layers : Array RawTanhLayer
+  emb_resnet : Bool
+  fit_hidden : Array RawFittingLayer
+  fit_last : RawFittingLayer
+  out_scale : RawRat := { n := 1, d := 1 }
+  ng : Nat
+  sel : Nat
+  rcut : RawRat
+  rcut_smth : RawRat
+  min_nbor_dist : RawRat
+  mu0 : RawRat
+  sigma_r : RawRat
+  s_min : RawRat
+  s_ext : RawRat
+  stride0 : RawRat
+  eps_mach : RawRat
+  subdivisions : Nat := 64
+  prec : Int := -53
+  depth : Nat := 12
+
+instance : FromJson RawVerifiedSeRRequest where
+  fromJson? j := do
+    return {
+      emb_layers := ← j.getObjValAs? (Array RawTanhLayer) "emb_layers"
+      emb_resnet := ← j.getObjValAs? Bool "emb_resnet"
+      fit_hidden := ← j.getObjValAs? (Array RawFittingLayer) "fit_hidden"
+      fit_last := ← j.getObjValAs? RawFittingLayer "fit_last"
+      out_scale := ← getOptField j "out_scale" ({ n := 1, d := 1 } : RawRat)
+      ng := ← j.getObjValAs? Nat "ng"
+      sel := ← j.getObjValAs? Nat "sel"
+      rcut := ← j.getObjValAs? RawRat "rcut"
+      rcut_smth := ← j.getObjValAs? RawRat "rcut_smth"
+      min_nbor_dist := ← j.getObjValAs? RawRat "min_nbor_dist"
+      mu0 := ← j.getObjValAs? RawRat "mu0"
+      sigma_r := ← j.getObjValAs? RawRat "sigma_r"
+      s_min := ← j.getObjValAs? RawRat "s_min"
+      s_ext := ← j.getObjValAs? RawRat "s_ext"
+      stride0 := ← j.getObjValAs? RawRat "stride0"
+      eps_mach := ← j.getObjValAs? RawRat "eps_mach"
+      subdivisions := ← getOptField j "subdivisions" 64
+      prec := ← getOptField j "prec" (-53)
+      depth := ← getOptField j "depth" 12
+    }
+
+def handleVerifiedSeRCertChecked (req : RawVerifiedSeRRequest) : Except String Json := do
+  let prec ← checkDyadicPrec req.prec
+  if req.subdivisions == 0 then throw "certify_se_r_verified: subdivisions must be positive"
+  if req.sel == 0 then throw "certify_se_r_verified: sel must be positive"
+  if req.ng == 0 then throw "certify_se_r_verified: ng must be positive"
+  let embQ ← req.emb_layers.mapM RawTanhLayer.toLayerRatChecked
+  validateTanhLayerChain embQ "certify_se_r_verified.emb_layers"
+  if h : 0 < embQ.size then
+    if embQ[0].nIn != 1 then
+      throw s!"certify_se_r_verified: emb_layers[0].n_in ({embQ[0].nIn}) must be 1"
+    if embQ[embQ.size - 1].nOut != req.ng then
+      throw s!"certify_se_r_verified: emb_layers last n_out ({embQ[embQ.size - 1].nOut}) != ng ({req.ng})"
+  let fitHidQ ← req.fit_hidden.mapM RawFittingLayer.toFittingLayerRatChecked
+  let mut prevDim := req.ng
+  for idx in [0 : fitHidQ.size] do
+    if h : idx < fitHidQ.size then
+      let l := fitHidQ[idx]
+      if l.nIn != prevDim then
+        throw s!"certify_se_r_verified: fit_hidden[{idx}].n_in ({l.nIn}) != expected ({prevDim})"
+      if l.activation != "tanh" then
+        throw s!"certify_se_r_verified: fit_hidden[{idx}].activation ('{l.activation}') must be 'tanh'"
+      prevDim := l.nOut
+  let fitLastQ ← req.fit_last.toFittingLayerRatChecked
+  if fitLastQ.nIn != prevDim then
+    throw s!"certify_se_r_verified: fit_last.n_in ({fitLastQ.nIn}) != expected ({prevDim})"
+  if fitLastQ.nOut != 1 then
+    throw s!"certify_se_r_verified: fit_last.n_out ({fitLastQ.nOut}) must be 1"
+  if fitLastQ.idt.isSome then
+    throw "certify_se_r_verified: fit_last.idt must be absent/null"
+  if fitLastQ.activation != "none" && fitLastQ.activation != "linear" then
+    throw s!"certify_se_r_verified: fit_last.activation ('{fitLastQ.activation}') must be 'none' or 'linear'"
+  let outScaleQ ← req.out_scale.toRatChecked
+  let rcutQ ← req.rcut.toRatChecked
+  let rsQ ← req.rcut_smth.toRatChecked
+  let rMinQ ← req.min_nbor_dist.toRatChecked
+  let mu0Q ← req.mu0.toRatChecked
+  let sigRQ ← req.sigma_r.toRatChecked
+  let sMinQ ← req.s_min.toRatChecked
+  let sExtQ ← req.s_ext.toRatChecked
+  let stride0Q ← req.stride0.toRatChecked
+  let epsMachQ ← req.eps_mach.toRatChecked
+  if rMinQ ≤ 0 then throw s!"certify_se_r_verified: min_nbor_dist ({rMinQ}) must be > 0"
+  if sigRQ ≤ 0 then throw s!"certify_se_r_verified: sigma_r ({sigRQ}) must be > 0"
+  if stride0Q ≤ 0 then throw s!"certify_se_r_verified: stride0 ({stride0Q}) must be > 0"
+  if epsMachQ < 0 then throw s!"certify_se_r_verified: eps_mach ({epsMachQ}) must be >= 0"
+  let spec : SeRCertSpecRat := {
+    embLayers := embQ.toList, embResnet := req.emb_resnet,
+    fitHidden := fitHidQ.toList, fitLast := fitLastQ, outScale := outScaleQ,
+    ng := req.ng, sel := req.sel, rcut := rcutQ, rcutSmth := rsQ, minNborDist := rMinQ,
+    mu0 := mu0Q, sigR := sigRQ, sMin := sMinQ, sExt := sExtQ,
+    stride0 := stride0Q, epsMach := epsMachQ,
+    subdivisions := req.subdivisions, prec := prec, depth := req.depth
+  }
+  let bound ← certifySeRFunctional spec
+  return Json.mkObj [
+    ("status", toJson "ok"),
+    ("engine", toJson "LeanDP-Cert/VerifiedSeRCertifier-NativeTCB"),
+    ("mode", toJson "certify_se_r_verified"),
+    ("soundness_tier", toJson "proved_parametric_end_to_end_compcert_style"),
+    ("theorem", toJson "LeanDP.Cert.certifySeRFunctional_sound"),
+    ("prec", toJson prec),
+    ("depth", toJson req.depth),
+    ("certified_force_bound", toJson s!"{bound.num}/{bound.den}"),
+    ("certified_force_bound_sci", toJson (ratToSci bound)),
+    ("explicit_assumptions", toJson (#[
+      "finite_cluster_no_pbc", "r_ij_ge_min_nbor_dist", "no_neighbor_overflow",
+      "env_protection_0", "use_exp_switch_false", "exact_real_horner_and_force",
+      "knot_perturbation_le_eps_Mk", "lean_compiler_and_json_tcb"
+    ] : Array String))
+  ]
+
 def errorJson (err : String) : Json :=
   Json.mkObj [("status", toJson "error"), ("error", toJson err)]
 
@@ -911,6 +1051,9 @@ def handleCertifyJson (input : String) : Json :=
     else if modeStr == "certify_dpa4c" then
       let req ← fromJson? (α := RawDPA4CCertRequest) j
       handleDPA4CCertChecked req
+    else if modeStr == "certify_se_r_verified" then
+      let req ← fromJson? (α := RawVerifiedSeRRequest) j
+      handleVerifiedSeRCertChecked req
     else if modeStr == "resnet_jet6" then
       let req ← fromJson? (α := CertifyRequest) j
       handleResNetCertChecked req
