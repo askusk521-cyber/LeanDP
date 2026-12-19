@@ -3,7 +3,7 @@
 > **Verification Target Baseline**: `deepmodeling/deepmd-kit` `v3.2.1` (`deepmd.dpmodel`, `deepmd.utils.tabulate`, `deepmd.pt_expt.descriptor.dpa4*`)  
 > **Formal Toolchain Baseline**: `leanprover/lean4:v4.36.0` · `Mathlib4` (`v4.36.0`, `fc4f59e577feb1a4956671bc04ac18aaaf8cd842`) · `LeanCert` (`fe6aa4903b16e9b27209deac8a64302abd62e030`)  
 > **Automated Drift Gate**: Every Lean declaration below is compile-checked in [`Tests/ReferenceCheck.lean`](../Tests/ReferenceCheck.lean) and cross-checked against [`tests/`](../tests/) by [`tests/test_tcb_hardening_and_references.py`](../tests/test_tcb_hardening_and_references.py).  
-> **Declaration Kind Distinction (49 Theorems + 3 Executable `def`s)**: Sections 2 and 3.1 list the **32 baseline indexed `theorem`/`lemma` entries** verified strictly on Lean's foundational axioms `{propext, Classical.choice, Quot.sound}` (with `0 sorry`); Section 3.1a lists **15 additional `#check`-pinned companion theorems** in `LeanDP/Cert/SplinePerturbation.lean` (added for difference cancellation, coordinate rounding, midpoint joint sharpness, and multi-channel coherence; `50` total `#check`-pinned declarations in `Tests/ReferenceCheck.lean`). Section 3.2 lists **3 executable `def` entries** (`CERT-11`, `CERT-17`, `EXE-01`) composed from those component lemmas; checking them via `assert_no_sorry` / `#assert_trust kernel` confirms absence of `sorryAx`, custom axioms, and `native_decide`, **not** an end-to-end mechanized soundness proof linking the executable binary directly to `Mathlib` reals or upstream Python/C++/CUDA code.  
+> **Declaration Kind Distinction (76 Pinned Theorems + 2 Unpinned Companions + 1 Proved-Sound `def` + 3 Unproved `def`s)**: Sections 2 and 3.1 list the **32 baseline indexed `theorem`/`lemma` entries** verified strictly on Lean's foundational axioms `{propext, Classical.choice, Quot.sound}` (with `0 sorry`); Section 3.1a lists **15 `#check`-pinned companion theorems** in `LeanDP/Cert/SplinePerturbation.lean`; Section 3.1b lists **14 `#check`-pinned cubic Hermite theorems** in `LeanDP/Cert/CubicSplinePerturbation.lean`; and Section 3.1c lists **15 `#check`-pinned single-species `se_r` / verified-certifier theorems** plus **1 proved-sound pure-functional `def`** (`LeanDP.Cert.certifySeRFunctional`, proved sound by `certifySeRFunctional_sound`, `soundness_tier: "proved_parametric_end_to_end_compcert_style"`). Together with the **3 unproved executable `def` entries** in Section 3.2 (`CERT-11`, `CERT-17`, `EXE-01`), [`Tests/ReferenceCheck.lean`](../Tests/ReferenceCheck.lean) compile-pins **`80` declarations** across **29 `.lean` files** (**19,084 LOC** `wc -l`, `19,087` `splitlines()`, max `1,195` LOC; **28/28** sequential per-leaf `leanchecker` replays). Checking `CERT-11`/`CERT-17`/`EXE-01` via `assert_no_sorry` / `#assert_trust kernel` confirms absence of `sorryAx`, custom axioms, and `native_decide`, **not** an end-to-end mechanized soundness proof for those three legacy drivers.  
 > **Additional Unpinned Companion Theorems (2)**: `LeanDP.Spec.ExtReal.safeForVectorNormPullback_of_ne_zero` (`LeanDP/Spec/Basic.lean`, proving exact pullback `= .val (v c / ‖v‖)` for `v ≠ 0`) and `LeanDP.Cert.tabulateUpperExtrap_not_contDiff_two` (`LeanDP/Cert/Spline.lean`, proving `¬ ContDiff ℝ 2` when `G''(s_max) ≠ 0`) are compiled and axiom-audited with `LeanDP`.
 
 ---
@@ -23,7 +23,7 @@
 
 ## 2. Layer 1 (`LeanDP-Spec`) — 16 Kernel-Checked Theorems & Lemmas
 
-Note: `se_r` currently has no dedicated formal specification module in `LeanDP/Spec/` (its descriptor scaling is handled only in `LeanDP/Cert/DPModelCertifier.lean`).
+Note: `LeanDP/Spec/SeR.lean` (435 LOC, Route 2) adds a dedicated single-species `se_r` formal specification module; its 3 `#check`-pinned theorems are indexed together with the proved-sound parametric `se_r` certifier in Section 3.1c (preserving the 35-row baseline table schema verified by `tests/test_tcb_hardening_and_references.py`).
 
 | Claim ID | Formal Module | Lean 4 Declaration (`theorem`/`lemma`) | Upstream `deepmd-kit` Anchor & Proved Scope | Python Differential / Gate Test |
 | --- | --- | --- | --- | --- |
@@ -92,6 +92,50 @@ All 15 declarations below are `#check`-pinned in `Tests/ReferenceCheck.lean` and
 | `quinticHermite_multichannel_value_diff_contract` | `:1033` | Exact `∑_c w_c ΔH'_c = (30 τ² (1 - τ)² / h) ∑_c w_c (e1_c - e0_c)` |
 | `quinticHermite_multichannel_coherent_split` | `:1048` | Splits `e1_c - e0_c = g_c dη + r_c` into rank-1 coherent + residual terms |
 | `quinticHermite_multichannel_coherent_aligned_attained` | `:1068` | For `w = g`, `r = 0`, attains `(15 / (8 h)) |dη| ∑_c g_c²` at `dx = h/2` |
+
+### 3.1b 14 Pinned Cubic Hermite Theorems in `LeanDP/Cert/CubicSplinePerturbation.lean`
+
+All 14 declarations below (`796` LOC, zero `sorry`) are `#check`-pinned in `Tests/ReferenceCheck.lean` and pass `assert_no_sorry` / `#assert_trust kernel` in `Tests/AxiomAudit.lean`:
+
+| Lean 4 Declaration (`LeanDP.Cert.*`) | Line | Proved Result |
+| --- | ---: | --- |
+| `cubicHermite_twoEndpoint_deriv_value_diff_eq` | `:101` | Exact `ΔC'(h τ) = (6 τ (1 - τ) / h) (e1 - e0)` for value-only perturbations |
+| `cubicHermite_twoEndpoint_deriv_perturbation_diff_le` | `:112` | `|ΔC'(dx)| ≤ (3 / (2 h)) |(v1 - v1') - (v0 - v0')| + δ1` on `[0, h]` |
+| `cubicHermite_twoEndpoint_deriv_value_diff_le` | `:147` | `|ΔC'(dx)| ≤ (3 / (2 h)) |e1 - e0|` and `e1 = e0 → ΔC'(dx) = 0` |
+| `cubicHermite_twoEndpoint_deriv_perturbation_sharp` | `:167` | Componentwise-sharp `|ΔC'(dx)| ≤ 3 (δ0 / h) + δ1` on `[0, h]` |
+| `cubicHermite_twoEndpoint_deriv_perturbation_attained` | `:184` | Separate attainment of `3 (δ0 / h)` at `h/2` and `δ1` at `0` |
+| `cubicHermite_midpoint_joint_deriv_le` | `:193` | Exact midpoint bound `|ΔC'(h/2)| ≤ 3 (δ0 / h) + (1/2) δ1` |
+| `cubicHermite_midpoint_joint_deriv_attained` | `:221` | Simultaneous midpoint attainment via `(-δ0, -δ1)` and `(δ0, -δ1)` |
+| `cubicHermite_deriv_envelope_strict_lt_sum` | `:232` | Strict inequality vs. `3 (δ0 / h) + δ1` on all `[0, h]` when `δ0, δ1 > 0` |
+| `cubicHermite_fixedStep_coordPerturbation_deriv_le` | `:279` | Fixed-step cubic coordinate-rounding + evaluation-rounding derivative bound |
+| `cubicHermite_fixedStep_uniformShift_deriv_le` | `:339` | `η1 = η0 = η` cancels `1/h` identically, leaving `(5/2) |η| M2 + δ1` |
+| `cubicHermite_fixedStep_alternatingShift_attained` | `:361` | On `g0 + g1 x`, `η0 = -η, η1 = η` attains `3 |g1| |η| / h` at `dx = h/2` |
+| `cubicHermite_multichannel_coherent_split` | `:377` | Splits `e1_c - e0_c = g_c dη + r_c` into rank-1 coherent + residual terms |
+| `quintic_vs_cubic_rounding_sensitivity_ratio` | `:399` | Exact universal midpoint ratio `(15/4)/3 = (15/8)/(3/2) = 5/4 = 1.25` |
+| `cubicHermite_peano_bounds` | `:728` | Exact sharp cubic Peano bounds `h⁴ M4 / 384` (value) and `√3 h³ M4 / 216` (deriv) |
+
+### 3.1c 15 Pinned `se_r` / Verified-Certifier Theorems + 1 Proved-Sound `def`
+
+All 16 declarations below (spanning `Spec/SeR.lean`, `Cert/VerifiedSeRHelpers.lean`, `Cert/VerifiedFitNet.lean`, and `Cert/VerifiedSeRCertifier.lean`) are `#check`-pinned in `Tests/ReferenceCheck.lean` and exposed via `leandp-cert` `mode = "certify_se_r_verified"` (`manifests/v3_verified_se_r_cert.json`, `soundness_tier: "proved_parametric_end_to_end_compcert_style"`):
+
+| Lean 4 Declaration | Module & Line | Kind & Proved Result |
+| --- | --- | --- |
+| `LeanDP.Spec.seRDescriptor_eq_slot_sum` | `Spec/SeR.lean:139` | `thm` — matches `se_r.py` slot sum (`res_rescale = 1/5`, `(sel - card)` padded slots at `-μ0/σ0`) |
+| `LeanDP.Spec.seRDescriptor_mem_box` | `Spec/SeR.lean:163` | `thm` — radial descriptor range enclosure in `[sMin, sExt]` |
+| `LeanDP.Spec.seRTotalEnergy_hasDerivAt_coord` | `Spec/SeR.lean:265` | `thm` — `d/dt E(R + t e_{i,d}) = -seRForce ... R i d` (self + neighbor terms) |
+| `LeanDP.Cert.vecNorm2UpperFunc_sound` | `VerifiedSeRHelpers.lean:79` | `thm` — outward dyadic Euclidean 2-norm upper bound |
+| `LeanDP.Cert.opNormUpperFunc_sound` | `VerifiedSeRHelpers.lean:359` | `thm` — outward dyadic iterated-Gram operator norm upper bound |
+| `LeanDP.Cert.evalTanhNetFunc_sound` | `VerifiedSeRHelpers.lean:502` | `thm` — `tanh` embedding-net (with explicit `resnet` flag) dyadic 6-jet enclosure |
+| `LeanDP.Cert.bisectRadialSeR_sound` | `VerifiedSeRHelpers.lean:676` | `thm` — outward bisection of `r` from `[sLo, sHi]` |
+| `LeanDP.Cert.subintervalEnvGradSeR_sound` | `VerifiedSeRHelpers.lean:805` | `thm` — `se_r` radial environment-matrix gradient envelope |
+| `LeanDP.Cert.delsarte4Shell_vector_sound` | `VerifiedSeRHelpers.lean:965` | `thm` — 4-shell Delsarte signed vector resultant (`13, 14, 17, 21`) |
+| `LeanDP.Cert.delsarte4Shell_scalar_sound` | `VerifiedSeRHelpers.lean:1105` | `thm` — 4-shell Delsarte scalar occupancy resultant |
+| `LeanDP.Cert.tanh_deriv_bounds` | `VerifiedFitNet.lean:111` | `thm` — `0 ≤ 1 - tanh²(x) ≤ 1` |
+| `LeanDP.Cert.tanh_second_deriv_le` | `VerifiedFitNet.lean:118` | `thm` — sharp second-derivative bound for `tanh` |
+| `LeanDP.Cert.evalFitNetReal_hasFDerivAt` | `VerifiedFitNet.lean:326` | `thm` — exact Fréchet derivative of `EnergyFittingNet` (`gradFitNetReal`) |
+| `LeanDP.Cert.boundFitNetFunc_sound` | `VerifiedFitNet.lean:590` | `thm` — global fitting-network Jacobian and Lipschitz bound on `Fin dIn → ℝ` |
+| `LeanDP.Cert.certifySeRFunctional` | `VerifiedSeRCertifier.lean:366` | **`def` (proved sound)** — pure-functional single-species `se_r` certifier (18-gate `checkSeRSpec`) |
+| `LeanDP.Cert.certifySeRFunctional_sound` | `VerifiedSeRCertifier.lean:507` | `thm` — CompCert-style parametric soundness: `.ok bound → ‖F̃_i - F_i‖₂ ≤ bound` (finite cluster, no PBC sum, `r_ij ≥ min_nbor_dist`, no overflow, `env_protection=0`, `use_exp_switch=False`, real Horner) |
 
 ### 3.2 3 Executable Definitions (Not Proved-Sound Theorems)
 

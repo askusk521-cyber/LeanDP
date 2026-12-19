@@ -2,12 +2,12 @@
 
 > **目标验证底座**：`deepmodeling/deepmd-kit` `v3.2.1`（`deepmd.dpmodel`、`BaseTabulate` / `DPTabulate`、`deepmd.dpmodel.descriptor.dpa4*` / `pt_expt` 及 PyTorch `.pth` / AOTInductor `.pt2` / JAX / TensorFlow `.pb` / 原生 C++/CUDA LAMMPS 六大执行栈）  
 > **形式化与二进区间底座**：`leanprover/lean4:v4.36.0` · `Mathlib4` (`v4.36.0`) · `LeanCert` (`fe6aa4903b16e9b27209deac8a64302abd62e030`)  
-> **全量可追溯索引**：32 条基准索引 `theorem`/`lemma`、15 条 `SplinePerturbation.lean` 新增 `#check` 固定配套定理、2 条未固定配套定理（共 49 条内核校验定理）与 3 条可执行 `def`（`CERT-11`、`CERT-17`、`EXE-01`）见 [`docs/REFERENCES.md`](REFERENCES.md)（由 [`Tests/ReferenceCheck.lean`](../Tests/ReferenceCheck.lean) 与 [`Tests/AxiomAudit.lean`](../Tests/AxiomAudit.lean) 守护）
+> **全量可追溯索引**：32 条基准索引 `theorem`/`lemma`、15 条 `SplinePerturbation.lean` 配套定理、14 条 `CubicSplinePerturbation.lean` 三次埃尔米特定理、15 条单物种 `se_r`/已证认证器定理 + 1 条**已证健全纯函数 `def`**（`certifySeRFunctional`）、2 条未固定配套定理，以及 3 条未端到端证明的旧版可执行 `def`（`CERT-11`、`CERT-17`、`EXE-01`）；共 **80 条 `#check` 固定声明**，见 [`docs/REFERENCES.md`](REFERENCES.md)（29 个 `.lean` 文件，19,084 LOC，28/28 `leanchecker` 重放）。
 
 | 属性 | 内容 |
 | --- | --- |
-| **文档版本与状态** | `v2.0` · 2026-12-18（反映 Phase 2 健全性修复与诚实 TCB 边界） |
-| **三层核心模块** | `LeanDP-Spec`（8 模块连续公理层）、`LeanDP-Cert`（12 模块二进误差引理与可执行认证驱动 + `Main.lean` / `leandp-cert`）、`LeanDP-Bridge`（跨格式审计、9 零测度边界合成与 LAMMPS 驱动层） |
+| **文档版本与状态** | `v3.0 (Route 2)` · 2026-12-19（新增 `CubicSplinePerturbation`、端到端已证 `se_r` 认证器、MACE/LAMMPS EAM 跨生态验证、45 条 GPU 重复 MD 与跨代码库契约审计） |
+| **三层核心模块** | `LeanDP-Spec`（9 模块连续公理层，含 `SeR.lean`）、`LeanDP-Cert`（16 模块二进误差引理、三次样条与已证 `se_r` 认证器 + `Main.lean` / `leandp-cert`）、`LeanDP-Bridge`（跨格式审计、9 零测度边界合成、跨生态样条基准与 LAMMPS 驱动层） |
 | **核心覆盖算子** | Gen-1 (`se_e2_a`，`se_r` 仅在认证驱动中有缩放处理而无独立 `Spec` 模块) · Gen-2 (`dpa1` 一维标量门控注意力、`dpa2` 审计) · Gen-3 (`dpa3` 审计) · Gen-4 (`dpa4`/`dpa4c` `C3CutoffEnvelope`、`ContactClamp`、无权重级联 `RMSNorm`、`SwiGLU`、Bessel/Gaussian RBF、`build_low_rank_table`) |
 
 ---

@@ -17,9 +17,9 @@
 \renewcommand{\theequation}{S\arabic{equation}}
 
 \title{\textbf{Supplementary Information for:\\
-Why Finer Single-Precision Spline Grids Degrade Forces\\
-in Deep Potential Models: Machine-Checked Error Bounds\\
-and Formal Contracts}}
+Why Finer Tabulation Grids Degrade Forces:\\
+Machine-Checked Bounds and Formal Contracts\\
+Across Interatomic Potentials}}
 \author{LeanDP Contributors\\
 \small Repository: \url{https://github.com/askusk521-cyber/LeanDP}}
 \date{}
@@ -57,19 +57,20 @@ auto-generated \texttt{ctorIdx.\_impl}).
 
 \begin{table}[h!]
 \centering
-\caption{Trusted Computing Base (TCB) and unverified boundary for \textsc{LeanDP} v2.0.}\label{tab:tcb}
+\caption{Trusted Computing Base (TCB) and unverified boundary for \textsc{LeanDP} (Route~2 / v3).}\label{tab:tcb}
 \footnotesize
 \begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.4cm}p{2.2cm}>{\raggedright\arraybackslash}p{9.1cm}@{}}
 \toprule
 \textbf{Component} & \textbf{In TCB?} & \textbf{Verification Status \& Audit Mechanism} \\
 \midrule
-Lean 4.36.0 kernel \& \texttt{leanchecker} & \textbf{Yes} & Checks all 49 theorems (32 indexed + 15 newly pinned + 2 unpinned companions; 14{,}127 LOC across 24 files; 0 \texttt{sorry}, 3 foundational axioms only); sequential per-leaf \texttt{.olean} replay. \\
+Lean 4.36.0 kernel \& \texttt{leanchecker} & \textbf{Yes} & Checks all 76 \texttt{\#check}-pinned theorems (32 baseline + 15 quintic + 14 cubic + 15 \texttt{se\_r}/verified, plus 2 unpinned companions) across 29 files (19{,}084 LOC, max 1{,}195; 0 \texttt{sorry}, 3 foundational axioms only); 28/28 sequential per-leaf \texttt{.olean} replays. \\
 \texttt{Mathlib4} (\texttt{v4.36.0}) \& \texttt{LeanCert} (\texttt{fe6aa490}) & \textbf{Yes} & Pinned by immutable Git tag / 40-char SHA in \texttt{lakefile.toml}; provides real analysis and outward-rounded \texttt{IntervalDyadic}. \\
+\texttt{certifySeRFunctional} (\texttt{VerifiedSeRCertifier.lean}) & \textbf{Proved sound} & Pure-functional single-species \texttt{se\_r} certifier proved sound by \texttt{certifySeRFunctional\_sound} (CompCert-style parametric; 8 explicit assumptions incl.\ finite cluster, \texttt{env\_protection=0}, real Horner). \\
 Lean~4 compiler, C compiler \& GMP runtime & \textbf{Yes} & Compiles \texttt{Main.lean} to \texttt{.lake/build/bin/leandp-cert}; not formally verified (unlike CompCert). \\
-Semantic gap (Lean models $\leftrightarrow$ \texttt{deepmd-kit}) & \textbf{Unverified} & Lean specifications are hand-transcribed from Python/C++/CUDA; mitigated empirically via 9-manifold $\times$ 6-stack differential testing. \\
-Executable \texttt{def}s (\texttt{CERT-11}, \texttt{CERT-17}, \texttt{EXE-01}) & \textbf{Yes (unproved)} & \texttt{DPModelCertifier.lean} and \texttt{Main.lean} contain 0 theorems; fail-closed JSON validation and red-team tests, not end-to-end proved sound. \\
+Semantic gap (Lean models $\leftrightarrow$ \texttt{deepmd-kit}) & \textbf{Unverified} & Lean specifications are hand-transcribed from Python/C++/CUDA; mitigated empirically via 9-manifold $\times$ 6-stack differential testing (MACE/NequIP audits are manual + PyTorch, not Lean proofs). \\
+Legacy executable \texttt{def}s (\texttt{CERT-11}, \texttt{CERT-17}, \texttt{EXE-01}) & \textbf{Yes (unproved)} & Multi-species \texttt{DPModelCertifier.lean}, \texttt{DPA4CSpline.lean} driver, and \texttt{Main.lean} JSON wrapper contain 0 end-to-end proofs; fail-closed validation and red-team tests only. \\
 External inputs to \texttt{certify\_dpa4c} & \textbf{Yes (assumed)} & \texttt{pair\_scale\_max}, \texttt{readout\_and\_fit\_lip} (empirical 2-frame complex-step estimate), \texttt{angular\_lip}, \texttt{low\_rank\_delta*}, \texttt{residual\_output\_layer}. \\
-Python JSON glue (\texttt{lean\_backend.py}) & \textbf{Yes} & Lossless \texttt{Fraction.from\_float}, per-type \texttt{davg}/\texttt{dstd} ranges, \texttt{tanh}-only check, upward \texttt{np.nextafter} rounding. \\
+Python JSON glue (\texttt{lean\_backend.py}) & \textbf{Yes} & Lossless \texttt{Fraction.from\_float}, per-type \texttt{davg}/\texttt{dstd} ranges, \texttt{tanh}-only check, explicit required \texttt{emb\_resnet}, upward \texttt{np.nextafter} rounding. \\
 Python diagnostic mirror, \texttt{fp32} heuristic bound, LAMMPS \& plotting scripts & \textbf{No} & Untrusted empirical tooling; \texttt{fp32\_tabulate.py} Horner bound is flagged as a heuristic (\texttt{is\_lean\_kernel\_checked=false}). \\
 \bottomrule
 \end{tabular}
@@ -78,20 +79,23 @@ Python diagnostic mirror, \texttt{fp32} heuristic bound, LAMMPS \& plotting scri
 \FloatBarrier
 \section{Complete Formal-to-Upstream Traceability Matrix}
 
+\begin{sloppypar}
 Table~\ref{tab:traceability} lists the 35 baseline declarations compile-time pinned
 in \texttt{Tests/ReferenceCheck.lean}: 32 kernel-checked
-\texttt{theorem}/\texttt{lemma} entries and 3 executable \texttt{def} entries
+\texttt{theorem}/\texttt{lemma} entries and 3 unproved executable \texttt{def} entries
 (\texttt{CERT-11}, \texttt{CERT-17}, \texttt{EXE-01}).
-Additional compiled companion theorems---including
-\texttt{LeanDP.Spec.\allowbreak ExtReal.\allowbreak safeForVectorNormPullback\_\allowbreak of\_ne\_zero}
+Together with the 15 quintic companions in \texttt{SplinePerturbation.lean},
+14 cubic Hermite theorems in \texttt{CubicSpline\allowbreak Perturbation.lean}, and 15
+\texttt{se\_r}/verified-certifier theorems plus 1 proved-sound pure-functional
+\texttt{def} (\texttt{certifySeR\allowbreak Functional}) summarized in Section~S4.2,
+\texttt{Tests/ReferenceCheck.lean} pins \textbf{80} declarations in total
+(plus 2 unpinned compiled companion theorems:
+\texttt{LeanDP.Spec.\allowbreak ExtReal.\allowbreak safeForVectorNormPullback\_\allowbreak of\_\allowbreak ne\_\allowbreak zero}
 (\texttt{Spec/Basic.lean}, exact pullback for $\mathbf{v} \neq \mathbf{0}$),
-\texttt{LeanDP.Cert.\allowbreak tabulateUpperExtrap\_\allowbreak not\_\allowbreak contDiff\_two}
+\texttt{LeanDP.Cert.\allowbreak tabulateUpperExtrap\_\allowbreak not\_\allowbreak contDiff\_\allowbreak two}
 (\texttt{Cert/Spline.lean}, $\neg \mathrm{ContDiff}\ \mathbb{R}\ 2$ when
-$G''(s_{\max}) \neq 0$), and the \texttt{SplinePerturbation.lean}
-difference-cancellation, coordinate-rounding, midpoint-joint, and multi-channel
-coherence theorems in Section~S4.2 (all \texttt{\#check}-pinned in
-\texttt{Tests/\allowbreak ReferenceCheck.lean} and axiom-audited)---are listed
-in \texttt{docs/REFERENCES.md}.
+$G''(s_{\max}) \neq 0$)). Full tables are maintained in \texttt{docs/REFERENCES.md}.
+\end{sloppypar}
 
 \begin{scriptsize}
 \setlength{\tabcolsep}{3.2pt}
@@ -162,7 +166,7 @@ giving $\|g_c' - \mathcal{I}_5[\hat{g}_c]'\|_\infty \le
 \tfrac{\sqrt{5}}{30000} h^5 \|g_c^{(6)}\|_\infty + \|e_c'\|_\infty +
 \tfrac{\sqrt{5}}{30000} h^5 \|e_c^{(6)}\|_\infty$ without a $1/h$ term.
 Note the difference in reported table reductions across artifacts:
-\texttt{main.tex} Fig.~5d plots the cache-optimal stride $h^*$ from
+\texttt{main.tex} Fig.~7d plots the cache-optimal stride $h^*$ from
 \texttt{v2\_dpa4c\_cert\_and\_lowrank.json} (\texttt{Neo} \MetricDPAFourCNeoOptCacheRed{}
 at $h^* = \MetricDPAFourCNeoOptH\ \Ang$, \texttt{Air} \MetricDPAFourCAirCacheRed{}
 at $h^* = \MetricDPAFourCAirOptH\ \Ang$, \texttt{Plus} \MetricDPAFourCMaxCacheRed{}
@@ -240,6 +244,53 @@ The 15 newly added, \texttt{\#check}-pinned and axiom-audited companion theorems
   \item \texttt{quinticHermite\_multichannel\_coherent\_aligned\_attained} (\texttt{:1068}): for $\mathbf{w} = \mathbf{g}$, $\mathbf{r} = \mathbf{0}$, attains $\frac{15}{8h}|\Delta\eta|\sum_c g_c^2$ at $h/2$.
 \end{enumerate}
 
+\begin{sloppypar}
+The 14 \texttt{\#check}-pinned cubic Hermite theorems in
+\texttt{LeanDP/\allowbreak Cert/\allowbreak CubicSplinePerturbation.lean} (796 LOC, namespace
+\texttt{LeanDP.Cert}; full details in \texttt{docs/REFERENCES.md} \S3.1b) are:
+\texttt{cubicHermite\_\allowbreak twoEndpoint\_\allowbreak deriv\_\allowbreak value\_\allowbreak diff\_\allowbreak eq} (\texttt{:101},
+$6\tau(1-\tau)(e_1-e_0)/h$),
+\texttt{\dots\_perturbation\_\allowbreak diff\_\allowbreak le} (\texttt{:112}, $\frac{3}{2h}|(v_1-v_1')-(v_0-v_0')|+\delta_1$),
+\texttt{\dots\_value\_\allowbreak diff\_\allowbreak le} (\texttt{:147}),
+\texttt{\dots\_perturbation\_\allowbreak sharp} (\texttt{:167}, $3(\delta_0/h)+\delta_1$),
+\texttt{\dots\_perturbation\_\allowbreak attained} (\texttt{:184}, attained at $h/2$ and $0$),
+\texttt{cubicHermite\_\allowbreak midpoint\_\allowbreak joint\_\allowbreak deriv\_\allowbreak le} (\texttt{:193}, $3(\delta_0/h)+\frac{1}{2}\delta_1$),
+\texttt{\dots\_attained} (\texttt{:221}),
+\texttt{cubicHermite\_\allowbreak deriv\_\allowbreak envelope\_\allowbreak strict\_\allowbreak lt\_\allowbreak sum} (\texttt{:232}),
+\texttt{cubicHermite\_\allowbreak fixedStep\_\allowbreak coordPerturbation\_\allowbreak deriv\_\allowbreak le} (\texttt{:279}),
+\texttt{\dots\_uniformShift\_\allowbreak deriv\_\allowbreak le} (\texttt{:339}, $\frac{5}{2}|\eta|M_2+\delta_1$),
+\texttt{\dots\_alternatingShift\_\allowbreak attained} (\texttt{:361}, $3|g_1||\eta|/h$),
+\texttt{cubicHermite\_\allowbreak multichannel\_\allowbreak coherent\_\allowbreak split} (\texttt{:377}),
+\texttt{quintic\_\allowbreak vs\_\allowbreak cubic\_\allowbreak rounding\_\allowbreak sensitivity\_\allowbreak ratio} (\texttt{:399}, exact $5/4=1.25$), and
+\texttt{cubicHermite\_\allowbreak peano\_\allowbreak bounds} (\texttt{:728}, $h^4 M_4/384$ and $\sqrt{3}\,h^3 M_4/216$).
+\end{sloppypar}
+
+\begin{sloppypar}
+The 15 \texttt{\#check}-pinned single-species \texttt{se\_r} specification and
+verified-certifier theorems plus 1 proved-sound pure-functional \texttt{def}
+(\texttt{docs/REFERENCES.md} \S3.1c) are:
+in \texttt{Spec/SeR.lean} (435 LOC):
+\texttt{seRDescriptor\_\allowbreak eq\_\allowbreak slot\_\allowbreak sum} (\texttt{:139}),
+\texttt{seRDescriptor\_\allowbreak mem\_\allowbreak box} (\texttt{:163}),
+\texttt{seRTotalEnergy\_\allowbreak hasDerivAt\_\allowbreak coord} (\texttt{:265});
+in \texttt{Cert/\allowbreak VerifiedSeRHelpers.lean} (1{,}173 LOC):
+\texttt{vecNorm2UpperFunc\_\allowbreak sound} (\texttt{:79}),
+\texttt{opNormUpperFunc\_\allowbreak sound} (\texttt{:359}),
+\texttt{evalTanhNetFunc\_\allowbreak sound} (\texttt{:502}),
+\texttt{bisectRadialSeR\_\allowbreak sound} (\texttt{:676}),
+\texttt{subintervalEnvGradSeR\_\allowbreak sound} (\texttt{:805}),
+\texttt{delsarte4Shell\_\allowbreak vector\_\allowbreak sound} (\texttt{:965}),
+\texttt{delsarte4Shell\_\allowbreak scalar\_\allowbreak sound} (\texttt{:1105});
+in \texttt{Cert/\allowbreak VerifiedFitNet.lean} (1{,}115 LOC):
+\texttt{tanh\_\allowbreak deriv\_\allowbreak bounds} (\texttt{:111}),
+\texttt{tanh\_\allowbreak second\_\allowbreak deriv\_\allowbreak le} (\texttt{:118}),
+\texttt{evalFitNetReal\_\allowbreak hasFDerivAt} (\texttt{:326}),
+\texttt{boundFitNetFunc\_\allowbreak sound} (\texttt{:590}); and
+in \texttt{Cert/\allowbreak VerifiedSeRCertifier.lean} (1{,}195 LOC):
+\texttt{certifySeRFunctional} (\texttt{def}, \texttt{:366}) and
+\texttt{certifySeRFunctional\_\allowbreak sound} (\texttt{:507}).
+\end{sloppypar}
+
 \subsection{\texttt{DPA-4} Weightless Cascaded \texttt{RMSNorm} 1D Toy Dimer}
 \texttt{SPEC-14} establishes a boundary-layer scaling trichotomy for an
 idealized, weightless back-to-back \texttt{RMSNorm} cascade ($\gamma = 1$, no
@@ -290,17 +341,18 @@ Full 64-character SHA-256 digests and provenance URLs are archived in
 
 \section{Upstream PRs, Per-Model Tightness, and Excluded Runs}
 
-Table~\ref{tab:upstream} lists the four open upstream pull requests and staged patch
-archived in \texttt{upstream\_patches/}, and Table~\ref{tab:tightness} reports
+Table~\ref{tab:upstream} lists the four open \texttt{deepmd-kit} pull requests
+(plus staged patch archived in \texttt{upstream\_patches/}) and four open
+\texttt{ACEsuit/mace} pull requests (as of 19~December~2026), and Table~\ref{tab:tightness} reports
 per-model \texttt{float64} tightness ratios from
 \texttt{manifests/v2\_tcb\_tight\_force\_audit.json} (\MetricTCBWallSec~s,
 \MetricTCBViolations{}/\MetricTCBTotalEvals{} violations).
 
-\begin{table}[h!]
+\begin{table}[htbp!]
 \centering
-\caption{Upstream \texttt{deepmodeling/deepmd-kit} pull requests and staged patch
-archived in \texttt{upstream\_patches/}.}\label{tab:upstream}
-\footnotesize
+\caption{Upstream \texttt{deepmodeling/deepmd-kit} and \texttt{ACEsuit/mace}
+pull requests (all open as of 19~December~2026) and staged patch.}\label{tab:upstream}
+\scriptsize
 \begin{tabular}{@{}p{2.0cm}p{3.0cm}p{2.9cm}p{7.4cm}@{}}
 \toprule
 \textbf{ID} & \textbf{Status} & \textbf{Origin} & \textbf{Scope \& Notes} \\
@@ -310,6 +362,11 @@ archived in \texttt{upstream\_patches/}.}\label{tab:upstream}
 \texttt{UPSTREAM-03} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6254}{PR \#6254} (open) & \texttt{SPEC-03} & Non-deduced \texttt{FPTYPE} cutoff bounds in C++/CUDA \texttt{spline5\_switch} and \texttt{env\_mat} (fixes $6.30\times 10^{-9}\ \mathrm{eV/\Ang}$ cutoff drift). \\
 \texttt{UPSTREAM-04} & \href{https://github.com/deepmodeling/deepmd-kit/pull/6255}{PR \#6255} (open) & \texttt{CERT-15} & Opt-in (\texttt{envelope\_weighted=False} default) $[r_{\min}, r_c]$ Sobolev-$H^1$ SVD with per-channel \texttt{value\_scale} and $\ell_s = 1.0\ \Ang$: \MetricDPAFourCPRActivated{}/3 @ $0.002\ \Ang$ ($r_{\min}=0.90\ \Ang$; 6/8 strides \texttt{Air}/\texttt{Plus}, 8/8 \texttt{Neo}), 3/3 @ $0.025\ \Ang$ ($r_{\min}=0.75\ \Ang$); \MetricDPAFourCPRGainMin{}--\MetricDPAFourCPRGainMax{} gain vs.\ forced stock (unscaled: 3/3, \MetricDPAFourCForceGainMin{}--\MetricDPAFourCForceGainMax{}). \\
 \texttt{UPSTREAM-05} & \texttt{Patch 0005} (local, staged) & \texttt{CERT-14}, \texttt{16}, \texttt{18} & Offline \texttt{float64} Hermite synthesis + \texttt{float32} Horner table (\MetricFpThirtyTwoDefMinGain{}--\MetricFpThirtyTwoDefMaxGain{} @ $0.01$; \MetricFpThirtyTwoOptMinGain{}--\MetricFpThirtyTwoOptMaxGain{} opt-opt; stacked on \#6226/\#6227). \\
+\midrule
+\texttt{MACE-01} & \href{https://github.com/ACEsuit/mace/pull/1913}{PR \#1913} (open) & Dtype contract & \texttt{MagneticMACECalculator.\_create\_result\_tensors}: pass explicit \texttt{dtype=} to all five \texttt{torch.zeros} allocations (fixes \texttt{fp64}$\to$\texttt{fp32} truncation post-\texttt{\#1627}). \\
+\texttt{MACE-02} & \href{https://github.com/ACEsuit/mace/pull/1914}{PR \#1914} (open) & $O(3)$ volume & Add \texttt{.abs()} to $\det(\mathbf{h})$ / \texttt{data["volume"]} at 4 sites (\texttt{atomic\_data.py:410}, \texttt{mace\_torchsim.py:297}, \texttt{polar\_density\_cube.py:239}, \texttt{extensions.py:1117}); restores left-handed \texttt{PolarMACE} $|\Delta E|=5.867 \to 0.0$. \\
+\texttt{MACE-03} & \href{https://github.com/ACEsuit/mace/pull/1915}{PR \#1915} (open) & Virial/stress API & \texttt{MACE.forward} \& \texttt{MACELES.forward}: pass \texttt{compute\_edge\_forces or compute\_atomic\_stresses} so atomic virials/stresses are not \texttt{None}. \\
+\texttt{MACE-04} & \href{https://github.com/ACEsuit/mace/pull/1916}{PR \#1916} (open) & \texttt{SPEC-01} AD & \texttt{AgnesiTransform}: clone custom $(a, q, p)$ buffers when \texttt{trainable=True} and guard $u^{q-p}$ overflow with double-\texttt{where} (eliminates \texttt{NaN} derivs at $r \le 10^{-10}\ \Ang$ in \texttt{fp32} and $r=0$ in \texttt{fp64}). \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -318,12 +375,14 @@ archived in \texttt{upstream\_patches/}.}\label{tab:upstream}
 \centering
 \caption{Per-model \texttt{leandp-cert} \texttt{float64} tightness ratios
 ($\mathcal{B}_{\mathrm{force}} / \Delta F_{\max}$) at 256 subdivisions.}\label{tab:tightness}
-\small
+\footnotesize
+\setlength{\tabcolsep}{4.0pt}
 \begin{tabular}{@{}lrrrr@{}}
 \toprule
 \textbf{Frozen Model (analytical toy)} & \textbf{Min} & \textbf{Median} & \textbf{Max} & \textbf{Rec.\ $s_0$ ($10^{-4}\ \mathrm{eV/\Ang}$)} \\
 \midrule
-\texttt{copper\_fcc\_se\_r} & \MetricTCBCuSeRMin & \MetricTCBCuSeRMed & \MetricTCBCuSeRMax & $1/40$ \\
+\texttt{copper\_fcc\_se\_r} (proved \texttt{se\_r}) & \MetricVThreeSeRMinRatio & \MetricVThreeSeRMedRatio & \MetricVThreeSeRMaxRatio & $1/25$ (0/24 viol., \texttt{v3} cert.) \\
+\texttt{copper\_fcc\_se\_r} (unv.\ \texttt{CERT-11}) & \MetricTCBCuSeRMin & \MetricTCBCuSeRMed & \MetricTCBCuSeRMax & $1/40$ \\
 \texttt{copper\_fcc\_se\_e2\_a} & \MetricTCBCuSeAMin & \MetricTCBCuSeAMed & \MetricTCBCuSeAMax & $1/100$ \\
 \texttt{malonaldehyde\_reactive\_se\_e2\_a} & \MetricTCBMalMin & \MetricTCBMalMed & \MetricTCBMalMax & None (rnd.\ plateau $1.42\times 10^{-4}$) \\
 \texttt{water\_spc\_se\_e2\_a} & \MetricTCBWaterMin & \MetricTCBWaterMed & \MetricTCBWaterMax & None (rnd.\ plateau $1.88\times 10^{-4}$) \\
@@ -341,7 +400,21 @@ $\mathrm{meV/(atom\cdot ns)}$, $D_{\mathrm{Li}} = \MetricLYCDiffOvf \times 10^{-
 \mathrm{cm^2/s}$) and \texttt{copper\_defect\_overflow\_sel36} in
 \texttt{act1\_continuum\_gap.json} ($56 \to 36$, $2.42\times$ inflation).
 Both code paths have been fixed to rescale \texttt{gr /= nnei}, and both raw traces
-are excluded from main-text claims and figures.
+are excluded from main-text claims (except as the explicit 50~ps unrescaled
+confound control \MetricVThreeLycUnrescDrift{}\ $\mathrm{meV/(atom\cdot ns)}$
+in \texttt{main.tex} Fig.~1d alongside the unconfounded rescaled \texttt{sel=22}
+run at \MetricVThreeLycRescDrift{}\ $\mathrm{meV/(atom\cdot ns)}$, where
+exact $(66/150)^2$ compensation was verified to $|\Delta E| = 0.0\ \mathrm{eV}$,
+$\max|\Delta\mathbf{F}| = \MetricVThreeLycDiluteRescDF{}\ \mathrm{eV/\Ang}$ on
+a dilute non-overflow frame).
+The historical double-counted \texttt{bias\_atom\_e} rehydration offset
+($1{,}021.17\ \mathrm{eV}$) is likewise resolved in
+\texttt{v3\_gpu\_md\_replicates.json} ($|\Delta E| = 0.0\ \mathrm{eV}$,
+$\max|\Delta\mathbf{F}| = \MetricVThreeLycEquilDF{}\ \mathrm{eV/\Ang}$ on
+\texttt{equil\_700k\_240}; ideal-crystal \texttt{crystal\_init\_240} retains
+\MetricVThreeLycCrysDEMeV{}\ $\mathrm{meV}$ / \MetricVThreeLycCrysDFMeV{}\
+$\mathrm{meV/\Ang}$ from the \texttt{SPEC-08} / \texttt{M4} degenerate-shell
+tie-break).
 
 \section{Precision Ablation Log--Log Slopes}
 
@@ -367,6 +440,48 @@ Table~\ref{tab:slopes} lists the ordinary least-squares log--log slopes of max
 \end{tabular}
 \end{table}
 
+\section{Route~2 Bundled EAM Audit and \texttt{DPA-4c} GPU Parity Details}
+
+Across all \MetricVThreeEamBundledCount{} \texttt{.eam*} files bundled with
+LAMMPS (\texttt{manifests/v3\_cross\_ecosystem\_spline.json}, sampled median
+fractional digits), the precision histogram is:
+\textbf{8 digits} (1 file: \texttt{PdHHe.eam.he}),
+\textbf{10 digits} (2 files: \texttt{AlCu.eam.alloy}, \texttt{CoAl.eam.alloy}),
+\textbf{14 digits} (\MetricVThreeEamBundledFourteenCount{} files:
+\texttt{AlFe\_mm}, \texttt{Al\_mm}, \texttt{CuZr\_mm}, \texttt{FeP\_mm},
+\texttt{Fe\_mm}, \texttt{Mg\_mm}, \texttt{NiO}, \texttt{VFe\_mm}, and
+\texttt{Zr\_mm.eam.fs}),
+\textbf{16 digits} (15 files), and
+\textbf{20 digits} (4 files).
+
+For \texttt{DPA4C-Neo-OMol25-100M} ($h = 0.025\ \Ang$, $r_{\min} = 0.90\ \Ang$;
+\texttt{manifests/v3\_gpu\_md\_replicates.json}), Table~\ref{tab:dpa4cparity}
+records the complete non-null CPU \texttt{dpmodel} vs.\ RTX~5090 \texttt{.pt2}
+and vs.-uncompressed maximum 3D force differences ($\mathrm{eV/\Ang}$) across
+all 8 applicable boundary manifolds (complementing \texttt{main.tex} Fig.~5a,d).
+
+\begin{table}[h!]
+\centering
+\caption{\texttt{DPA4C-Neo} 8-manifold non-null GPU \texttt{.pt2} force parity ($\mathrm{eV/\Ang}$).}\label{tab:dpa4cparity}
+\scriptsize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Manifold} & \textbf{Uncomp} & \textbf{Sobolev} & \textbf{PR~\#6255} & \textbf{Sob.\ vs.} & \textbf{\#6255 vs.} \\
+ & (\texttt{dp} vs.\ \texttt{pt2}) & (\texttt{dp} vs.\ \texttt{pt2}) & (\texttt{dp} vs.\ \texttt{pt2}) & \textbf{uncomp} & \textbf{uncomp} \\
+\midrule
+\texttt{M1} ($r = r_s$) & $1.84\times 10^{-7}$ & $5.77\times 10^{-7}$ & $2.85\times 10^{-6}$ & $1.81\times 10^{-2}$ & $9.94\times 10^{-3}$ \\
+\texttt{M2} ($r = r_c$) & $0$ & $0$ & $0$ & $0$ & $0$ \\
+\texttt{M3} (equidist.\ tie) & $4.76\times 10^{-7}$ & $8.10\times 10^{-7}$ & $3.50\times 10^{-7}$ & $4.37\times 10^{-3}$ & $3.37\times 10^{-3}$ \\
+\texttt{M5} ($s = s_{\mathrm{ext}}$) & $8.10\times 10^{-6}$ & $7.50\times 10^{-6}$ & $4.50\times 10^{-6}$ & $2.74\times 10^{-1}$ & $1.12$ \\
+\texttt{M6} (zero-pad AD) & $4.30\times 10^{-8}$ & $8.33\times 10^{-8}$ & $2.82\times 10^{-7}$ & $4.18\times 10^{-3}$ & $3.95\times 10^{-3}$ \\
+\texttt{M7} (near $r_c$ RMS) & $1.10\times 10^{-6}$ & $1.29\times 10^{-6}$ & $6.89\times 10^{-8}$ & $6.85\times 10^{-3}$ & $6.78\times 10^{-4}$ \\
+\texttt{M8} ($0.80\ \Ang < r_{\min}$) & $4.84\times 10^{-6}$ & $6.13\times 10^{-5}$ & $5.04\times 10^{-5}$ & $8.45\times 10^{-1}$ & $3.19$ \\
+\texttt{M9} ($0.50\ \Ang < r_{\min}$) & $2.62\times 10^{-4}$ & $2.20\times 10^{-4}$ & $8.68\times 10^{-5}$ & $1.33\times 10^{2}$ & $3.02\times 10^{2}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\FloatBarrier
 \bibliographystyle{unsrt}
 \bibliography{references}
 

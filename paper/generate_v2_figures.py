@@ -1441,11 +1441,671 @@ def plot_v2_fig7_fp32_ablation_and_dyadic_prediction(manifests_dir: Path, out_di
     _save_fig(fig, out_dir, "v2_fig7_fp32_ablation_and_dyadic_prediction")
 
 
+# ---------------------------------------------------------------------------
+# Figure 8 (Route 2 / v3): Cross-Ecosystem Spline Transfer & Verified se_r
+# ---------------------------------------------------------------------------
+
+
+def plot_v3_fig8_cross_ecosystem_and_verified_ser(manifests_dir: Path, out_dir: Path) -> None:
+    vc = _load_json(manifests_dir, "v3_cross_ecosystem_spline.json")
+    vser = _load_json(manifests_dir, "v3_verified_se_r_cert.json")
+
+    fig, axes = plt.subplots(2, 2, figsize=(12.4, 8.6), constrained_layout=True)
+
+    # (a) MACE RadialMLP (eSEN) cubic d1/d2 & quintic d1 slopes + shifted r_min=1.1 binade inset
+    ax = axes[0, 0]
+    m_es = vc["mace_radial_spline"]["models"]["mace_radial_mlp_esen"]
+    m_fc = vc["mace_radial_spline"]["models"]["mace_fcnn_classic"]
+    s77 = m_es["precision_ablation"]["seed_77"]
+    d1_rows = sorted(s77["cubic_d1_rows"], key=lambda r: float(r["stride"]))
+    d2_rows = sorted(s77["cubic_d2_rows"], key=lambda r: float(r["stride"]))
+    q1_rows = sorted(s77["quintic_d1_rows"], key=lambda r: float(r["stride"]))
+    hs = [float(r["stride"]) for r in d1_rows]
+    sl_d1 = s77["cubic_d1_slopes_fine5"]
+    sl_d2 = s77["cubic_d2_slopes_fine5"]
+    sl_q1 = s77["quintic_d1_slopes_all7"]
+
+    ax.loglog(
+        hs,
+        [float(r["stock_fp32"]) for r in d2_rows],
+        "-s",
+        color=C_PURPLE,
+        markersize=3.8,
+        label=f"cubic $d_2$ stock fp32 (slope {float(sl_d2['stock_fp32']):.2f})",
+    )
+    ax.loglog(
+        hs,
+        [float(r["fp64_build"]) for r in d2_rows],
+        ":s",
+        color=C_PURPLE,
+        markersize=3.2,
+        alpha=0.75,
+        label=f"cubic $d_2$ fp64 build ({float(sl_d2['fp64_build']):+.2f})",
+    )
+    ax.loglog(
+        hs,
+        [float(r["stock_fp32"]) for r in q1_rows],
+        "--^",
+        color=C_AMBER,
+        markersize=3.8,
+        label=f"quintic $d_1$ stock fp32 ({float(sl_q1['stock_fp32']):.2f})",
+    )
+    ax.loglog(
+        hs,
+        [float(r["stock_fp32"]) for r in d1_rows],
+        "-o",
+        color=C_ORANGE,
+        markersize=4.0,
+        label=f"cubic $d_1$ stock fp32 ({float(sl_d1['stock_fp32']):.2f})",
+    )
+    ax.loglog(
+        hs,
+        [float(r["x32_only"]) for r in d1_rows],
+        "-.",
+        color=C_BLUE,
+        linewidth=1.35,
+        label=f"cubic $d_1$ x32_only ({float(sl_d1['x32_only']):.2f})",
+    )
+    ax.loglog(
+        hs,
+        [float(r["fp64_build"]) for r in d1_rows],
+        "-D",
+        color=C_GREEN,
+        markersize=3.4,
+        label=f"cubic $d_1$ fp64 build ({float(sl_d1['fp64_build']):+.2f})",
+    )
+    qr = m_es["quintic_vs_cubic_ratio_h_0p001"]
+    fc_s77 = m_fc["precision_ablation"]["seed_77"]
+    ax.text(
+        0.02,
+        0.04,
+        (
+            f"Quintic/cubic midpoint RMS ($h=10^{{-3}}$):\n"
+            f"eSEN x32: {float(qr['x32_only']['midpoint_rms_ratio']):.8f} | "
+            f"v32: {float(qr['v32_only']['midpoint_rms_ratio']):.12f}\n"
+            f"(exact Lean 4: $5/4 = 1.25$)\n"
+            f"e3nn FCNN slopes: $d_1$ {float(fc_s77['cubic_d1_slopes_fine5']['stock_fp32']):.2f}, "
+            f"$d_2$ {float(fc_s77['cubic_d2_slopes_fine5']['stock_fp32']):.2f}"
+        ),
+        transform=ax.transAxes,
+        fontsize=5.8,
+        bbox={
+            "boxstyle": "round,pad=0.22",
+            "facecolor": "#F8FAFC",
+            "edgecolor": C_GRAY,
+            "alpha": 0.96,
+        },
+    )
+    ax.set_ylim(5e-10, 5e3)
+    ax.set_xlabel("Radial stride $h$ (Å)")
+    ax.set_ylabel("Max derivative error (MACE units)")
+    ax.set_title("(a) Unmodified MACE RadialMLP: $O(1/h)$ $d_1$ & $O(1/h^2)$ $d_2$")
+    ax.grid(True, which="both", alpha=0.22)
+    ax.legend(loc="upper right", framealpha=0.92, fontsize=5.8)
+
+    # Inset: shifted r_min=1.1 binade crossing ratio (eSEN vs FCNN)
+    ax_ins = ax.inset_axes([0.62, 0.055, 0.35, 0.20])
+    bn_es = m_es["binade_crossing_shifted_rmin_1p1"]
+    bn_fc = m_fc["binade_crossing_shifted_rmin_1p1"]
+    r_es = [
+        float(bn_es["crossing_r2_vs_single_binade_ratio"]),
+        float(bn_es["crossing_r4_vs_single_binade_ratio"]),
+        float(bn_es["decimal_vs_dyadic_single_binade_ratio"]),
+    ]
+    r_fc = [
+        float(bn_fc["crossing_r2_vs_single_binade_ratio"]),
+        float(bn_fc["crossing_r4_vs_single_binade_ratio"]),
+        float(bn_fc["decimal_vs_dyadic_single_binade_ratio"]),
+    ]
+    xi = np.arange(3)
+    wb = 0.36
+    ax_ins.bar(xi - wb / 2, r_es, width=wb, color=C_ORANGE, label="eSEN")
+    ax_ins.bar(xi + wb / 2, r_fc, width=wb, color=C_BLUE, label="FCNN")
+    ax_ins.axhline(1.0, color=C_GRAY, linestyle=":", linewidth=0.8)
+    ax_ins.set_yscale("log")
+    ax_ins.set_ylim(0.25, 6500.0)
+    ax_ins.set_xticks(xi)
+    ax_ins.set_xticklabels(["×$r=2$", "×$r=4$", "dec in-bin"], fontsize=5.3)
+    ax_ins.set_ylabel("Ratio vs.\nin-bin", fontsize=5.2, labelpad=1)
+    ax_ins.set_title("Shifted $r_{\\min}=1.1$ probe", fontsize=5.7)
+    ax_ins.tick_params(labelsize=5.1)
+    ax_ins.patch.set_facecolor("white")
+    ax_ins.patch.set_alpha(0.96)
+    ax_ins.legend(loc="upper center", ncol=2, fontsize=4.9, framealpha=0.9, handlelength=1.0)
+    ax_ins.grid(True, axis="y", alpha=0.22)
+
+    # (b) Production LAMMPS pair_style eam/alloy force error vs dr
+    ax = axes[0, 1]
+    eam = vc["lammps_pair_eam"]
+    e_rows = sorted(eam["single_point_ablation"]["rows"], key=lambda r: float(r["dr"]))
+    drs = [float(r["dr"]) for r in e_rows]
+    esl = eam["single_point_ablation"]["slopes_fine5"]
+    e_specs = [
+        ("eam_stock_fp32", "stock fp32", C_ORANGE, "-", "o"),
+        ("eam_v32", "v32 (value cast)", C_AMBER, "--", "s"),
+        ("eam_x32", "x32 (coord cast)", C_PURPLE, "-.", "^"),
+        ("eam_fmt_7g", "ASCII 7g", C_SKY, ":", "v"),
+        ("eam_fmt_8g", "ASCII 8g (PdHHe.eam.he)", C_BLUE, "--", "d"),
+        ("fp64_17g", "fp64 17g ref.", C_GREEN, "-", "D"),
+    ]
+    for key, lbl, col, ls, mk in e_specs:
+        ax.loglog(
+            drs,
+            [float(r[key]) for r in e_rows],
+            color=col,
+            linestyle=ls,
+            marker=mk,
+            markersize=4.0,
+            label=f"{lbl} ({float(esl[key]):+.2f})",
+        )
+    dy_1024 = next(r for r in eam["dyadic_vs_decimal"]["dyadic"] if r["dr_rational"] == "1/1024")
+    ax.scatter(
+        [float(dy_1024["dr"])],
+        [float(dy_1024["eam_x32"])],
+        s=55,
+        facecolors="none",
+        edgecolors=C_DARK,
+        linewidths=1.4,
+        zorder=6,
+        label="x32 @ dyadic 1/1024 (=fp64)",
+    )
+    e_2k = e_rows[0]
+    gap_eam = float(e_2k["eam_stock_fp32"]) / float(e_2k["fp64_17g"])
+    dy_drop = float(eam["dyadic_vs_decimal"]["ratio_dec_1000_over_dy_1024_x32"])
+    ax.annotate(
+        f"${gap_eam / 1e8:.2f}\\times 10^8\\times$ gap\n@ $dr=1/2000$",
+        xy=(float(e_2k["dr"]), float(e_2k["eam_stock_fp32"])),
+        xytext=(0.0012, 0.0030),
+        fontsize=6.2,
+        arrowprops={"arrowstyle": "->", "color": C_ORANGE, "lw": 0.9},
+        color=C_DARK,
+    )
+    ax.annotate(
+        f"x32 dyadic drop:\n${dy_drop / 1e6:.2f}\\times 10^6\\times$\n(bit-exact fp64)",
+        xy=(float(dy_1024["dr"]), float(dy_1024["eam_x32"])),
+        xytext=(0.0020, 1.0e-11),
+        fontsize=6.1,
+        arrowprops={"arrowstyle": "->", "color": C_DARK, "lw": 0.9},
+        color=C_DARK,
+    )
+    ax.set_ylim(3e-12, 2.5e-2)
+    ax.set_xlabel("EAM table spacing $dr$ (Å)")
+    ax.set_ylabel("Max 3D force error (eV/Å)")
+    ax.set_title("(b) Production LAMMPS pair_style eam/alloy (256-atom Cu)")
+    ax.grid(True, which="both", alpha=0.22)
+    ax.legend(loc="lower right", framealpha=0.92, fontsize=5.8)
+
+    # (c) LAMMPS 200 ps NVE 3-seed drift + pair_table negative control inset
+    ax = axes[1, 0]
+    nve = eam["nve_200ps_300k_replicates"]
+    nve_keys = [
+        ("fp64_17g@dr=1/2000", "fp64\n1/2000", C_GREEN),
+        ("eam_stock_fp32@dr=1/100", "stock\n1/100", C_SKY),
+        ("eam_fmt_7g@dr=1/2000", "7g\n1/2000", C_BLUE),
+        ("eam_x32@dr=1/2000", "x32\n1/2000", C_PURPLE),
+        ("eam_v32@dr=1/2000", "v32\n1/2000", C_AMBER),
+        ("eam_stock_fp32@dr=1/2000", "stock\n1/2000", C_ORANGE),
+        ("eam_x32@dr=1/1000", "x32\n1/1000", C_PURPLE),
+        ("eam_x32@dr=1/1024", "x32\n1/1024*", C_GREEN),
+    ]
+    xn = np.arange(len(nve_keys))
+    vals = [float(nve[k]["mean_abs_drift_mev_atom_ns"]) for k, _, _ in nve_keys]
+    cols = [c for _, _, c in nve_keys]
+    ax.bar(xn, vals, width=0.62, color=cols, edgecolor=C_DARK, linewidth=0.45, alpha=0.88)
+    ax.axvline(5.5, color=C_GRAY, linestyle="--", linewidth=0.9)
+    for idx, (k, _, _) in enumerate(nve_keys):
+        for r in nve[k]["runs"]:
+            d_val = float(r["nve_drift_mev_atom_ns"])
+            ax.scatter(
+                idx,
+                max(abs(d_val), 1e-6),
+                s=18,
+                facecolors=C_DARK if d_val >= 0 else "white",
+                edgecolors=C_DARK,
+                linewidths=0.8,
+                zorder=5,
+            )
+    fp_ref = vals[0]
+    ax.text(
+        4.75,
+        vals[5] * 2.2,
+        f"{vals[5] / fp_ref:,.0f}× vs fp64\n{vals[5] / vals[1]:,.0f}× vs 1/100",
+        ha="center",
+        va="bottom",
+        fontsize=5.8,
+        color=C_ORANGE,
+        fontweight="bold",
+        bbox={
+            "boxstyle": "round,pad=0.14",
+            "facecolor": "white",
+            "edgecolor": "none",
+            "alpha": 0.90,
+        },
+        zorder=6,
+    )
+    ax.text(
+        6.5,
+        vals[6] * 2.2,
+        f"{vals[6] / vals[7]:.1f}× drop",
+        ha="center",
+        va="bottom",
+        fontsize=6.0,
+        color=C_GREEN,
+        fontweight="bold",
+    )
+    ax.set_yscale("log")
+    ax.set_ylim(2e-6, 4.0)
+    ax.set_xticks(xn)
+    ax.set_xticklabels([lbl for _, lbl, _ in nve_keys], fontsize=6.6)
+    ax.set_ylabel("Mean $|$NVE drift$|$ (meV/(atom·ns))")
+    ax.set_title("(c) LAMMPS EAM 200 ps NVE (3 seeds; *bit-exact to fp64)")
+    ax.grid(True, axis="y", alpha=0.22)
+
+    pt = eam["pair_table_shifted_binade_probe"]
+    ax.text(
+        0.02,
+        0.79,
+        (
+            "pair_style table spline (neg. control):\n"
+            f"  ×$r=2$ ratio: {float(pt['crossing_r2_vs_single_binade_ratio']):.2f}× | "
+            f"dec: {float(pt['decimal_vs_dyadic_single_binade_ratio']):.2f}×\n"
+            "  (splines $F(r)$ directly; no $1/h$ blowup)\n"
+            "Dots: ● drift $\\geq 0$, ○ drift $< 0$"
+        ),
+        transform=ax.transAxes,
+        fontsize=5.8,
+        bbox={
+            "boxstyle": "round,pad=0.22",
+            "facecolor": "#F4F8FB",
+            "edgecolor": C_BLUE,
+            "alpha": 0.93,
+        },
+    )
+
+    # (d) Theorem-backed certify_se_r_verified vs unverified DPModelCertifier.lean
+    ax = axes[1, 1]
+    f64 = sorted(vser["float64_sweep"], key=lambda r: float(r["stride0"]))
+    f32 = sorted(vser["float32_sweep"], key=lambda r: float(r["stride0"]))
+    hs64 = [float(r["stride0"]) for r in f64]
+    ax.loglog(
+        hs64,
+        [float(r["verified_force_bound_ev_ang"]) for r in f32],
+        "-o",
+        color=C_ORANGE,
+        markersize=3.8,
+        label="Verified fp32 bound (12/12 tighter)",
+    )
+    ax.loglog(
+        hs64,
+        [float(r["unverified_v2_force_bound_ev_ang"]) for r in f32],
+        "--^",
+        color=C_AMBER,
+        markersize=3.2,
+        label="Unverified v2 fp32 bound",
+    )
+    ax.loglog(
+        hs64,
+        [float(r["empirical_max_force_error_ev_ang"]) for r in f32],
+        ":d",
+        color=C_PURPLE,
+        markersize=3.4,
+        label="Empirical max $|\\Delta F|$ (fp32 table)",
+    )
+    ax.loglog(
+        hs64,
+        [float(r["verified_force_bound_ev_ang"]) for r in f64],
+        "-o",
+        color=C_BLUE,
+        markersize=4.0,
+        label="Verified fp64 bound (10/12 tighter)",
+    )
+    ax.loglog(
+        hs64,
+        [float(r["unverified_v2_force_bound_ev_ang"]) for r in f64],
+        "--^",
+        color=C_SKY,
+        markersize=3.2,
+        label="Unverified v2 fp64 bound",
+    )
+    ax.loglog(
+        hs64,
+        [float(r["empirical_max_force_error_ev_ang"]) for r in f64],
+        ":s",
+        color=C_DARK,
+        markersize=3.2,
+        label="Empirical max $|\\Delta F|$ (fp64 table)",
+    )
+    ax.text(
+        0.02,
+        0.60,
+        (
+            "certifySeRFunctional_sound (0/24 violations)\n"
+            f"fp64 ratio: min {float(vser['min_float64_tightness_ratio']):.2f}×, "
+            f"med {float(vser['median_float64_tightness_ratio']):.2f}×, "
+            f"max {float(vser['max_float64_tightness_ratio']):.1f}×\n"
+            f"vs. unverified: fp64 {float(vser['min_rel_diff_vs_unverified_f64']) * 100:+.1f}% to "
+            f"{float(vser['max_rel_diff_vs_unverified_f64']) * 100:+.2f}%"
+        ),
+        transform=ax.transAxes,
+        fontsize=6.0,
+        bbox={
+            "boxstyle": "round,pad=0.22",
+            "facecolor": "#F4FBF7",
+            "edgecolor": C_GREEN,
+            "alpha": 0.95,
+        },
+    )
+    ax.set_ylim(5e-13, 1.5)
+    ax.set_xlabel("Dimensionless fine stride $h = \\Delta s_1$")
+    ax.set_ylabel("Force bound / error (eV/Å)")
+    ax.set_title("(d) Proved-Sound se_r Certifier vs. Unverified v2 (Cu, 256 subdiv.)")
+    ax.grid(True, which="both", alpha=0.22)
+    ax.legend(loc="lower right", framealpha=0.92, fontsize=5.8)
+
+    _save_fig(fig, out_dir, "v3_fig8_cross_ecosystem_and_verified_ser")
+
+
+# ---------------------------------------------------------------------------
+# Figure 9 (Route 2 / v3): 5-Replicate GPU MD & Unconfounded LYC1 Controls
+# ---------------------------------------------------------------------------
+
+
+def plot_v3_fig9_gpu_md_replicates_and_lyc1(manifests_dir: Path, out_dir: Path) -> None:
+    vg = _load_json(manifests_dir, "v3_gpu_md_replicates.json")
+    w_sum = vg["scan_water_summary"]
+    w_runs = vg["scan_water_runs"]
+
+    fig, axes = plt.subplots(2, 2, figsize=(12.4, 8.6), constrained_layout=True)
+
+    # (a) SCAN water 5-seed paired 0.5 ns NVE drift mean|d| + individual seed dots
+    ax = axes[0, 0]
+    w_specs = [
+        ("fp64_uncomp@dt=0.5", "fp64_uncomp", "fp64\n(n=5)", C_BLUE),
+        ("fp32_uncomp@dt=0.5", "fp32_uncomp", "fp32\n(n=5)", C_SKY),
+        ("leandp_horner_0p01@dt=0.5", "leandp_horner_0p01", "Horner\n0.01 (5)", C_GREEN),
+        ("stock_fp32_0p01@dt=0.5", "stock_fp32_0p01", "stock\n0.01 (5)", C_AMBER),
+        ("leandp_horner_0p001@dt=0.5", "leandp_horner_0p001", "Horner\n0.001 (5)", C_GREEN),
+        ("stock_fp32_0p001@dt=0.5", "stock_fp32_0p001", "stock\n0.001 (5)", C_ORANGE),
+        ("stock_fp32_1_1024@dt=0.5", "stock_fp32_1_1024", "stock\n1/1024 (3)", C_ORANGE),
+        ("x32_only_0p001@dt=0.5", "x32_only_0p001", "x32\n0.001 (1)", C_PURPLE),
+        ("x32_only_1_1024@dt=0.5", "x32_only_1_1024", "x32\n1/1024 (1)", C_PURPLE),
+    ]
+    xw = np.arange(len(w_specs))
+    w_vals = [float(w_sum[sk]["nve_abs_drift_mev_atom_ns"]["mean"]) for sk, _, _, _ in w_specs]
+    w_cols = [c for _, _, _, c in w_specs]
+    ax.bar(xw, w_vals, width=0.64, color=w_cols, edgecolor=C_DARK, linewidth=0.45, alpha=0.86)
+    ax.axvline(5.5, color=C_GRAY, linestyle="--", linewidth=0.9)
+    for idx, (_, var, _, _) in enumerate(w_specs):
+        pts = [
+            float(r["nve"]["nve_drift_mev_atom_ns"])
+            for r in w_runs
+            if r["variant"] == var and abs(float(r["dt_fs"]) - 0.5) < 1e-9
+        ]
+        offsets = np.linspace(-0.18, 0.18, len(pts)) if len(pts) > 1 else [0.0]
+        for off, dv in zip(offsets, pts, strict=True):
+            ax.scatter(
+                idx + off,
+                max(abs(dv), 1e-4),
+                s=17,
+                facecolors=C_DARK if dv >= 0 else "white",
+                edgecolors=C_DARK,
+                linewidths=0.75,
+                zorder=5,
+            )
+    ax.text(
+        3,
+        w_vals[3] * 2.1,
+        f"{w_vals[3] / w_vals[2]:.1f}×\nvs Horner",
+        ha="center",
+        va="bottom",
+        fontsize=5.8,
+        color=C_DARK,
+    )
+    ax.text(
+        5,
+        w_vals[5] * 2.1,
+        f"{w_vals[5] / w_vals[4]:,.0f}×",
+        ha="center",
+        va="bottom",
+        fontsize=6.2,
+        color=C_ORANGE,
+        fontweight="bold",
+    )
+    ax.text(
+        6,
+        w_vals[6] * 2.1,
+        f"+{w_vals[6]:.1f}",
+        ha="center",
+        va="bottom",
+        fontsize=6.0,
+        color=C_ORANGE,
+    )
+    ax.text(
+        7.5,
+        w_vals[7] * 2.2,
+        f"{w_vals[7] / w_vals[8]:.1f}×\ndrop",
+        ha="center",
+        va="bottom",
+        fontsize=5.9,
+        color=C_PURPLE,
+        fontweight="bold",
+    )
+    ax.set_yscale("log")
+    ax.set_ylim(5e-4, 4.5e2)
+    ax.set_xticks(xw)
+    ax.set_xticklabels([lbl for _, _, lbl, _ in w_specs], fontsize=6.1)
+    ax.set_ylabel("Mean $|$NVE drift$|$ (meV/(atom·ns))")
+    ax.set_title("(a) SCAN Water 0.5 ns NVE Replicates ($\\Delta t=0.5$ fs; ● $\\geq 0$, ○ $<0$)")
+    ax.grid(True, axis="y", alpha=0.22)
+
+    # (b) SCAN water D_H2O (multi-origin) & 0.1 ns NVT Econserve slope (mean ± SEM)
+    ax = axes[0, 1]
+    core = w_specs[:6]
+    xc = np.arange(len(core))
+    d_means = [float(w_sum[sk]["d_h2o_multi_origin_1e5_cm2_s"]["mean"]) for sk, _, _, _ in core]
+    d_sems = [float(w_sum[sk]["d_h2o_multi_origin_1e5_cm2_s"]["sem"]) for sk, _, _, _ in core]
+    ec_means, ec_sems = [], []
+    for _, var, _, _ in core:
+        ecs = np.asarray(
+            [
+                float(r["nvt"]["econserve_slope_mev_atom_ns"])
+                for r in w_runs
+                if r["variant"] == var and abs(float(r["dt_fs"]) - 0.5) < 1e-9 and r.get("nvt")
+            ],
+            dtype=np.float64,
+        )
+        ec_means.append(float(np.mean(ecs)))
+        ec_sems.append(float(np.std(ecs, ddof=1) / np.sqrt(len(ecs))))
+
+    wb = 0.36
+    b1 = ax.bar(
+        xc - wb / 2,
+        d_means,
+        yerr=d_sems,
+        width=wb,
+        color=C_BLUE,
+        edgecolor=C_DARK,
+        linewidth=0.45,
+        capsize=2.5,
+        label="$D_{\\mathrm{H_2O}}$ multi-origin ($10^{-5}$ cm²/s)",
+    )
+    ax.set_ylabel("Self-diffusion $D_{\\mathrm{H_2O}}$ ($10^{-5}$ cm²/s)", color=C_BLUE)
+    ax.tick_params(axis="y", labelcolor=C_BLUE)
+    ax.set_ylim(0.0, 3.25)
+    ax.set_xticks(xc)
+    ax.set_xticklabels([lbl for _, _, lbl, _ in core], fontsize=6.5)
+
+    ax_r = ax.twinx()
+    ax_r.spines["top"].set_visible(False)
+    b2 = ax_r.bar(
+        xc + wb / 2,
+        ec_means,
+        yerr=ec_sems,
+        width=wb,
+        color=C_ORANGE,
+        edgecolor=C_DARK,
+        linewidth=0.45,
+        capsize=2.5,
+        alpha=0.85,
+        label="NVT $E_{\\mathrm{conserve}}$ slope (meV/(atom·ns))",
+    )
+    ax_r.axhline(0.0, color=C_GRAY, linestyle=":", linewidth=0.8)
+    ax_r.set_ylabel("0.1 ns NVT $E_{\\mathrm{conserve}}$ slope (meV/(atom·ns))", color=C_ORANGE)
+    ax_r.tick_params(axis="y", labelcolor=C_ORANGE)
+    ax_r.set_ylim(-4.5, 56.0)
+    ax_r.text(
+        5 + wb / 2,
+        ec_means[5] + ec_sems[5] + 1.5,
+        f"+{ec_means[5]:.1f}±{ec_sems[5]:.1f}",
+        ha="center",
+        va="bottom",
+        fontsize=6.0,
+        color=C_ORANGE,
+        fontweight="bold",
+    )
+    ax.text(
+        5 - wb / 2,
+        d_means[5] + d_sems[5] + 0.08,
+        f"{d_means[5] / d_means[0]:.2f}×",
+        ha="center",
+        va="bottom",
+        fontsize=6.0,
+        color=C_BLUE,
+        fontweight="bold",
+    )
+    ax.legend(handles=[b1, b2], loc="upper left", framealpha=0.92, fontsize=6.1)
+    ax.set_title("(b) Paired Transport $D_{\\mathrm{H_2O}}$ & NVT Thermostat Drift ($n=5$, ±SEM)")
+    ax.grid(True, axis="y", alpha=0.22)
+
+    # (c) Timestep ablation (seed 1001, dt = 0.25, 0.5, 1.0 fs)
+    ax = axes[1, 0]
+    dts = [0.25, 0.5, 1.0]
+    for var, lbl, col, mk, ls in (
+        ("stock_fp32_0p001", "stock fp32 @ 0.001", C_ORANGE, "o", "-"),
+        ("leandp_horner_0p001", "fp64→fp32 Horner @ 0.001", C_GREEN, "s", "--"),
+        ("fp64_uncomp", "fp64 uncompressed", C_BLUE, "D", "-."),
+    ):
+        ys = []
+        for dt in dts:
+            r = next(
+                x
+                for x in w_runs
+                if x["variant"] == var
+                and int(x["seed"]) == 1001
+                and abs(float(x["dt_fs"]) - dt) < 1e-9
+            )
+            ys.append(float(r["nve"]["nve_drift_mev_atom_ns"]))
+        ax.loglog(dts, [abs(y) for y in ys], linestyle=ls, marker=mk, color=col, label=lbl)
+        for dt, y in zip(dts, ys, strict=True):
+            if var == "stock_fp32_0p001":
+                ax.text(dt, abs(y) * 1.32, f"{y:+.1f}", ha="center", fontsize=6.2, color=col)
+            elif var == "leandp_horner_0p001":
+                ax.text(dt, abs(y) * 1.65, f"{y:+.4f}", ha="center", fontsize=5.8, color=col)
+            else:
+                ax.text(dt, abs(y) * 0.56, f"{y:+.4f}", ha="center", fontsize=5.8, color=col)
+    # Linear reference guide ∝ dt anchored at stock@0.5
+    s_half = next(
+        float(x["nve"]["nve_drift_mev_atom_ns"])
+        for x in w_runs
+        if x["variant"] == "stock_fp32_0p001"
+        and int(x["seed"]) == 1001
+        and abs(float(x["dt_fs"]) - 0.5) < 1e-9
+    )
+    ax.loglog(
+        dts,
+        [abs(s_half) * (dt / 0.5) for dt in dts],
+        ":",
+        color=C_GRAY,
+        linewidth=1.1,
+        label="Reference slope $\\propto \\Delta t$",
+    )
+    ax.set_xticks(dts)
+    ax.get_xaxis().set_major_formatter(matplotlib.ticker.ScalarFormatter())
+    ax.get_xaxis().set_minor_formatter(matplotlib.ticker.NullFormatter())
+    ax.set_xlim(0.20, 1.25)
+    ax.set_ylim(1.2e-3, 3.0e2)
+    ax.set_xlabel("Integration timestep $\\Delta t$ (fs)")
+    ax.set_ylabel("$|$NVE drift$|$ (meV/(atom·ns))")
+    ax.set_title("(c) Timestep Scaling (Seed 1001; signed labels)")
+    ax.grid(True, which="both", alpha=0.22)
+    ax.legend(loc="center right", framealpha=0.92, fontsize=6.1)
+
+    # (d) Unconfounded 700 K Li3YCl6 NVE controls
+    ax = axes[1, 1]
+    l_by = {r["variant"]: r for r in vg["lyc1_runs"]}
+    l_specs = [
+        ("safe_sel50", "safe sel=50\n(0.5 ns)", C_GREEN, None),
+        ("published_sel25_fixed", "published sel=25\nfixed (0.5 ns)", C_BLUE, None),
+        ("overflow_sel22_rescaled", "sel=22 rescaled\n(0.5 ns)", C_ORANGE, None),
+        ("overflow_sel22_unrescaled", "sel=22 unrescaled\n(50 ps, confounded)", C_PURPLE, "//"),
+    ]
+    xl = np.arange(len(l_specs))
+    l_drifts = [float(l_by[k]["nve"]["nve_drift_mev_atom_ns"]) for k, _, _, _ in l_specs]
+    for idx, (k, _, col, hat) in enumerate(l_specs):
+        dr = l_drifts[idx]
+        tk = float(l_by[k]["nve"]["mean_temp_k"])
+        cl_ovf = float(l_by[k]["neighbor_overflow"]["overflow_atom_fraction_by_species"][0]) * 100.0
+        ax.bar(
+            idx,
+            abs(dr),
+            width=0.58,
+            color=col,
+            edgecolor=C_DARK,
+            linewidth=0.55,
+            hatch=hat,
+            alpha=0.88,
+        )
+        dr_txt = f"{dr:+,.1f}" if abs(dr) >= 100 else f"{dr:+.4f}"
+        ax.text(
+            idx,
+            abs(dr) * 1.45,
+            f"{dr_txt}\n{tk:,.0f} K | Cl {cl_ovf:.1f}%",
+            ha="center",
+            va="bottom",
+            fontsize=5.9,
+            color=C_DARK,
+        )
+    pub_ratio = abs(l_drifts[1]) / abs(l_drifts[0])
+    eq_par = vg["lyc1_prep"]["published_lyc1_pb_rehydration_parity"]["equil_700k_240"]
+    df_val = float(eq_par["pb_vs_pth_max_dF_ev_ang"])
+    df_m, df_e = f"{df_val:.2e}".split("e")
+    max_t_resc = float(l_by["overflow_sel22_rescaled"]["nve"]["max_temp_k"])
+    ax.text(
+        0.02,
+        0.74,
+        (
+            "Fixed LYC1_pure.pb parity (equil 700 K):\n"
+            f"  $|\\Delta E| = {float(eq_par['pb_vs_pth_abs_dE_ev']):.1f}$ eV, "
+            f"$\\max|\\Delta F| = {df_m}\\times 10^{{{int(df_e)}}}$ eV/Å\n"
+            f"published sel=25 vs safe sel=50: {pub_ratio:.1f}×\n"
+            "sel=22 rescaled: exact $(66/150)^2$ comp.\n"
+            f"  (removes 5.17× $D$ confound; max $T$ = {max_t_resc:,.0f} K)"
+        ),
+        transform=ax.transAxes,
+        fontsize=5.8,
+        bbox={
+            "boxstyle": "round,pad=0.23",
+            "facecolor": "#FFF7F2",
+            "edgecolor": C_ORANGE,
+            "alpha": 0.93,
+        },
+    )
+    ax.set_yscale("log")
+    ax.set_ylim(2e-3, 1.8e5)
+    ax.set_xticks(xl)
+    ax.set_xticklabels([lbl for _, lbl, _, _ in l_specs], fontsize=6.4)
+    ax.set_ylabel("$|$NVE drift$|$ (meV/(atom·ns))")
+    ax.set_title("(d) Corrected 700 K $\\mathrm{Li_3YCl_6}$ NVE Controls ($\\Delta t=1.0$ fs)")
+    ax.grid(True, axis="y", alpha=0.22)
+
+    _save_fig(fig, out_dir, "v3_fig9_gpu_md_replicates_and_lyc1")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate LeanDP v2.0 publication figures")
     parser.add_argument("--manifests-dir", type=Path, default=Path("manifests"))
     parser.add_argument("--out-dir", type=Path, default=Path("paper/figures"))
-    parser.add_argument("--figures", type=int, nargs="+", default=[1, 2, 3, 4, 5, 6, 7])
+    parser.add_argument("--figures", type=int, nargs="+", default=[1, 2, 3, 4, 5, 6, 7, 8, 9])
     args = parser.parse_args(argv)
 
     _apply_style()
@@ -1457,6 +2117,8 @@ def main(argv: list[str] | None = None) -> int:
         5: plot_v2_fig5_9manifold_6stack_and_upstream_prs,
         6: plot_v2_fig6_rtx5090_1ns_lammps_observables,
         7: plot_v2_fig7_fp32_ablation_and_dyadic_prediction,
+        8: plot_v3_fig8_cross_ecosystem_and_verified_ser,
+        9: plot_v3_fig9_gpu_md_replicates_and_lyc1,
     }
     for fno in args.figures:
         dispatch[fno](args.manifests_dir, args.out_dir)
